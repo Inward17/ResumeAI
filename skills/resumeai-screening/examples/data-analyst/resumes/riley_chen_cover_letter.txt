@@ -1,0 +1,10 @@
+Dear Hiring Manager,
+
+I am writing to apply for the Data Analyst role. At Example Retail Co I run our pricing experiments and maintain the dbt models behind our store dashboards, and I would welcome the chance to do the same for your product team.
+
+I look forward to hearing from you.
+
+Sincerely,
+Riley Chen
+
+This is a fictional sample cover letter for testing.

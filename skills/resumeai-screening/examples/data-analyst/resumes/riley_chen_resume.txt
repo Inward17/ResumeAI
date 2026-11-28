@@ -1,0 +1,25 @@
+Riley Chen
+riley.chen@example.com | github.com/riley-chen-example | Example City
+
+SUMMARY
+Data analyst with 7 years in retail and banking analytics.
+
+EXPERIENCE
+Senior Data Analyst, Example Retail Co (2021-03 to present)
+- Built dbt models and SQL pipelines feeding Tableau dashboards used by 40 stores.
+- Designed and analysed A/B testing of pricing and promotions; wrote Python (pandas) notebooks for the analysis.
+
+Data Analyst, Sample Bank (2018-06 to 2021-02)
+- Monthly risk reporting in SQL and Excel.
+- Statistical analysis of loan defaults (logistic regression, hypothesis testing).
+
+PROJECTS
+churn-model (2023): customer churn model in Python with pandas and scikit-learn; statistics write-up.
+
+EDUCATION
+BSc Mathematics and Statistics, University of Example (2014-2018)
+
+SKILLS
+SQL, Python, pandas, Tableau, dbt, Excel, Statistics, A/B testing
+
+This is a fictional sample resume for testing.
