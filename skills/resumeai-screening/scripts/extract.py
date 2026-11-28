@@ -3,29 +3,37 @@
 
     python3 extract.py <file-or-folder>... --out work/
 
-Writes work/text/<id>.txt and work/manifest.json. Files are only read as text:
-nothing embedded is opened or run. Unreadable or scanned files are reported, not guessed.
-Classification and letter pairing are ported from backend/app/services/cover_letter_service.py.
+Writes work/text/<id>.txt (visible text), work/text/<id>.hidden.txt (DOCX text formatted
+to be invisible, kept apart and never parsed) and work/manifest.json. Files are only read
+as text: nothing embedded is opened or run. Links, junctions and reparse points are skipped.
+Unreadable or scanned files are reported, not guessed. Classification and letter pairing are
+ported from backend/app/services/cover_letter_service.py.
 """
 import argparse
 import os
 import re
-import shutil
 import subprocess
 import sys
+import threading
 import zipfile
 from difflib import SequenceMatcher
 from xml.etree import ElementTree
+from xml.parsers import expat
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from common import clean_text, die, inside, injection_lines, write_json  # noqa: E402
+from common import clean_text, die, inside, is_link_like, is_under, scan, write_json  # noqa: E402
 
 ALLOWED = (".pdf", ".docx", ".txt", ".md")
 MAX_FILE_BYTES = 10 * 1024 * 1024
 MAX_PAGES = 20
 MAX_CHARS = 100_000
-MAX_DOCX_XML_BYTES = 20 * 1024 * 1024  # zip-bomb guard
 MIN_TEXT_CHARS = 80  # less than this from a PDF usually means a scanned image
+PDF_TIMEOUT = 60
+# DOCX zip-bomb guards, checked on the central directory before anything is decompressed
+MAX_DOCX_MEMBERS = 2000
+MAX_DOCX_TOTAL_BYTES = 50 * 1024 * 1024
+MAX_DOCX_XML_BYTES = 20 * 1024 * 1024
+MAX_DOCX_RATIO = 100
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
@@ -34,106 +42,186 @@ class Unreadable(Exception):
     pass
 
 
-# ── Readers ──────────────────────────────────────────────────────────────────
+# ── PDF ──────────────────────────────────────────────────────────────────────
 
-def read_pdf(path: str) -> tuple[str, list[str]]:
+def find_pdftotext(unsafe_dirs=()) -> str | None:
+    """pdftotext from absolute PATH entries only: never the current, input or work folder."""
+    names = ["pdftotext.exe"] if os.name == "nt" else ["pdftotext"]
+    cwd = os.getcwd()
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        d = d.strip('"')
+        if not d or not os.path.isabs(d) or os.path.realpath(d) == os.path.realpath(cwd):
+            continue
+        if any(is_under(d, u) for u in unsafe_dirs):
+            continue
+        for n in names:
+            exe = os.path.join(d, n)
+            if os.path.isfile(exe) and os.access(exe, os.X_OK):
+                return exe
+    return None
+
+
+def _pypdf_text(path: str) -> tuple[str, list[str]]:
+    import pypdf
+    reader = pypdf.PdfReader(path)
+    if reader.is_encrypted:
+        raise Unreadable("password-protected PDF")
+    notes = []
+    if len(reader.pages) > MAX_PAGES:
+        notes.append(f"only the first {MAX_PAGES} of {len(reader.pages)} pages were read")
+    return "\n".join((p.extract_text() or "") for p in reader.pages[:MAX_PAGES]), notes
+
+
+def read_pdf(path: str, unsafe_dirs=()) -> tuple[str, str, list[str]]:
     with open(path, "rb") as fh:
         if not fh.read(5).startswith(b"%PDF-"):
             raise Unreadable("not a PDF (content does not match the extension)")
-    notes = []
     try:
-        import pypdf  # optional
+        import pypdf  # noqa: F401  optional, preferred
+        have_pypdf = True
     except ImportError:
-        pypdf = None
-    if pypdf:
-        try:
-            reader = pypdf.PdfReader(path)
-            if reader.is_encrypted:
-                raise Unreadable("password-protected PDF")
-            if len(reader.pages) > MAX_PAGES:
-                notes.append(f"only the first {MAX_PAGES} of {len(reader.pages)} pages were read")
-            return "\n".join((p.extract_text() or "") for p in reader.pages[:MAX_PAGES]), notes
-        except Unreadable:
-            raise
-        except Exception as exc:  # malformed PDF
-            raise Unreadable(f"PDF could not be read ({type(exc).__name__})")
-    exe = shutil.which("pdftotext")
+        have_pypdf = False
+    if have_pypdf:
+        box = {}
+
+        def work():
+            try:
+                box["ok"] = _pypdf_text(path)
+            except Exception as exc:  # noqa: BLE001
+                box["err"] = exc
+
+        t = threading.Thread(target=work, daemon=True)
+        t.start()
+        t.join(PDF_TIMEOUT)
+        if t.is_alive():
+            raise Unreadable("PDF text extraction timed out")
+        if "err" in box:
+            if isinstance(box["err"], Unreadable):
+                raise box["err"]
+            raise Unreadable(f"PDF could not be read ({type(box['err']).__name__})")
+        text, notes = box["ok"]
+        return text, "", notes
+    exe = find_pdftotext(unsafe_dirs)
     if not exe:
         raise Unreadable("no PDF reader: install pypdf (pip install pypdf) or poppler's pdftotext")
     try:
         done = subprocess.run([exe, "-q", "-enc", "UTF-8", "-l", str(MAX_PAGES), path, "-"],
-                              capture_output=True, timeout=60, check=False)
+                              capture_output=True, timeout=PDF_TIMEOUT, check=False,
+                              cwd=os.path.dirname(exe))
     except subprocess.TimeoutExpired:
         raise Unreadable("PDF text extraction timed out")
     if done.returncode != 0:
         raise Unreadable("PDF could not be read (encrypted or damaged)")
-    notes.append(f"read with pdftotext (first {MAX_PAGES} pages at most)")
-    return done.stdout.decode("utf-8", "replace"), notes
+    return done.stdout.decode("utf-8", "replace")[:MAX_CHARS * 2], "", \
+        [f"read with pdftotext (first {MAX_PAGES} pages at most)"]
+
+
+# ── DOCX ─────────────────────────────────────────────────────────────────────
+
+def _refuse_dtd(*_args):
+    raise Unreadable("DOCX XML declares a DTD or entities (refused)")
+
+
+def safe_xml(data: bytes) -> ElementTree.Element:
+    """Parse XML with expat, refusing any DOCTYPE or entity declaration (in any encoding, UTF-16 too)."""
+    pre = expat.ParserCreate()
+    pre.StartDoctypeDeclHandler = _refuse_dtd
+    pre.EntityDeclHandler = _refuse_dtd
+    pre.UnparsedEntityDeclHandler = _refuse_dtd
+    pre.ExternalEntityRefHandler = lambda *a: _refuse_dtd()
+    try:
+        pre.Parse(data, True)
+    except expat.ExpatError:
+        raise Unreadable("DOCX XML could not be parsed")
+    try:
+        return ElementTree.fromstring(data)
+    except ElementTree.ParseError:
+        raise Unreadable("DOCX XML could not be parsed")
 
 
 def _docx_xml(path: str) -> bytes:
     try:
         with zipfile.ZipFile(path) as zf:
+            infos = zf.infolist()
+            if len(infos) > MAX_DOCX_MEMBERS:
+                raise Unreadable("DOCX has too many parts")
+            if sum(i.file_size for i in infos) > MAX_DOCX_TOTAL_BYTES:
+                raise Unreadable("DOCX unpacks to more than 50 MB (possible zip bomb)")
+            for i in infos:
+                if i.file_size > 1024 * 1024 and i.file_size > MAX_DOCX_RATIO * max(i.compress_size, 1):
+                    raise Unreadable("DOCX part is compressed more than 100:1 (possible zip bomb)")
             info = zf.getinfo("word/document.xml")
             if info.file_size > MAX_DOCX_XML_BYTES:
                 raise Unreadable("DOCX body is too large")
-            xml = zf.read(info)
-    except (zipfile.BadZipFile, KeyError):
+            with zf.open(info) as fh:  # read at most the cap, whatever the header claims
+                xml = fh.read(MAX_DOCX_XML_BYTES + 1)
+            if len(xml) > MAX_DOCX_XML_BYTES:
+                raise Unreadable("DOCX body is too large")
+            return xml
+    except (zipfile.BadZipFile, KeyError, EOFError, NotImplementedError):
         raise Unreadable("not a valid DOCX file")
-    # A DOCX body never needs a DTD; refusing one blocks entity-expansion tricks
-    if b"<!DOCTYPE" in xml or b"<!ENTITY" in xml:
-        raise Unreadable("DOCX body contains a DTD (refused)")
-    return xml
 
 
-def docx_hidden_text(xml: bytes) -> bool:
-    """True if the document has hidden (vanish) or white text runs."""
-    try:
-        root = ElementTree.fromstring(xml)
-    except ElementTree.ParseError:
+def _near_white(val: str) -> bool:
+    val = (val or "").strip().upper()
+    if not re.fullmatch(r"[0-9A-F]{6}", val):
         return False
-    for run in root.iter(f"{W}r"):
-        props = run.find(f"{W}rPr")
-        if props is None or not "".join(t.text or "" for t in run.iter(f"{W}t")).strip():
-            continue
-        color = props.find(f"{W}color")
-        if props.find(f"{W}vanish") is not None or (
-                color is not None and (color.get(f"{W}val") or "").upper() in ("FFFFFF", "FEFEFE")):
+    return all(int(val[i:i + 2], 16) >= 0xF0 for i in (0, 2, 4))
+
+
+def _run_hidden(props) -> bool:
+    if props is None:
+        return False
+    for tag in ("vanish", "specVanish", "webHidden"):
+        el = props.find(W + tag)
+        if el is not None and (el.get(W + "val") or "true").lower() not in ("0", "false", "off"):
+            return True
+    color = props.find(W + "color")
+    if color is not None and _near_white(color.get(W + "val")):
+        return True
+    for tag in ("sz", "szCs"):
+        el = props.find(W + tag)
+        if el is not None and (el.get(W + "val") or "").isdigit() and int(el.get(W + "val")) <= 4:  # half-points
             return True
     return False
 
 
-def read_docx(path: str) -> tuple[str, list[str]]:
-    xml = _docx_xml(path)
-    notes = ["has hidden or white text"] if docx_hidden_text(xml) else []
-    try:
-        import docx  # python-docx, optional
-    except ImportError:
-        docx = None
-    if docx:
-        try:
-            d = docx.Document(path)
-            parts = [p.text for p in d.paragraphs]
-            for table in d.tables:
-                for row in table.rows:
-                    parts.append(" | ".join(c.text for c in row.cells))
-            return "\n".join(parts), notes
-        except Exception:
-            pass  # fall back to the XML below
-    try:
-        root = ElementTree.fromstring(xml)
-    except ElementTree.ParseError:
-        raise Unreadable("DOCX body could not be parsed")
-    paragraphs = ["".join(t.text or "" for t in p.iter(f"{W}t")) for p in root.iter(f"{W}p")]
-    return "\n".join(paragraphs), notes
+def docx_text(xml: bytes) -> tuple[str, str]:
+    """(visible text, hidden text). A run is hidden when vanished, near-white or 2 pt or smaller."""
+    root = safe_xml(xml)
+    visible, hidden = [], []
+
+    def walk(el, para_vis, para_hid):
+        for child in el:
+            if child.tag == W + "p":  # nested paragraphs (text boxes) become their own lines
+                v, h = [], []
+                walk(child, v, h)
+                visible.append("".join(v))
+                if h:
+                    hidden.append("".join(h))
+            elif child.tag == W + "r":
+                text = "".join((t.text or "") if t.tag == W + "t" else "\t" if t.tag == W + "tab" else "\n"
+                               for t in child if t.tag in (W + "t", W + "tab", W + "br"))
+                (para_hid if _run_hidden(child.find(W + "rPr")) else para_vis).append(text)
+            else:
+                walk(child, para_vis, para_hid)
+
+    walk(root, [], [])
+    return "\n".join(visible), "\n".join(hidden)
 
 
-def read_text(path: str) -> tuple[str, list[str]]:
+def read_docx(path: str, unsafe_dirs=()) -> tuple[str, str, list[str]]:
+    # python-docx is not used: it can't separate hidden runs from visible text
+    text, hidden = docx_text(_docx_xml(path))
+    return text, hidden, []
+
+
+def read_text(path: str, unsafe_dirs=()) -> tuple[str, str, list[str]]:
     with open(path, "rb") as fh:
-        raw = fh.read()
+        raw = fh.read(MAX_FILE_BYTES + 1)
     if b"\x00" in raw[:4096]:
         raise Unreadable("binary content in a text file")
-    return raw.decode("utf-8", "replace"), []
+    return raw.decode("utf-8", "replace"), "", []
 
 
 READERS = {".pdf": read_pdf, ".docx": read_docx, ".txt": read_text, ".md": read_text}
@@ -219,22 +307,26 @@ def names_match(a: str, b: str) -> bool:
 
 
 def pair_letters(entries: list[dict]) -> None:
-    """Set 'pairs_with' on each cover letter: a resume id, or None when unmatched or ambiguous."""
+    """Set 'pairs_with' (a resume id or None) and 'paired_by' on each cover letter.
+
+    An email in common only counts when the signed name also matches the resume's name,
+    so a letter can't attach itself to someone else's resume by quoting their address.
+    Every pairing is a suggestion for the user to confirm.
+    """
     resumes = [e for e in entries if e["kind"] == "resume"]
     for letter in (e for e in entries if e["kind"] == "cover_letter"):
-        stem = letter["stem"]
-        by_stem = {r["id"] for r in resumes if stem and r["stem"] == stem}
-        by_name = {r["id"] for r in resumes if r.get("name_guess")
-                   and any(names_match(n, r["name_guess"]) for n in letter.get("letter_names", []))}
-        by_email = {r["id"] for r in resumes if set(r["emails"]) & set(letter["emails"])}
-        match = None
-        for found in (by_email, by_stem, by_name):
+        names = letter.get("letter_names", [])
+        name_ok = lambda r: bool(r.get("name_guess")) and any(names_match(n, r["name_guess"]) for n in names)  # noqa: E731
+        by_email = {r["id"] for r in resumes if set(r["emails"]) & set(letter["emails"]) and name_ok(r)}
+        by_stem = {r["id"] for r in resumes if letter["stem"] and r["stem"] == letter["stem"]}
+        by_name = {r["id"] for r in resumes if name_ok(r)}
+        letter["pairs_with"], letter["paired_by"] = None, None
+        for how, found in (("email and signed name", by_email), ("file name", by_stem), ("signed name", by_name)):
             if len(found) == 1:
-                match = next(iter(found))
+                letter["pairs_with"], letter["paired_by"] = next(iter(found)), how
                 break
             if len(found) > 1:
                 break  # ambiguous: leave it to the user
-        letter["pairs_with"] = match
 
 
 # ── Main ─────────────────────────────────────────────────────────────────────
@@ -249,51 +341,76 @@ def make_id(path: str, used: set) -> str:
     return cid
 
 
-def collect(inputs: list[str]) -> list[str]:
-    files = []
+def collect(inputs: list[str]) -> tuple[list[str], list[str]]:
+    """(files, skipped notes). Links/junctions are never followed and files must stay under their input root."""
+    files, skipped = [], []
     for item in inputs:
+        if is_link_like(item):
+            skipped.append(f"{item}: link or junction, not followed")
+            continue
         if os.path.isdir(item):
-            for root, _dirs, names in os.walk(item):
-                files += [os.path.join(root, n) for n in sorted(names) if not n.startswith(".")]
+            root = os.path.realpath(item)
+            for cur, dirs, names in os.walk(item, followlinks=False):
+                keep = []
+                for d in sorted(dirs):
+                    if is_link_like(os.path.join(cur, d)):
+                        skipped.append(f"{os.path.join(cur, d)}: link or junction, not followed")
+                    elif not d.startswith("."):
+                        keep.append(d)
+                dirs[:] = keep
+                for n in sorted(names):
+                    p = os.path.join(cur, n)
+                    if n.startswith("."):
+                        continue
+                    if is_link_like(p) or not is_under(p, root):
+                        skipped.append(f"{p}: link or outside the input folder, not followed")
+                    else:
+                        files.append(p)
         elif os.path.isfile(item):
             files.append(item)
         else:
             print(f"warning: not found: {item}", file=sys.stderr)
-    return sorted(dict.fromkeys(files))
+    return sorted(dict.fromkeys(files)), skipped
 
 
-def extract_one(path: str) -> dict:
+def extract_one(path: str, unsafe_dirs=()) -> dict:
     ext = os.path.splitext(path)[1].lower()
     entry = {"source_file": os.path.basename(path), "kind": None, "status": "ok", "notes": [], "flags": []}
     if ext not in ALLOWED:
         entry.update(status="skipped", notes=[f"unsupported type {ext or '(none)'}; allowed: {', '.join(ALLOWED)}"])
         return entry
-    if os.path.islink(path):
-        entry.update(status="skipped", notes=["symbolic link, not followed"])
+    if is_link_like(path):
+        entry.update(status="skipped", notes=["link or junction, not followed"])
         return entry
     if os.path.getsize(path) > MAX_FILE_BYTES:
         entry.update(status="unreadable", notes=[f"larger than {MAX_FILE_BYTES // (1024 * 1024)} MB"])
         return entry
     try:
-        text, notes = READERS[ext](path)
+        text, hidden, notes = READERS[ext](path, unsafe_dirs)
     except Unreadable as exc:
         entry.update(status="unreadable", notes=[str(exc)])
         return entry
-    text, zero_width = clean_text(text)
+    text, invisible = clean_text(text)
+    hidden, hidden_invisible = clean_text(hidden)
     entry["notes"] += notes
     if len(text) > MAX_CHARS:
         text = text[:MAX_CHARS]
         entry["notes"].append(f"text cut at {MAX_CHARS} characters")
     if len(re.sub(r"\s", "", text)) < MIN_TEXT_CHARS:
         entry.update(status="unreadable", notes=entry["notes"] + [
-            "almost no text: probably a scanned image; OCR was not attempted. Ask for a text-based file."])
+            "almost no visible text: probably a scanned image; OCR was not attempted. Ask for a text-based file."])
         return entry
-    if "has hidden or white text" in notes:
-        entry["flags"].append("Hidden or white text in the document (possible attempt to steer automated screening)")
-    if zero_width >= 5:
-        entry["flags"].append(f"{zero_width} invisible zero-width characters removed (possible hidden text)")
-    for line in injection_lines(text):
-        entry["flags"].append(f'Text addressed to an AI screener: "{line}"')
+    if hidden.strip():
+        entry["hidden_text"] = hidden[:MAX_CHARS]
+        entry["flags"].append(f"{len(hidden.split())} words of hidden, white or tiny text (kept out of the "
+                              "resume text, not scored; possible keyword stuffing or instructions)")
+    if invisible + hidden_invisible:
+        entry["flags"].append(f"{invisible + hidden_invisible} invisible Unicode characters removed "
+                              "(zero-width, bidi, tag or similar; possible hidden text)")
+    flags, hosts = scan(text)
+    hidden_flags, _ = scan(hidden)
+    entry["flags"] += flags + [f"(in hidden text) {f}" for f in hidden_flags]
+    entry["links_not_opened"] = hosts
     entry["text"] = text
     entry["kind"] = classify(text, path)
     entry["stem"] = filename_stem(path)
@@ -306,38 +423,52 @@ def extract_one(path: str) -> dict:
     return entry
 
 
+def _write(path: str, text: str) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("inputs", nargs="+", help="resume / cover-letter files or folders")
     ap.add_argument("--out", required=True, help="work folder (created if missing)")
     args = ap.parse_args(argv)
 
-    files = collect(args.inputs)
+    files, skipped = collect(args.inputs)
     if not files:
-        die("no input files found")
+        die("no input files found" + (f" ({len(skipped)} links skipped)" if skipped else ""))
     os.makedirs(args.out, exist_ok=True)
+    unsafe = [os.path.realpath(args.out)] + [os.path.realpath(i if os.path.isdir(i) else os.path.dirname(i) or ".")
+                                             for i in args.inputs]
     used, entries = set(), []
     for path in files:
-        entry = extract_one(path)
+        entry = extract_one(path, unsafe)
         entry["id"] = make_id(path, used)
         text = entry.pop("text", None)
+        hidden = entry.pop("hidden_text", None)
         if text is not None:
-            out_path = inside(args.out, "text", entry["id"] + ".txt")
-            os.makedirs(os.path.dirname(out_path), exist_ok=True)
-            with open(out_path, "w", encoding="utf-8") as fh:
-                fh.write(text)
+            _write(inside(args.out, "text", entry["id"] + ".txt"), text)
             entry["text_file"] = f"text/{entry['id']}.txt"
+        if hidden:
+            _write(inside(args.out, "text", entry["id"] + ".hidden.txt"), hidden)
+            entry["hidden_text_file"] = f"text/{entry['id']}.hidden.txt"
         entries.append(entry)
     pair_letters([e for e in entries if e["status"] == "ok"])
-    write_json(inside(args.out, "manifest.json"), {"files": entries})
+    write_json(inside(args.out, "manifest.json"), {"files": entries, "skipped_links": skipped})
 
     for e in entries:
-        extra = f" -> pairs with {e['pairs_with']}" if e.get("kind") == "cover_letter" else ""
-        print(f"{e['status']:<10} {e.get('kind') or '-':<12} {e['id']}  ({e['source_file']}){extra}")
+        extra = ""
+        if e.get("kind") == "cover_letter":
+            extra = f" -> suggested pair {e['pairs_with']} (by {e['paired_by']}; confirm)" if e.get("pairs_with") \
+                else " -> no matching resume"
+        print(f"{e['status']:<10} {e.get('kind') or '-':<12} {e['id']}{extra}")
         for note in e["notes"]:
             print(f"           note: {note}")
         for flag in e["flags"]:
             print(f"           FLAG: {flag}")
+    for s in skipped:
+        print(f"skipped    {s}")
     ok = sum(e["status"] == "ok" for e in entries)
     print(f"\n{ok}/{len(entries)} files extracted to {os.path.join(args.out, 'text')}; manifest: "
           f"{os.path.join(args.out, 'manifest.json')}")
