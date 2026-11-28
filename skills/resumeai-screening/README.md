@@ -34,7 +34,7 @@ python3 skills/resumeai-screening/scripts/package.py
 |---|---|---|
 | Extract PDF / DOCX / TXT / MD | yes | PDFs need `pypdf` or `pdftotext` (poppler); DOCX works with the stdlib, python-docx is used if present |
 | Parse resumes, score, report, interview kit, fact checker | yes | nothing |
-| GitHub check | no | network access to api.github.com and the user's OK; optional `GITHUB_TOKEN` env var for a higher rate limit |
+| GitHub check | no | network access to api.github.com and the user's OK. No token needed; for a higher rate limit use a fine-grained token with no repository permissions (public read only) in `GITHUB_TOKEN` |
 | LinkedIn and web checks | not automated | the user looks and reports back (the app's Firecrawl / Apify / DuckDuckGo checks need paid services) |
 
 On claude.ai and the API, code execution usually has no internet, so the GitHub step is
@@ -42,9 +42,17 @@ skipped and credibility shows n/a.
 
 ## Privacy
 
-Resumes stay in the local `work/` folder; nothing is uploaded anywhere. The only outbound
-request is the optional GitHub lookup, which sends a username and nothing else. Delete
-`work/` when you are done.
+- Resume text Claude reads is sent to the model provider (Anthropic, or whoever serves
+  your Claude deployment) and stays in the chat and its transcript. Claude Code keeps
+  transcripts under `~/.claude/projects/` (see the `cleanupPeriodDays` setting); delete the
+  session's `.jsonl` to remove it. On claude.ai, delete the conversation.
+- Files stay in the local `work/` and `out/` folders; the scripts upload nothing. The only
+  outbound request is the optional GitHub lookup, which sends a username and nothing else.
+- Delete `work/` and `out/` when you are done.
+- Keep Claude Code's permission prompts on while screening: resumes can carry prompt-injection
+  text, and the skill parses them in a tool-less step, but prompts are the backstop.
+- Hiring rules differ by place (NYC AEDT bias audits and notices, the EU AI Act's high-risk
+  rules, and others). Check yours and audit outcomes before relying on the ranking.
 
 ## Develop
 

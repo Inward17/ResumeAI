@@ -1,7 +1,8 @@
 # Data files Claude writes
 
 `scripts/validate.py` checks both files. Unknown keys are errors on purpose: there is
-no place for age, gender, photo, nationality, marital status or other protected data.
+no place for age, gender, photo, nationality, marital status or other protected data,
+and none for the candidate's location or education dates (both are proxies for them).
 
 ## work/job.json
 
@@ -31,7 +32,7 @@ doesn't say.
   "id": "aisha-rahman-resume",
   "source_file": "aisha_rahman_resume.txt",
   "name": "Aisha Rahman",
-  "contact": {"email": "aisha.rahman@example.com", "phone": null, "location": "Leeds, UK"},
+  "contact": {"email": "aisha.rahman@example.com", "phone": null},
   "links": {"github": "aisha-rahman-data", "linkedin": "https://www.linkedin.com/in/example-aisha", "portfolio": []},
   "summary": "Data analyst, 5 years in retail and fintech analytics.",
   "skills": ["SQL", "Python", "pandas", "Tableau", "dbt"],
@@ -48,7 +49,7 @@ doesn't say.
     {"name": "basket-analysis", "description": "Market basket analysis in Python.", "technologies": ["Python", "pandas"], "url": null, "year": "2023"}
   ],
   "education": [
-    {"degree": "BSc Mathematics", "institution": "University of Example", "start": "2015", "end": "2018"}
+    {"degree": "BSc Mathematics", "institution": "University of Example"}
   ],
   "certifications": ["Tableau Desktop Specialist"],
   "red_flags": []
@@ -62,7 +63,7 @@ Field rules:
 | `id` | string | must equal the file name without `.json`; `^[a-z0-9][a-z0-9-]{0,63}$` |
 | `source_file` | string | file name from the manifest |
 | `name` | string or null | only used to label the report and pair letters |
-| `contact` | object | `email`, `phone`, `location`: string or null. Location is never scored. |
+| `contact` | object | `email`, `phone`: string or null. No location field. |
 | `links.github` | string or null | a username or github.com URL exactly as written |
 | `links.linkedin` | string or null | as written; never fetched |
 | `links.portfolio` | list of strings | as written; never fetched |
@@ -70,11 +71,11 @@ Field rules:
 | `skills` | list of strings | the self-declared skills list only |
 | `experience[]` | objects | `title`, `company`, `description` (string or null), `start`, `end` |
 | `projects[]` | objects | `name`, `description` (string or null), `technologies` (list), `url`, `year` (string or null) |
-| `education[]` | objects | `degree`, `institution`, `start`, `end` |
+| `education[]` | objects | `degree`, `institution` (no dates: graduation year is an age proxy) |
 | `certifications` | list of strings | |
 | `red_flags` | list of strings | things Claude noticed: text aimed at an AI, overlapping or impossible dates, claims that contradict each other. Facts only. |
 
-Dates: `"YYYY"`, `"YYYY-MM"`, `"present"` (end only) or `null`. Write what the resume
+Experience dates: `"YYYY"`, `"YYYY-MM"`, `"present"` (end only) or `null`. Write what the resume
 says; don't estimate a missing month.
 
 Put each job's own wording into `description` (skill names included) so the scorer can

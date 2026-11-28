@@ -14,8 +14,7 @@ For each required and nice-to-have skill:
    -> Statistics). Whole-word match; names of 2 characters or less (Go, R, ML) match only
    as the job wrote them or in capitals, so "go live" is not Go.
 2. **Evidence per section** (0-1), only for sections the resume has:
-   - experience (weight 0.30): 1.0 if the role ended within 24 months or is current,
-     0.75 within 60 months or undated, 0.5 older. Best matching role counts.
+   - experience (weight 0.30): 1.0 if named in any role's title, company or description.
    - projects (0.25): 1.0 if named in a project's name, description or technologies.
    - skills list (0.10): 1.0 if listed.
 3. **Score** = (sum of weight x evidence + 0.25 x best evidence) / (weights of the
@@ -34,7 +33,11 @@ Differences from the app, on purpose:
   it, tell the user in the report notes rather than adjusting a number by hand.
 - **No GitHub section** in role match (the app weighs GitHub 0.35). Here GitHub only feeds
   credibility, so role match is the same whether or not the network step runs.
-- **Recency** of experience is new; the app's scorer ignored dates.
+- **Optional recency** (`score.py --recency`, off by default, not in the app): experience
+  evidence counts 1.0 if the role ended within 24 months or is current, 0.75 within 60
+  months or undated, 0.5 older. The result is a separate `recency_role_match`, shown
+  beside role match and never used for ranking: discounting older work can disadvantage
+  career returners and older applicants, so check local rules and run a bias audit first.
 - The app's fuzzy keyword fallback (`compute_skill_matches`) is not needed: this scorer
   never fails silently to 0.
 
@@ -68,8 +71,11 @@ scoring/signal_fusion), limited to what the REST API gives without cloning:
   The app's other signals (code and README originality via CodeBERT/BGE, commit
   behaviour, open-source contributions) need cloning or many more calls and are dropped.
 - **Red flags** (rule-based, as in `RED_FLAG_RULES`): fewer than half of claimed projects
-  found; most repos are forks. Added here: no public repos; account under 180 days old;
-  linked account not found.
+  found; most repos are forks. Added here: linked account not found (check for a typo).
+  A new account or no public repos is not flagged: absence of evidence isn't evidence.
+- **Pagination**: up to 3 pages of 100 repos (most recently pushed first). If the account
+  has more public repos than were read, the result is marked `partial`, ResumeConsistency
+  becomes unavailable when a project wasn't found, and that red flag is suppressed.
 - **Languages**: repo languages vs the programming languages in the skills list are
   shown as evidence ("Rust claimed, no Rust repos"). Not scored.
 
