@@ -108,6 +108,7 @@ docs/                    Architecture, setup guides, reports
 - [Scalability, database, authentication and teams](docs/SCALING_DATABASE_AUTH.md): setup guide
 - [Project report](docs/PROJECT_REPORT.md): algorithms and implementation in depth
 - [Evaluation results](docs/EVALUATION_RESULTS.md)
+- [Resume screening Agent Skill](skills/resumeai-screening/README.md): the screening workflow as a standalone Claude skill (no backend or API keys)
 - Review records: [backend analysis](docs/BACKEND_ANALYSIS.md), [bugs found on 28 Oct 2026](docs/BUGS_FOUND_2026-10-28.md)
 - [LangGraph migration plan](docs/LANGGRAPH_MIGRATION_PLAN.md) (proposal, not implemented)
 
