@@ -12,7 +12,9 @@ import csv
 import glob
 import html
 import os
+import re
 import sys
+import unicodedata
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import ID_RE, STATUSES, die, load_json  # noqa: E402
@@ -78,10 +80,10 @@ def build_rows(work: str) -> tuple[dict, list[dict]]:
         github = load_json(gh_path) if os.path.exists(gh_path) else None
         cred, cred_notes = credibility(github, manual.get(cid))
         letters = [f for f in files.values() if f.get("kind") == "cover_letter" and f.get("pairs_with") == cid]
+        # A cover letter's flags stay with the letter: anyone can write a letter in someone else's name
         flags = list(files.get(cid, {}).get("flags", []))
-        for letter in letters:
-            flags += [f"(cover letter) {x}" for x in letter.get("flags", [])]
         flags += cand.get("red_flags", []) + (github or {}).get("red_flags", [])
+        letter_flags = [f"{l['source_file']}: {x}" for l in letters for x in l.get("flags", [])]
         status = statuses.get(cid, "Under Review")
         evidence = []
         for sk in s["skills"]:
@@ -92,11 +94,13 @@ def build_rows(work: str) -> tuple[dict, list[dict]]:
         rows.append({
             "rank": rank, "id": cid, "name": s.get("name") or cid,
             "status": status if status in STATUSES else "Under Review",
-            "role_match": s["role_match"], "required_found": s.get("required_found"),
+            "role_match": s["role_match"], "recency_role_match": s.get("recency_role_match"),
+            "required_found": s.get("required_found"),
             "required_total": s.get("required_total"), "missing_required": s.get("missing_required", []),
             "credibility": cred, "credibility_notes": cred_notes,
             "github_evidence": (github or {}).get("evidence", []),
-            "cover_letters": [l["source_file"] for l in letters],
+            "cover_letters": [l["source_file"] for l in letters], "letter_flags": letter_flags,
+            "links_not_opened": files.get(cid, {}).get("links_not_opened", []),
             "listed_only": [sk["skill"] for sk in s["skills"] if sk.get("skills_list_only")],
             "red_flags": list(dict.fromkeys(flags)), "evidence": evidence,
             "source_file": cand.get("source_file") or files.get(cid, {}).get("source_file", ""),
@@ -104,22 +108,34 @@ def build_rows(work: str) -> tuple[dict, list[dict]]:
     unread = [f for f in files.values() if f.get("status") != "ok"]
     unpaired = [f for f in files.values() if f.get("kind") == "cover_letter" and not f.get("pairs_with")]
     unclear = [f for f in files.values() if f.get("kind") == "unclear"]
-    meta = {"job": job, "as_of": scores.get("as_of"), "unread": unread, "unpaired": unpaired,
-            "unclear": unclear, "skipped": scores.get("skipped", [])}
+    pairings = [(f["source_file"], files.get(f["pairs_with"], {}).get("source_file", f["pairs_with"]),
+                 f.get("paired_by") or "?") for f in files.values()
+                if f.get("kind") == "cover_letter" and f.get("pairs_with")]
+    meta = {"job": job, "as_of": scores.get("as_of"), "recency": bool(scores.get("recency")), "unread": unread,
+            "unpaired": unpaired, "unclear": unclear, "pairings": pairings, "skipped": scores.get("skipped", [])}
     return meta, rows
 
 
 # ── CSV ──────────────────────────────────────────────────────────────────────
 
 def csv_safe(value) -> str:
-    """Stop spreadsheet apps from running a cell as a formula (CSV injection)."""
+    """Stop spreadsheet apps from running a cell as a formula (CSV injection).
+
+    Checks the first non-whitespace character after NFKC, so " =1", NBSP or a newline before
+    "=" and fullwidth signs (U+FF1D and friends) are caught; leading whitespace or control also gets the prefix.
+    """
     text = "" if value is None else str(value)
-    return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text
+    if not text:
+        return text
+    first = unicodedata.normalize("NFKC", text).lstrip()[:1]
+    if first in ("=", "+", "-", "@") or text[0].isspace() or not text[0].isprintable():
+        return "'" + text
+    return text
 
 
 def write_csv(path: str, rows: list[dict]) -> None:
     cols = ["rank", "candidate_id", "name", "status", "role_match", "required_found", "missing_required",
-            "credibility", "red_flag_count", "red_flags", "source_file"]
+            "credibility", "red_flag_count", "red_flags", "cover_letter_flags", "recency_role_match", "source_file"]
     with open(path, "w", newline="", encoding="utf-8-sig") as fh:
         w = csv.writer(fh)
         w.writerow(cols)
@@ -128,21 +144,30 @@ def write_csv(path: str, rows: list[dict]) -> None:
             w.writerow([csv_safe(v) for v in (
                 r["rank"], r["id"], r["name"], r["status"], na(r["role_match"]), req,
                 "; ".join(r["missing_required"]), na(r["credibility"]), len(r["red_flags"]),
-                " | ".join(r["red_flags"]), r["source_file"])])
+                " | ".join(r["red_flags"]), " | ".join(r.get("letter_flags", [])),
+                na(r.get("recency_role_match")), r["source_file"])])
 
 
 # ── Markdown ─────────────────────────────────────────────────────────────────
 
+_MD_SPECIAL = re.compile(r"([\\`*_{}\[\]()#+!|<>~&@])")
+
+
 def md(text) -> str:
-    return str(text).replace("\\", "\\\\").replace("|", "\\|").replace("\n", " ").replace("<", "&lt;")
+    """Untrusted text made inert in Markdown: specials escaped, autolinks (www., scheme://, a@b) broken."""
+    text = " ".join(str(text).split())  # no newlines: nothing can start a new block
+    text = _MD_SPECIAL.sub(r"\\\1", text)
+    text = text.replace("://", ":\\/\\/")
+    return re.sub(r"(?i)\bwww\.", r"www\\.", text)
 
 
 def write_md(path: str, meta: dict, rows: list[dict]) -> None:
     job = meta["job"]
     out = [f"# Shortlist: {md(job['title'])}", "",
            f"Ranked by role match (0-100, evidence in the resume for the job's skills). Credibility "
-           f"(0-100) is shown separately and does not change the rank. n/a = could not be scored or checked. "
-           f"Recency as of {meta['as_of']}.", "",
+           f"(0-100) is shown separately and does not change the rank. n/a = could not be scored or checked."
+           + (f" Recency-weighted role match (as of {meta['as_of']}) is shown separately and does not rank."
+              if meta.get("recency") else ""), "",
            "| Rank | Candidate | Status | Role match | Required skills found | Credibility | Red flags |",
            "|---:|---|---|---:|---:|---:|---:|"]
     for r in rows:
@@ -162,10 +187,20 @@ def write_md(path: str, meta: dict, rows: list[dict]) -> None:
         if r["missing_required"]:
             out.append("- Missing required skills: " + ", ".join(md(s) for s in r["missing_required"]))
         out.append("- Credibility: " + md("; ".join(r["credibility_notes"])))
+        if meta.get("recency"):
+            out.append(f"- Recency-weighted role match (not used for ranking): {na(r.get('recency_role_match'))}")
         if r["cover_letters"]:
             out.append("- Cover letter: " + ", ".join(md(c) for c in r["cover_letters"]) + " (evidence only)")
         for f in r["red_flags"]:
             out.append(f"- RED FLAG: {md(f)}")
+        for f in r.get("letter_flags", []):
+            out.append(f"- Cover letter flag (not counted for this candidate): {md(f)}")
+        if r.get("links_not_opened"):
+            out.append("- Other links in the resume (not opened): " + ", ".join(md(h) for h in r["links_not_opened"]))
+    if meta.get("pairings"):
+        out += ["", "## Cover letter pairings to confirm", ""]
+        out += [f"- {md(l)} -> {md(r_)} (matched by {md(by)}). Confirm this is the same person."
+                for l, r_, by in meta["pairings"]]
     notes = []
     notes += [f"- Not read: {md(f['source_file'])}: {md('; '.join(f.get('notes', [])))}" for f in meta["unread"]]
     notes += [f"- Cover letter with no matching resume: {md(f['source_file'])}" for f in meta["unpaired"]]
@@ -206,7 +241,9 @@ def write_html(path: str, meta: dict, rows: list[dict]) -> None:
          f"<title>Shortlist: {e(job['title'])}</title><style>{CSS}</style></head><body><main>",
          f"<h1>Shortlist: {e(job['title'])}</h1>",
          "<p class='lede'>Ranked by role match (0-100). Credibility is shown separately and does not change the "
-         f"rank. n/a means it could not be scored or checked. Recency as of {e(meta['as_of'])}.</p>",
+         "rank. n/a means it could not be scored or checked."
+         + (f" Recency-weighted role match (as of {e(meta['as_of'])}) is shown separately and does not rank."
+            if meta.get("recency") else "") + "</p>",
          "<div class='wrap'><table><thead><tr><th>#</th><th>Candidate</th><th>Status</th><th>Role match</th>"
          "<th>Required</th><th>Credibility</th><th>Red flags</th></tr></thead><tbody>"]
     for r in rows:
@@ -226,14 +263,23 @@ def write_html(path: str, meta: dict, rows: list[dict]) -> None:
         h.append(f"<p class='muted'>Credibility: {e('; '.join(r['credibility_notes']))}</p>")
         if r["github_evidence"]:
             h.append("<p class='muted'>GitHub: " + e("; ".join(r["github_evidence"])) + "</p>")
+        if meta.get("recency"):
+            h.append(f"<p class='muted'>Recency-weighted role match (not used for ranking): "
+                     f"{na(r.get('recency_role_match'))}</p>")
         if r["cover_letters"]:
             h.append(f"<p class='muted'>Cover letter: {e(', '.join(r['cover_letters']))} (evidence only)</p>")
+        for f in r.get("letter_flags", []):
+            h.append(f"<p class='muted'>Cover letter flag (not counted): {e(f)}</p>")
+        if r.get("links_not_opened"):
+            h.append(f"<p class='muted'>Other links in the resume (not opened): "
+                     f"{e(', '.join(r['links_not_opened']))}</p>")
         h.append("<details><summary>Skill evidence</summary><ul>")
         for ev in r["evidence"]:
             kind = "required" if ev["required"] else "nice to have"
             h.append(f"<li><b>{e(ev['skill'])}</b> ({kind}): {na(ev['score'], '{:.0f}')} &ndash; {e(ev['where'])}</li>")
         h.append("</ul></details></section>")
-    notes = [f"Not read: {f['source_file']}: {'; '.join(f.get('notes', []))}" for f in meta["unread"]]
+    notes = [f"Confirm cover letter pairing: {l} -> {r_} (matched by {by})" for l, r_, by in meta.get("pairings", [])]
+    notes += [f"Not read: {f['source_file']}: {'; '.join(f.get('notes', []))}" for f in meta["unread"]]
     notes += [f"Cover letter with no matching resume: {f['source_file']}" for f in meta["unpaired"]]
     notes += [f"Unclear whether resume or cover letter: {f['source_file']}" for f in meta["unclear"]]
     notes += [f"Not scored: {s}" for s in meta["skipped"]]
