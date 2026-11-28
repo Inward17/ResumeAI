@@ -26,7 +26,9 @@ FOUND_THRESHOLD = 3.0      # out of 10
 SKILLS_ONLY_CAP = 6.0      # out of 10: a skill only in the skills list can't score higher
 OTHER_EVIDENCE = 0.5
 
-# Recency of experience evidence (not in the app, which had no dates in its scorer)
+# Optional recency of experience evidence (not in the app). Off by default: discounting older
+# work can disadvantage career returners and older applicants, so it is shown as a separate
+# number and never ranks.
 RECENT_MONTHS, OLDER_MONTHS = 24, 60
 RECENCY = {"recent": 1.0, "older": 0.75, "old": 0.5, "undated": 0.75}
 
@@ -96,7 +98,7 @@ def sections(candidate: dict) -> dict[str, list[tuple[str, str, str | None]]]:
         if text:
             when = f"{e.get('start') or '?'} to {e.get('end') or '?'}"
             role = _join(e.get("title"), "at " + e["company"] if e.get("company") else "") or "role"
-            exp.append((text, f"{role} ({when}", e))
+            exp.append((text, f"{role} ({when})", e))
     if exp:
         out["experience"] = exp
     proj = []
@@ -111,7 +113,8 @@ def sections(candidate: dict) -> dict[str, list[tuple[str, str, str | None]]]:
 
 # ── Scoring (evidence_scorer.score_skill) ────────────────────────────────────
 
-def score_skill(skill: str, secs: dict, aliases: dict, today: int) -> dict:
+def score_skill(skill: str, secs: dict, aliases: dict, today: int | None = None) -> dict:
+    """Evidence score for one skill; today (months) turns on the optional recency discount."""
     canonical, terms = skill_terms(skill, aliases)
     if not secs:
         return {"skill": skill, "canonical": canonical, "score": None, "found": None, "evidence": {}, "where": []}
@@ -120,10 +123,10 @@ def score_skill(skill: str, secs: dict, aliases: dict, today: int) -> dict:
         best = 0.0
         for text, label, entry in items:
             if mentions(text, terms, skill.strip()):
-                if name == "experience":
+                if name == "experience" and today is not None:
                     tag = recency(entry, today)
                     value = RECENCY[tag]
-                    label = f"{label}, {tag})"
+                    label = f"{label}, {tag}"
                 else:
                     value = 1.0
                 best = max(best, value)
@@ -148,16 +151,21 @@ def score_skill(skill: str, secs: dict, aliases: dict, today: int) -> dict:
     }
 
 
-def score_candidate(candidate: dict, job: dict, aliases: dict, today: int) -> dict:
+def _mean(scores: list[dict]) -> float | None:
+    # pipeline.run_unified_skill_scoring: role match = mean over required + preferred skills
+    usable = [s["score"] for s in scores if s["score"] is not None]
+    return round(sum(usable) / len(usable), 1) if usable and len(usable) == len(scores) else None
+
+
+def score_candidate(candidate: dict, job: dict, aliases: dict, today: int | None = None) -> dict:
+    """Role match without recency; with today (months), also recency_role_match, shown separately."""
     required = list(dict.fromkeys(job.get("required_skills") or []))
     preferred = [s for s in dict.fromkeys(job.get("preferred_skills") or []) if s not in required]
     secs = sections(candidate)
-    scores = [dict(score_skill(s, secs, aliases, today), required=s in required) for s in required + preferred]
-    usable = [s["score"] for s in scores if s["score"] is not None]
-    # pipeline.run_unified_skill_scoring: role match = mean over required + preferred skills
-    role_match = round(sum(usable) / len(usable), 1) if usable and len(usable) == len(scores) else None
+    scores = [dict(score_skill(s, secs, aliases), required=s in required) for s in required + preferred]
+    role_match = _mean(scores)
     req = [s for s in scores if s["required"]]
-    return {
+    row = {
         "id": candidate["id"],
         "name": candidate.get("name"),
         "role_match": role_match,
@@ -166,6 +174,13 @@ def score_candidate(candidate: dict, job: dict, aliases: dict, today: int) -> di
         "missing_required": [s["skill"] for s in req if s["found"] is False],
         "skills": scores,
     }
+    if today is not None:
+        dated = [score_skill(s, secs, aliases, today) for s in required + preferred]
+        row["recency_role_match"] = _mean(dated)
+        for plain, d in zip(scores, dated):
+            plain["recency_score"] = d["score"]
+            plain["recency_where"] = d["where"]
+    return row
 
 
 def rank_key(row: dict):
@@ -177,7 +192,9 @@ def main(argv=None) -> int:
     ap.add_argument("job")
     ap.add_argument("candidates", help="folder of candidate JSON files")
     ap.add_argument("--out", help="default: scores.json next to job.json")
-    ap.add_argument("--today", help="YYYY-MM used for recency (default: this month)")
+    ap.add_argument("--recency", action="store_true",
+                    help="also compute a recency-weighted role match (shown separately, never ranks)")
+    ap.add_argument("--today", help="YYYY-MM used with --recency (default: this month)")
     args = ap.parse_args(argv)
 
     job = load_json(args.job)
@@ -188,6 +205,8 @@ def main(argv=None) -> int:
     today = _months(today_s)
     if not today or not re.match(r"^\d{4}-\d{2}$", today_s):
         die("--today must be YYYY-MM")
+    if not args.recency:
+        today = None
     aliases = load_aliases()
     rows, skipped = [], []
     for path in sorted(glob.glob(os.path.join(args.candidates, "*.json"))):
@@ -203,7 +222,8 @@ def main(argv=None) -> int:
         rows.append(score_candidate(cand, job, aliases, today))
     rows.sort(key=rank_key)
     out = args.out or os.path.join(os.path.dirname(os.path.abspath(args.job)), "scores.json")
-    write_json(out, {"job": job["title"], "as_of": today_s, "method": "keyword+alias evidence, no embeddings",
+    write_json(out, {"job": job["title"], "recency": bool(args.recency), "as_of": today_s if args.recency else None,
+                     "method": "keyword+alias evidence, no embeddings",
                      "candidates": rows, "skipped": skipped})
     print(f"{'rank':<5}{'role match':<12}{'required':<10}candidate")
     for i, r in enumerate(rows, 1):

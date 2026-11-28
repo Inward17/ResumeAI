@@ -40,7 +40,7 @@ TRIVIAL_TOKENS = {"todo", "clone", "calculator", "test", "demo", "practice", "tu
                   "sample", "example", "helloworld"}
 TRIVIAL_EXCLUSIONS = ["machine-learning", "deep-learning", "reinforcement-learning", "machine_learning",
                       "deep_learning", "reinforcement_learning", "hackathon", "competition", "challenge"]
-NEW_ACCOUNT_DAYS = 180  # skill-only rule, not in the app
+MAX_REPO_PAGES = 3  # 100 repos per page: up to 300 repos, beyond that the result is marked partial
 
 # Skills that are GitHub languages, so "claimed but no repo in it" is worth showing
 LANGUAGES = {"python", "javascript", "typescript", "java", "c", "c++", "c#", "go", "rust", "ruby", "php",
@@ -211,9 +211,17 @@ def check(candidate: dict, username: str, now: datetime.datetime) -> dict:
         user = get(f"/users/{quote(username)}")
         if user is None:
             out.update(status="not_found",
-                       red_flags=[f"GitHub account '{username}' named on the resume was not found"])
+                       red_flags=[f"GitHub account '{username}' named on the resume was not found (check for a typo)"])
             return out
-        repos = get(f"/users/{quote(username)}/repos?per_page=100&sort=pushed&type=owner") or []
+        repos = []
+        for page in range(1, MAX_REPO_PAGES + 1):
+            batch = get(f"/users/{quote(username)}/repos?per_page=100&sort=pushed&type=owner&page={page}") or []
+            if not isinstance(batch, list):
+                repos = None
+                break
+            repos += batch
+            if len(batch) < 100:
+                break
     except Unavailable as exc:
         out["reason"] = str(exc)
         return out
@@ -226,6 +234,9 @@ def check(candidate: dict, username: str, now: datetime.datetime) -> dict:
                       "public_repos": user.get("public_repos")}
     stats = repo_stats(repos, now)
     out["repos"] = {k: v for k, v in stats.items() if k != "authenticity"}
+    public = user.get("public_repos") if isinstance(user.get("public_repos"), int) else len(repos)
+    partial = public > len(repos)
+    out["repos"]["partial"] = partial
 
     langs: dict[str, int] = {}
     for r in repos:
@@ -241,6 +252,8 @@ def check(candidate: dict, username: str, now: datetime.datetime) -> dict:
     out["projects_found"], out["projects_not_found"] = found, missing
     claimed_projects = len(found) + len(missing)
     consistency = len(found) / claimed_projects if claimed_projects else None
+    if partial and missing:
+        consistency = None  # an unfetched repo may be the missing project: can't tell
     out["signals"] = {"ResumeConsistency": None if consistency is None else round(consistency, 3),
                       "RepositoryAuthenticity": stats["authenticity"]}
     out["score"], out["confidence"] = fuse(out["signals"])
@@ -249,14 +262,14 @@ def check(candidate: dict, username: str, now: datetime.datetime) -> dict:
                    "(code/README originality, commit behaviour and OSS work are not checked), so confidence is LOW.")
 
     # signal_fusion RED_FLAG_RULES that need only REST data
+    # A new account or no public repos is not a red flag: absence of evidence isn't evidence
     if consistency is not None and consistency < 0.5:
         out["red_flags"].append("Less than half of claimed projects found on GitHub")
     if stats["total"] and stats["original_ratio"] < 0.4:
         out["red_flags"].append("Majority of repositories are forks, not original work")
-    if not stats["total"]:
-        out["red_flags"].append("GitHub account has no public repositories")
-    if age is not None and age < NEW_ACCOUNT_DAYS:
-        out["red_flags"].append(f"GitHub account is only {age} days old")
+    if partial:
+        out["note"] += (f" Only the {len(repos)} most recently pushed of {public} public repos were read, "
+                        "so projects not found may still exist.")
     out["evidence"] = [f"{stats['original']} original / {stats['forked']} forked public repos"] + (
         [f"languages: {', '.join(list(out['languages'])[:6])}"] if langs else []) + (
         [f"projects found: {', '.join(m['project'] + ' -> ' + m['repo'] for m in found)}"] if found else [])

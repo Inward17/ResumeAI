@@ -19,12 +19,13 @@ STR, OPT, LIST = "str", "opt", "list"
 
 CANDIDATE = {
     "id": STR, "source_file": STR, "name": OPT, "summary": OPT,
-    "contact": {"email": OPT, "phone": OPT, "location": OPT},
+    # No location and no education dates: both are proxies for protected characteristics
+    "contact": {"email": OPT, "phone": OPT},
     "links": {"github": OPT, "linkedin": OPT, "portfolio": LIST},
     "skills": LIST, "certifications": LIST, "red_flags": LIST,
     "experience": [{"title": OPT, "company": OPT, "description": OPT, "start": "date", "end": "end"}],
     "projects": [{"name": OPT, "description": OPT, "technologies": LIST, "url": OPT, "year": "date"}],
-    "education": [{"degree": OPT, "institution": OPT, "start": "date", "end": "end"}],
+    "education": [{"degree": OPT, "institution": OPT}],
 }
 JOB = {"title": STR, "description": OPT, "seniority": OPT, "location": OPT,
        "required_skills": LIST, "preferred_skills": LIST}

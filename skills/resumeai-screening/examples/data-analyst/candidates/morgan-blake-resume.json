@@ -2,10 +2,23 @@
   "id": "morgan-blake-resume",
   "source_file": "morgan_blake_resume.txt",
   "name": "Morgan Blake",
-  "contact": {"email": "morgan.blake@example.com", "phone": null, "location": null},
-  "links": {"github": null, "linkedin": null, "portfolio": []},
+  "contact": {
+    "email": "morgan.blake@example.com",
+    "phone": null
+  },
+  "links": {
+    "github": null,
+    "linkedin": null,
+    "portfolio": []
+  },
   "summary": null,
-  "skills": ["SQL", "Python", "Tableau", "Excel", "Social media"],
+  "skills": [
+    "SQL",
+    "Python",
+    "Tableau",
+    "Excel",
+    "Social media"
+  ],
   "experience": [
     {
       "title": "Marketing Coordinator",
@@ -17,7 +30,10 @@
   ],
   "projects": [],
   "education": [
-    {"degree": "BA Communications", "institution": "Example College", "start": "2015", "end": "2018"}
+    {
+      "degree": "BA Communications",
+      "institution": "Example College"
+    }
   ],
   "certifications": [],
   "red_flags": []
