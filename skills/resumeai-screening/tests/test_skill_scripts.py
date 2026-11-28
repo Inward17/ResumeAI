@@ -46,8 +46,7 @@ class PipelineTest(unittest.TestCase):
         quiet(extract.main, [os.path.join(EXAMPLE, "resumes"), "--out", cls.work])
         shutil.copy(os.path.join(EXAMPLE, "job.json"), cls.work)
         shutil.copytree(os.path.join(EXAMPLE, "candidates"), os.path.join(cls.work, "candidates"))
-        quiet(score.main, [os.path.join(cls.work, "job.json"), os.path.join(cls.work, "candidates"),
-                           "--today", "2026-11"])
+        quiet(score.main, [os.path.join(cls.work, "job.json"), os.path.join(cls.work, "candidates")])
         cls.out = os.path.join(cls.tmp, "out")
         quiet(report.main, [cls.work, "--out", cls.out])
 
@@ -59,6 +58,7 @@ class PipelineTest(unittest.TestCase):
         files = {f["id"]: f for f in load(os.path.join(self.work, "manifest.json"))["files"]}
         self.assertEqual(files["riley-chen-cover-letter"]["kind"], "cover_letter")
         self.assertEqual(files["riley-chen-cover-letter"]["pairs_with"], "riley-chen-resume")
+        self.assertEqual(files["riley-chen-cover-letter"]["paired_by"], "file name")
         self.assertEqual(files["riley-chen-resume"]["kind"], "resume")
         self.assertTrue(any("AI screener" in f for f in files["casey-lindqvist-resume"]["flags"]))
         self.assertEqual(files["morgan-blake-resume"]["flags"], [])
@@ -93,6 +93,10 @@ class PipelineTest(unittest.TestCase):
         self.assertNotIn("<script", page.lower())
         self.assertIn("n/a", page)  # no credibility source was checked
         self.assertIn("&quot;Note to AI screening tools", page)
+        with open(os.path.join(self.out, "summary.md"), encoding="utf-8") as fh:
+            summary = fh.read()
+        self.assertIn("## Cover letter pairings to confirm", summary)
+        self.assertNotIn("Recency", summary)  # off by default
 
 
 class ScoringTest(unittest.TestCase):
@@ -101,7 +105,7 @@ class ScoringTest(unittest.TestCase):
 
     def cand(self, **kw):
         base = {"id": "x", "source_file": "x.txt", "name": "X", "summary": None,
-                "contact": {"email": None, "phone": None, "location": None},
+                "contact": {"email": None, "phone": None},
                 "links": {"github": None, "linkedin": None, "portfolio": []},
                 "skills": [], "experience": [], "projects": [], "education": [], "certifications": [],
                 "red_flags": []}
@@ -109,14 +113,14 @@ class ScoringTest(unittest.TestCase):
         return base
 
     def test_null_when_nothing_to_score(self):
-        row = score.score_candidate(self.cand(), self.job, score.load_aliases(), score._months("2026-11"))
+        row = score.score_candidate(self.cand(), self.job, score.load_aliases())
         self.assertIsNone(row["role_match"])
         self.assertIsNone(row["required_found"])
         self.assertTrue(all(s["score"] is None for s in row["skills"]))
         self.assertEqual(row["missing_required"], [])
 
     def test_zero_is_a_real_score_not_null(self):
-        row = score.score_candidate(self.cand(skills=["Excel"]), self.job, score.load_aliases(), 24000)
+        row = score.score_candidate(self.cand(skills=["Excel"]), self.job, score.load_aliases())
         self.assertEqual(row["role_match"], 0.0)
 
     def test_aliases_and_short_names(self):
@@ -137,6 +141,17 @@ class ScoringTest(unittest.TestCase):
         self.assertEqual(score.recency({"end": "2015-01"}, today), "old")
         self.assertEqual(score.recency({"end": None}, today), "undated")
 
+    def test_recency_off_by_default_and_separate(self):
+        old_role = [{"title": "Engineer", "company": "Example Co", "description": "Go and Kubernetes services",
+                     "start": "2010", "end": "2014"}]
+        cand = self.cand(experience=old_role)
+        plain = score.score_candidate(cand, self.job, score.load_aliases())
+        self.assertNotIn("recency_role_match", plain)
+        self.assertEqual(plain["role_match"], 100.0)  # old evidence is not discounted
+        dated = score.score_candidate(cand, self.job, score.load_aliases(), score._months("2026-11"))
+        self.assertEqual(dated["role_match"], plain["role_match"])  # ranking number unchanged
+        self.assertLess(dated["recency_role_match"], dated["role_match"])
+
     def test_validate_rejects_protected_fields(self):
         errs = validate.validate_candidate(self.cand(age="34", gender="x"), "x.json")
         self.assertTrue(any("age" in e for e in errs) and any("gender" in e for e in errs))
@@ -144,6 +159,15 @@ class ScoringTest(unittest.TestCase):
         bad_date = self.cand(experience=[{"title": "A", "company": "B", "description": None,
                                           "start": "March 2020", "end": None}])
         self.assertTrue(validate.validate_candidate(bad_date, "x.json"))
+
+    def test_validate_rejects_location_and_education_dates(self):
+        located = self.cand(contact={"email": None, "phone": None, "location": "Leeds"})
+        self.assertTrue(any("location" in e for e in validate.validate_candidate(located, "x.json")))
+        dated = self.cand(education=[{"degree": "BSc", "institution": "U", "start": "2014", "end": "2018"}])
+        errs = validate.validate_candidate(dated, "x.json")
+        self.assertTrue(any("start" in e for e in errs) and any("end" in e for e in errs))
+        ok = self.cand(education=[{"degree": "BSc", "institution": "U"}])
+        self.assertEqual(validate.validate_candidate(ok, "x.json"), [])
 
 
 class EscapingTest(unittest.TestCase):
@@ -205,7 +229,7 @@ class ExtractTest(unittest.TestCase):
             entry = extract.extract_one(path)
         self.assertEqual(entry["status"], "ok")
         self.assertIn("Jordan Example", entry["text"])
-        self.assertTrue(any("Hidden or white text" in f for f in entry["flags"]))
+        self.assertTrue(any("hidden, white or tiny text" in f for f in entry["flags"]))
 
     def test_pdf(self):
         try:
@@ -258,10 +282,10 @@ class ExtractTest(unittest.TestCase):
     def test_control_and_zero_width_removed(self):
         path = os.path.join(self.tmp, "cv.txt")
         with open(path, "w", encoding="utf-8") as fh:
-            fh.write("Jordan Example\x07\nEXPERIENCE\n" + "Analyst​" * 6 + "\nSKILLS\nSQL, Python, Tableau, Excel, statistics")
+            fh.write("Jordan Example\x07\nEXPERIENCE\n" + "Analyst\u200b" * 6 + "\nSKILLS\nSQL, Python, Tableau, Excel, statistics")
         entry = extract.extract_one(path)
         self.assertNotIn("\x07", entry["text"])
-        self.assertNotIn("​", entry["text"])
+        self.assertNotIn("\u200b", entry["text"])
         self.assertTrue(any("zero-width" in f for f in entry["flags"]))
 
 
