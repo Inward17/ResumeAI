@@ -1,0 +1,6 @@
+dist/
+work/
+out/
+__pycache__/
+# the repo ignores resumes/ (app uploads); these are fictional samples
+!examples/*/resumes/

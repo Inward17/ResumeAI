@@ -1,0 +1,307 @@
+#!/usr/bin/env python3
+"""Check the GitHub accounts named on resumes with the public GitHub REST API.
+
+    python3 verify_github.py work/                 # dry run: lists what would be looked up, sends nothing
+    python3 verify_github.py work/ --yes-network   # only after the user agreed
+
+Optional GITHUB_TOKEN env var raises the rate limit; it is sent as a header only.
+Only https://api.github.com is contacted (2 requests per candidate), redirects are
+refused, and nothing from the resume is used except a validated username.
+Writes work/github/<id>.json. Port of the REST-only parts of
+backend/app/services/github_services_v2 (repository stats, project matching, signal fusion).
+"""
+import argparse
+import datetime
+import glob
+import json
+import math
+import os
+import re
+import sys
+import urllib.error
+import urllib.request
+from difflib import SequenceMatcher
+from urllib.parse import quote, urlparse
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from common import GITHUB_USER_RE, ID_RE, inside, load_json, write_json  # noqa: E402
+
+API = "https://api.github.com"
+TIMEOUT = 15
+MAX_BYTES = 5 * 1024 * 1024
+
+# github_services_v2/config.py
+SIGNAL_WEIGHTS = {"ResumeConsistency": 0.20, "RepositoryAuthenticity": 0.20}  # the others need cloning
+REPO_AUTH = {"original": 0.40, "depth": 0.25, "recency": 0.15, "non_trivial": 0.20}
+COMMIT_DEPTH_CAP, RECENCY_FULL_DAYS, RECENCY_ZERO_DAYS = 50.0, 90, 365
+FUZZY_MATCH_THRESHOLD = 85
+MIN_SIGNALS_FOR_CONFIDENCE = 3
+TRIVIAL_TOKENS = {"todo", "clone", "calculator", "test", "demo", "practice", "tutorial", "learning",
+                  "sample", "example", "helloworld"}
+TRIVIAL_EXCLUSIONS = ["machine-learning", "deep-learning", "reinforcement-learning", "machine_learning",
+                      "deep_learning", "reinforcement_learning", "hackathon", "competition", "challenge"]
+NEW_ACCOUNT_DAYS = 180  # skill-only rule, not in the app
+
+# Skills that are GitHub languages, so "claimed but no repo in it" is worth showing
+LANGUAGES = {"python", "javascript", "typescript", "java", "c", "c++", "c#", "go", "rust", "ruby", "php",
+             "r", "scala", "kotlin", "swift", "dart", "julia", "matlab", "shell",
+             "haskell", "elixir", "clojure", "lua", "perl", "vue"}
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None  # a redirect becomes an HTTPError instead of a request to another host
+
+
+OPENER = urllib.request.build_opener(NoRedirect)
+
+
+def github_username(value) -> str | None:
+    """Username from a github.com URL or a bare username; None if it isn't valid (routes/resume.py)."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    value = value.strip()
+    if value.startswith("@"):
+        value = value[1:]
+    if "github.com" in value.lower():
+        if "://" not in value:
+            value = "https://" + value
+        parsed = urlparse(value)
+        if (parsed.hostname or "") not in ("github.com", "www.github.com"):
+            return None
+        value = parsed.path.strip("/").split("/")[0]
+    return value if GITHUB_USER_RE.match(value) else None
+
+
+class Unavailable(Exception):
+    pass
+
+
+def get(path: str):
+    """GET a JSON document from api.github.com; the path is built only from a validated username."""
+    url = API + path
+    if urlparse(url).hostname != "api.github.com":
+        raise Unavailable("refused: not api.github.com")
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "resumeai-screening-skill",
+               "X-GitHub-Api-Version": "2022-11-28"}
+    token = os.environ.get("GITHUB_TOKEN", "").strip()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    try:
+        with OPENER.open(urllib.request.Request(url, headers=headers), timeout=TIMEOUT) as resp:
+            body = resp.read(MAX_BYTES + 1)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return None
+        if exc.code in (403, 429):
+            raise Unavailable("GitHub rate limit reached (set GITHUB_TOKEN or try later)")
+        if exc.code == 401:
+            raise Unavailable("GITHUB_TOKEN was rejected (401)")
+        raise Unavailable(f"GitHub answered HTTP {exc.code}")
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise Unavailable(f"GitHub could not be reached ({type(exc).__name__})")
+    if len(body) > MAX_BYTES:
+        raise Unavailable("GitHub response too large")
+    try:
+        return json.loads(body)
+    except ValueError:
+        raise Unavailable("GitHub sent a response that isn't JSON")
+
+
+# ── Matching (matching/project_matcher.py, stages 1-2; stage 3 used embeddings) ──
+
+def _norm(text: str) -> str:
+    return re.sub(r"[-_\s]+", "", text.lower())
+
+
+def token_set_ratio(a: str, b: str) -> int:
+    """thefuzz.fuzz.token_set_ratio, stdlib version."""
+    ta, tb = set(re.findall(r"[a-z0-9]+", a.lower())), set(re.findall(r"[a-z0-9]+", b.lower()))
+    if not ta or not tb:
+        return 0
+    inter = " ".join(sorted(ta & tb))
+    s2 = " ".join(filter(None, [inter, " ".join(sorted(ta - tb))]))
+    s3 = " ".join(filter(None, [inter, " ".join(sorted(tb - ta))]))
+    ratio = lambda x, y: SequenceMatcher(None, x, y).ratio() if x and y else 0.0  # noqa: E731
+    return round(100 * max(ratio(inter, s2), ratio(inter, s3), ratio(s2, s3)))
+
+
+def match_projects(projects: list[dict], repos: list[dict]) -> tuple[list[dict], list[str]]:
+    found, missing = [], []
+    for p in projects:
+        name = (p.get("name") or "").strip()
+        if not name:
+            continue
+        best = None
+        for r in repos:
+            rname = r.get("name") or ""
+            if _norm(name) and _norm(name) == _norm(rname):
+                best = {"project": name, "repo": rname, "match": "EXACT"}
+                break
+            score = token_set_ratio(name, rname)
+            if score >= FUZZY_MATCH_THRESHOLD and (best is None or score > best["similarity"]):
+                best = {"project": name, "repo": rname, "match": "FUZZY", "similarity": score}
+        if best:
+            best.pop("similarity", None)
+            found.append(best)
+        else:
+            missing.append(name)
+    return found, missing
+
+
+# ── Signals (github_service.py step 4 + scoring/signal_fusion.py) ─────────────
+
+def _days_since(iso: str | None, now: datetime.datetime) -> int | None:
+    if not iso:
+        return None
+    try:
+        return (now - datetime.datetime.fromisoformat(iso.replace("Z", "+00:00"))).days
+    except ValueError:
+        return None
+
+
+def repo_stats(repos: list[dict], now: datetime.datetime) -> dict:
+    total = len(repos)
+    original = sum(not r.get("fork") for r in repos)
+    trivial = 0
+    for r in repos:
+        name = (r.get("name") or "").lower()
+        if not any(c in name for c in TRIVIAL_EXCLUSIONS) and set(re.split(r"[-_.]", name)) & TRIVIAL_TOKENS:
+            trivial += 1
+    pushes = [r.get("pushed_at") for r in repos if r.get("pushed_at")]
+    last_push = max(pushes) if pushes else None
+    stats = {"total": total, "original": original, "forked": total - original,
+             "non_trivial": total - trivial, "last_push": last_push}
+    if not total:
+        return {**stats, "authenticity": None}
+    days = _days_since(last_push, now)
+    if days is None or days >= RECENCY_ZERO_DAYS:
+        recency = 0.0
+    elif days <= RECENCY_FULL_DAYS:
+        recency = 1.0
+    else:
+        recency = (RECENCY_ZERO_DAYS - days) / (RECENCY_ZERO_DAYS - RECENCY_FULL_DAYS)
+    avg_size_kb = sum(r.get("size") or 0 for r in repos) / total
+    depth = min(1.0, min(avg_size_kb / 10, 200.0) / COMMIT_DEPTH_CAP)  # app heuristic: ~10 KB per commit
+    auth = (REPO_AUTH["original"] * original / total + REPO_AUTH["depth"] * depth
+            + REPO_AUTH["recency"] * recency + REPO_AUTH["non_trivial"] * (total - trivial) / total)
+    return {**stats, "original_ratio": round(original / total, 3), "authenticity": round(min(max(auth, 0), 1), 4)}
+
+
+def fuse(signals: dict) -> tuple[float | None, str]:
+    available = {k: min(max(v, 0.0), 1.0) for k, v in signals.items() if v is not None}
+    if not available:
+        return None, "LOW"
+    total = sum(SIGNAL_WEIGHTS[k] for k in available)
+    score = sum(SIGNAL_WEIGHTS[k] / total * v for k, v in available.items())
+    values = list(available.values())
+    if len(values) < MIN_SIGNALS_FOR_CONFIDENCE:
+        confidence = "LOW"
+    else:
+        mean = sum(values) / len(values)
+        std = math.sqrt(sum((v - mean) ** 2 for v in values) / len(values))
+        confidence = "HIGH" if std < 0.15 else "MEDIUM" if std <= 0.30 else "LOW"
+    return round(score * 100, 1), confidence
+
+
+def check(candidate: dict, username: str, now: datetime.datetime) -> dict:
+    out = {"id": candidate["id"], "username": username, "checked_at": now.strftime("%Y-%m-%d"),
+           "status": "not_checked", "score": None, "red_flags": [], "evidence": []}
+    try:
+        user = get(f"/users/{quote(username)}")
+        if user is None:
+            out.update(status="not_found",
+                       red_flags=[f"GitHub account '{username}' named on the resume was not found"])
+            return out
+        repos = get(f"/users/{quote(username)}/repos?per_page=100&sort=pushed&type=owner") or []
+    except Unavailable as exc:
+        out["reason"] = str(exc)
+        return out
+    if not isinstance(user, dict) or not isinstance(repos, list):
+        out["reason"] = "unexpected GitHub response"
+        return out
+    repos = [r for r in repos if isinstance(r, dict)]
+    age = _days_since(user.get("created_at"), now)
+    out["account"] = {"login": user.get("login"), "created_at": user.get("created_at"), "age_days": age,
+                      "public_repos": user.get("public_repos")}
+    stats = repo_stats(repos, now)
+    out["repos"] = {k: v for k, v in stats.items() if k != "authenticity"}
+
+    langs: dict[str, int] = {}
+    for r in repos:
+        if r.get("language") and not r.get("fork"):
+            langs[r["language"]] = langs.get(r["language"], 0) + 1
+    out["languages"] = dict(sorted(langs.items(), key=lambda kv: -kv[1]))
+    seen = {l.lower() for l in langs}
+    claimed = [s for s in candidate.get("skills") or [] if s.lower() in LANGUAGES]
+    out["claimed_languages_seen"] = [s for s in claimed if s.lower() in seen]
+    out["claimed_languages_not_seen"] = [s for s in claimed if s.lower() not in seen]
+
+    found, missing = match_projects(candidate.get("projects") or [], repos)
+    out["projects_found"], out["projects_not_found"] = found, missing
+    claimed_projects = len(found) + len(missing)
+    consistency = len(found) / claimed_projects if claimed_projects else None
+    out["signals"] = {"ResumeConsistency": None if consistency is None else round(consistency, 3),
+                      "RepositoryAuthenticity": stats["authenticity"]}
+    out["score"], out["confidence"] = fuse(out["signals"])
+    out["status"] = "checked"
+    out["note"] = ("Only 2 of the app's 6 GitHub signals are possible without cloning repositories "
+                   "(code/README originality, commit behaviour and OSS work are not checked), so confidence is LOW.")
+
+    # signal_fusion RED_FLAG_RULES that need only REST data
+    if consistency is not None and consistency < 0.5:
+        out["red_flags"].append("Less than half of claimed projects found on GitHub")
+    if stats["total"] and stats["original_ratio"] < 0.4:
+        out["red_flags"].append("Majority of repositories are forks, not original work")
+    if not stats["total"]:
+        out["red_flags"].append("GitHub account has no public repositories")
+    if age is not None and age < NEW_ACCOUNT_DAYS:
+        out["red_flags"].append(f"GitHub account is only {age} days old")
+    out["evidence"] = [f"{stats['original']} original / {stats['forked']} forked public repos"] + (
+        [f"languages: {', '.join(list(out['languages'])[:6])}"] if langs else []) + (
+        [f"projects found: {', '.join(m['project'] + ' -> ' + m['repo'] for m in found)}"] if found else [])
+    return out
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("work", help="work folder with candidates/")
+    ap.add_argument("--yes-network", action="store_true", help="the user agreed to contact api.github.com")
+    ap.add_argument("--only", help="comma-separated candidate ids")
+    args = ap.parse_args(argv)
+
+    only = {s.strip() for s in args.only.split(",")} if args.only else None
+    plan = []
+    for path in sorted(glob.glob(os.path.join(args.work, "candidates", "*.json"))):
+        cand = load_json(path)
+        cid = cand.get("id") if isinstance(cand, dict) else None
+        if not isinstance(cid, str) or not ID_RE.match(cid) or (only and cid not in only):
+            continue
+        raw = (cand.get("links") or {}).get("github")
+        plan.append((cand, raw, github_username(raw)))
+
+    if not args.yes_network:
+        print("Dry run, nothing sent. With --yes-network these lookups go to api.github.com:")
+        for cand, raw, user in plan:
+            print(f"  {cand['id']}: " + (f"{user}" if user else "skipped (no valid GitHub username)"))
+        return 2
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    for cand, raw, user in plan:
+        if user:
+            result = check(cand, user, now)
+        else:
+            result = {"id": cand["id"], "username": None, "status": "not_checked", "score": None,
+                      "red_flags": [], "evidence": [],
+                      "reason": "no GitHub link on the resume" if not raw else "GitHub link is not a valid username"}
+        write_json(inside(args.work, "github", cand["id"] + ".json"), result)
+        score = "n/a" if result["score"] is None else f"{result['score']:.1f}"
+        print(f"{cand['id']}: {result['status']} (score {score})"
+              + (f" - {result['reason']}" if result.get("reason") else ""))
+        for flag in result["red_flags"]:
+            print(f"    FLAG: {flag}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
