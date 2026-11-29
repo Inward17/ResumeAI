@@ -376,7 +376,7 @@ class GitHubTest(unittest.TestCase):
         self.assertIsNone(res["score"])
         err = urllib.error.HTTPError("u", 403, "rl", {}, None)
         with mock.patch.object(verify_github.OPENER, "open", side_effect=err):
-            quiet(verify_github.main, [work, "--yes-network"])
+            quiet(verify_github.main, [work, "--yes-network", "--force"])  # not_found is kept without --force
         res = load(os.path.join(work, "github", "x.json"))
         self.assertEqual(res["status"], "not_checked")
         self.assertIn("rate limit", res["reason"])

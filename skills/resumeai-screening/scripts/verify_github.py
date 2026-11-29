@@ -3,6 +3,12 @@
 
     python3 verify_github.py work/                 # dry run: lists what would be looked up, sends nothing
     python3 verify_github.py work/ --yes-network   # only after the user agreed
+    [--force] [--max-age-days 30] [--only id1,id2]
+
+A candidate is looked up again only when it was never checked, the GitHub link changed, the
+last check was not_checked (rate limited, unreachable) or partial, the candidate JSON changed,
+or the last check is older than --max-age-days; otherwise the saved result is kept
+(work/state.json, references/workflow-decisions.md). --force looks everyone up again.
 
 Optional GITHUB_TOKEN env var raises the rate limit; it is sent as a header only.
 Only https://api.github.com is contacted (2 requests per candidate), redirects are
@@ -24,7 +30,7 @@ from difflib import SequenceMatcher
 from urllib.parse import quote, urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from common import GITHUB_USER_RE, ID_RE, inside, load_json, write_json  # noqa: E402
+from common import GITHUB_USER_RE, ID_RE, inside, load_json, load_state, save_state, sha, write_json  # noqa: E402
 
 API = "https://api.github.com"
 TIMEOUT = 15
@@ -252,8 +258,10 @@ def check(candidate: dict, username: str, now: datetime.datetime) -> dict:
     out["projects_found"], out["projects_not_found"] = found, missing
     claimed_projects = len(found) + len(missing)
     consistency = len(found) / claimed_projects if claimed_projects else None
-    if partial and missing:
-        consistency = None  # an unfetched repo may be the missing project: can't tell
+    if (partial and missing) or not repos:
+        # an unfetched repo may be the missing project, and no public repos at all says nothing
+        # (private or client work): unavailable, never 0
+        consistency = None
     out["signals"] = {"ResumeConsistency": None if consistency is None else round(consistency, 3),
                       "RepositoryAuthenticity": stats["authenticity"]}
     out["score"], out["confidence"] = fuse(out["signals"])
@@ -276,11 +284,37 @@ def check(candidate: dict, username: str, now: datetime.datetime) -> dict:
     return out
 
 
+def due(username: str, cand_sha: str, last: dict | None, seen: dict, now: datetime.datetime,
+        max_age_days: int, force: bool = False) -> tuple[bool, str]:
+    """(look up again?, why) from the saved result `last` and the state entry `seen`."""
+    if force:
+        return True, "forced"
+    if not isinstance(last, dict) or not last.get("checked_at"):
+        return True, "never checked"
+    if last.get("username") != username:
+        return True, "GitHub link changed"
+    if last.get("status") not in ("checked", "not_found"):
+        return True, f"last check {last.get('status')}" + (f" ({last['reason']})" if last.get("reason") else "")
+    if (last.get("repos") or {}).get("partial"):
+        return True, "last check was partial"
+    if seen.get("candidate_sha") != cand_sha:
+        return True, "candidate data changed (projects and skills feed the check)"
+    try:
+        checked = datetime.datetime.strptime(last["checked_at"], "%Y-%m-%d").replace(tzinfo=datetime.timezone.utc)
+    except (TypeError, ValueError):
+        return True, "last check date unreadable"
+    if (now - checked).days > max_age_days:
+        return True, f"last checked {last['checked_at']}, older than {max_age_days} days"
+    return False, f"checked {last['checked_at']}, nothing changed"
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("work", help="work folder with candidates/")
     ap.add_argument("--yes-network", action="store_true", help="the user agreed to contact api.github.com")
     ap.add_argument("--only", help="comma-separated candidate ids")
+    ap.add_argument("--force", action="store_true", help="look everyone up again, even if nothing changed")
+    ap.add_argument("--max-age-days", type=int, default=30, help="re-check results older than this (default 30)")
     args = ap.parse_args(argv)
 
     only = {s.strip() for s in args.only.split(",")} if args.only else None
@@ -293,26 +327,49 @@ def main(argv=None) -> int:
         raw = (cand.get("links") or {}).get("github")
         plan.append((cand, raw, github_username(raw)))
 
+    now = datetime.datetime.now(datetime.timezone.utc)
+    seen = load_state(args.work).get("github") or {}
+    decisions = {}
+    for cand, raw, user in plan:
+        if user:
+            last_path = os.path.join(args.work, "github", cand["id"] + ".json")
+            try:
+                last = load_json(last_path) if os.path.exists(last_path) else None
+            except ValueError:
+                last = None
+            decisions[cand["id"]] = due(user, sha(cand), last, seen.get(cand["id"]) or {}, now,
+                                        args.max_age_days, args.force)
+
     if not args.yes_network:
         print("Dry run, nothing sent. With --yes-network these lookups go to api.github.com:")
         for cand, raw, user in plan:
-            print(f"  {cand['id']}: " + (f"{user}" if user else "skipped (no valid GitHub username)"))
+            if not user:
+                print(f"  {cand['id']}: skipped (no valid GitHub username)")
+                continue
+            run, why = decisions[cand["id"]]
+            print(f"  {cand['id']}: {user} - " + ("look up: " if run else "keep saved result: ") + why)
         return 2
 
-    now = datetime.datetime.now(datetime.timezone.utc)
     for cand, raw, user in plan:
         if user:
+            run, why = decisions[cand["id"]]
+            if not run:
+                print(f"{cand['id']}: kept ({why})")
+                continue
             result = check(cand, user, now)
+            seen[cand["id"]] = {"username": user, "candidate_sha": sha(cand)}
         else:
             result = {"id": cand["id"], "username": None, "status": "not_checked", "score": None,
                       "red_flags": [], "evidence": [],
                       "reason": "no GitHub link on the resume" if not raw else "GitHub link is not a valid username"}
+            seen.pop(cand["id"], None)  # this not_checked result replaces any earlier one for an old link
         write_json(inside(args.work, "github", cand["id"] + ".json"), result)
         score = "n/a" if result["score"] is None else f"{result['score']:.1f}"
         print(f"{cand['id']}: {result['status']} (score {score})"
               + (f" - {result['reason']}" if result.get("reason") else ""))
         for flag in result["red_flags"]:
             print(f"    FLAG: {flag}")
+    save_state(args.work, "github", seen)
     return 0
 
 

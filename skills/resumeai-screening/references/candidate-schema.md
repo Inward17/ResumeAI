@@ -86,6 +86,8 @@ stronger than "dbt" in the skills list.
 
 - `work/statuses.json`: `{"<id>": "Shortlisted"}`. Allowed values: Under Review,
   Shortlisted, Interview, Offer, Hired, Rejected. For the user's own tracking.
+- `work/state.json`: written by the scripts (what each stage last saw, see
+  `workflow-decisions.md`). Don't edit it; deleting it makes the next run treat everything as new.
 - `work/manual_checks.json`: `{"<id>": {"linkedin": "matches", "note": "..."}}`.
   `linkedin` is one of `matches`, `partly`, `contradicts`, `not_checked`, set only from
   what the user tells you they saw. See `references/scoring.md`.

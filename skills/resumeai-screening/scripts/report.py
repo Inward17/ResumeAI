@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Build the shortlist: out/shortlist.html, out/candidates.csv and out/summary.md.
 
-    python3 report.py work/ --out out/
+    python3 report.py work/ --out out/ [--kit-written id1,id2]
+
+--kit-written records in work/state.json what each interview kit was based on; later runs
+name the kits that are out of date because scores, flags, credibility or cover letters changed.
 
 Reads work/job.json, scores.json (from score.py), manifest.json, candidates/,
 and when present github/, manual_checks.json and statuses.json.
@@ -17,7 +20,7 @@ import sys
 import unicodedata
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from common import ID_RE, STATUSES, die, load_json  # noqa: E402
+from common import ID_RE, STATUSES, die, load_json, load_state, save_state, sha  # noqa: E402
 
 # unified_verification._calculate_match_scores: GitHub 50 %, LinkedIn 20 %, web 30 %
 CRED_WEIGHTS = {"github": 0.5, "linkedin": 0.2, "web": 0.3}
@@ -293,12 +296,31 @@ def write_html(path: str, meta: dict, rows: list[dict]) -> None:
         fh.write("\n".join(h))
 
 
+KIT_INPUTS = ("role_match", "required_found", "missing_required", "listed_only", "credibility",
+              "red_flags", "cover_letters", "letter_flags")
+
+
+def kit_basis(row: dict) -> str:
+    """Hash of what the interview questions are built from: when it changes, the kit is stale."""
+    return sha({k: row.get(k) for k in KIT_INPUTS})
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("work")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--kit-written", help="comma-separated ids whose interview kit was just written")
     args = ap.parse_args(argv)
     meta, rows = build_rows(args.work)
+    kit = load_state(args.work).get("kit") or {}
+    basis = {r["id"]: kit_basis(r) for r in rows}
+    if args.kit_written:
+        for cid in (c.strip() for c in args.kit_written.split(",")):
+            if cid in basis:
+                kit[cid] = basis[cid]
+            elif cid:
+                print(f"--kit-written: no scored candidate '{cid}'")
+        save_state(args.work, "kit", kit)
     os.makedirs(args.out, exist_ok=True)
     write_html(os.path.join(args.out, "shortlist.html"), meta, rows)
     write_csv(os.path.join(args.out, "candidates.csv"), rows)
@@ -306,6 +328,10 @@ def main(argv=None) -> int:
     for r in rows:
         print(f"{r['rank']}. {r['name']}: role match {na(r['role_match'])}, credibility {na(r['credibility'])}, "
               f"{len(r['red_flags'])} red flag(s)")
+    stale = [r["name"] for r in rows if r["id"] in kit and kit[r["id"]] != basis[r["id"]]]
+    if stale:
+        print("interview kit out of date (scores, flags, credibility or cover letters changed), "
+              "regenerate for: " + ", ".join(stale))
     print(f"\nwrote {', '.join(os.path.join(args.out, n) for n in ('shortlist.html', 'candidates.csv', 'summary.md'))}")
     return 0
 

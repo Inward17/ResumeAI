@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Per-skill evidence scores and role match for every candidate.
 
-    python3 score.py work/job.json work/candidates/ [--out work/scores.json] [--today 2026-11]
+    python3 score.py work/job.json work/candidates/ [--out work/scores.json] [--today 2026-11] [--force]
+
+Skips the run (scores kept) when job.json, every candidate file, the aliases and the options
+are unchanged since the last run (hashes in work/state.json); --force re-scores anyway.
 
 Port of backend/app/services/skill_matching (normalizer + evidence_scorer + pipeline)
 without embeddings: evidence is a whole-word match of the skill or one of its aliases
@@ -16,7 +19,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from common import ALIASES_PATH, die, load_json, write_json  # noqa: E402
+from common import ALIASES_PATH, die, file_sha, load_json, load_state, save_state, write_json  # noqa: E402
 from validate import validate_candidate, validate_job  # noqa: E402
 
 # evidence_scorer.SECTION_WEIGHTS without "github" (GitHub feeds credibility here, not role match)
@@ -195,6 +198,7 @@ def main(argv=None) -> int:
     ap.add_argument("--recency", action="store_true",
                     help="also compute a recency-weighted role match (shown separately, never ranks)")
     ap.add_argument("--today", help="YYYY-MM used with --recency (default: this month)")
+    ap.add_argument("--force", action="store_true", help="re-score even if no input changed")
     args = ap.parse_args(argv)
 
     job = load_json(args.job)
@@ -207,9 +211,32 @@ def main(argv=None) -> int:
         die("--today must be YYYY-MM")
     if not args.recency:
         today = None
+    out = args.out or os.path.join(os.path.dirname(os.path.abspath(args.job)), "scores.json")
+    work = os.path.dirname(os.path.abspath(args.job))
+    paths = sorted(glob.glob(os.path.join(args.candidates, "*.json")))
+    inputs = {"job": file_sha(args.job), "aliases": file_sha(ALIASES_PATH), "out": os.path.abspath(out),
+              "recency": today_s if args.recency else None,
+              "candidates": {os.path.basename(p): file_sha(p) for p in paths}}
+    last = load_state(work).get("score") or {}
+    if last == inputs and os.path.exists(out) and not args.force:
+        try:
+            kept = load_json(out)
+        except (OSError, ValueError):
+            kept = None  # unreadable output: score again below
+        if isinstance(kept, dict):
+            print(f"nothing changed since the last run (job, candidates, aliases, options): {out} kept. "
+                  "Use --force to re-score.")
+            return 1 if kept.get("skipped") else 0
+    if last and last.get("job") != inputs["job"]:
+        print("job.json changed: re-scoring every candidate")
+    old_c, new_c = last.get("candidates") or {}, inputs["candidates"]
+    for name in sorted(set(old_c) | set(new_c)):
+        if old_c and old_c.get(name) != new_c.get(name):
+            what = "new" if name not in old_c else "removed" if name not in new_c else "changed"
+            print(f"{what}: {name}")
     aliases = load_aliases()
     rows, skipped = [], []
-    for path in sorted(glob.glob(os.path.join(args.candidates, "*.json"))):
+    for path in paths:
         try:
             cand = load_json(path)
         except ValueError:
@@ -221,7 +248,6 @@ def main(argv=None) -> int:
             continue
         rows.append(score_candidate(cand, job, aliases, today))
     rows.sort(key=rank_key)
-    out = args.out or os.path.join(os.path.dirname(os.path.abspath(args.job)), "scores.json")
     write_json(out, {"job": job["title"], "recency": bool(args.recency), "as_of": today_s if args.recency else None,
                      "method": "keyword+alias evidence, no embeddings",
                      "candidates": rows, "skipped": skipped})
@@ -232,6 +258,7 @@ def main(argv=None) -> int:
         print(f"{i:<5}{rm:<12}{req:<10}{r.get('name') or r['id']}")
     for s in skipped:
         print(f"skipped: {s}")
+    save_state(work, "score", inputs)
     print(f"\nwrote {out}")
     return 1 if skipped else 0
 

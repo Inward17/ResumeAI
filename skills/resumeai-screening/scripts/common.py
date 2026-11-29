@@ -1,4 +1,5 @@
 """Shared helpers for the resumeai-screening scripts (stdlib only)."""
+import hashlib
 import json
 import os
 import re
@@ -156,6 +157,42 @@ def write_json(path: str, data) -> None:
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(data, fh, indent=2, ensure_ascii=False)
         fh.write("\n")
+
+
+# ── Run state (references/workflow-decisions.md) ─────────────────────────────
+# work/state.json remembers what each stage last saw (input hashes, outcomes, dates) so a
+# re-run only redoes what changed. Losing it is safe: everything is then treated as new.
+
+def sha(data) -> str:
+    """Short sha256 of bytes, text, or any JSON-able value (key order ignored)."""
+    if not isinstance(data, (bytes, str)):
+        data = json.dumps(data, sort_keys=True, ensure_ascii=False)
+    if isinstance(data, str):
+        data = data.encode("utf-8")
+    return hashlib.sha256(data).hexdigest()[:16]
+
+
+def file_sha(path: str) -> str | None:
+    try:
+        with open(path, "rb") as fh:
+            return sha(fh.read())
+    except OSError:
+        return None
+
+
+def load_state(work: str) -> dict:
+    try:
+        state = load_json(os.path.join(work, "state.json"))
+    except (OSError, ValueError):
+        return {}
+    return state if isinstance(state, dict) else {}
+
+
+def save_state(work: str, section: str, value) -> None:
+    """Replace one section of work/state.json, keeping the others."""
+    state = load_state(work)
+    state[section] = value
+    write_json(os.path.join(work, "state.json"), state)
 
 
 def inside(base: str, *parts: str) -> str:

@@ -12,7 +12,9 @@ For each required and nice-to-have skill:
 1. **Terms.** The skill as the job writes it, its canonical name and its aliases from
    `skill-aliases.json` (K8s -> Kubernetes, Postgres -> PostgreSQL, "hypothesis testing"
    -> Statistics). Whole-word match; names of 2 characters or less (Go, R, ML) match only
-   as the job wrote them or in capitals, so "go live" is not Go.
+   as the job wrote them or in capitals, so "go live" is not Go. Aliases are one-way for
+   broader skills: PostgreSQL or MySQL evidences a "SQL" requirement, but a "MySQL" requirement
+   needs MySQL itself (a specific database or dialect is never widened to generic SQL).
 2. **Evidence per section** (0-1), only for sections the resume has:
    - experience (weight 0.30): 1.0 if named in any role's title, company or description.
    - projects (0.25): 1.0 if named in a project's name, description or technologies.

@@ -1,5 +1,5 @@
 {
-  "_note": "canonical skill -> aliases. Ported from backend/app/services/skill_matching/normalizer.py (SKILL_ALIASES), inverted, with embedding-only phrases (e.g. 'kotlin android') turned back into plain names and data/analytics aliases added. Matching is case-insensitive except for names of 2 characters or less (Go, R, ML), which match only as written in the job or in capitals. Ambiguous short aliases (pg, py, cv, tf, rn) were dropped.",
+  "_note": "canonical skill -> aliases. Ported from backend/app/services/skill_matching/normalizer.py (SKILL_ALIASES), inverted, with embedding-only phrases (e.g. 'kotlin android') turned back into plain names and data/analytics aliases added. Matching is case-insensitive except for names of 2 characters or less (Go, R, ML), which match only as written in the job or in capitals. Ambiguous short aliases (pg, py, cv, tf, rn) were dropped. A specific database or dialect (MySQL, SQLite, PL/SQL, T-SQL, PostgreSQL) has its own entry so it is never widened to generic SQL; generic SQL is still evidenced by any of them.",
   "google cloud platform": ["gcp", "google cloud"],
   "amazon web services": ["aws"],
   "microsoft azure": ["azure"],
@@ -21,6 +21,11 @@
   "elasticsearch": ["elastic", "elk"],
   "microsoft sql server": ["mssql", "sql server", "t-sql", "tsql"],
   "sql": ["mysql", "postgresql", "sqlite", "t-sql", "pl/sql", "bigquery sql", "spark sql"],
+  "mysql": [],
+  "sqlite": [],
+  "pl/sql": ["plsql"],
+  "bigquery sql": [],
+  "spark sql": [],
   "machine learning": ["ml"],
   "deep learning": ["dl"],
   "artificial intelligence": ["ai"],

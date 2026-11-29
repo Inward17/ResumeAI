@@ -22,7 +22,7 @@ Gemini CLI, Cursor and GitHub Copilot, so one copy covers most agents.
 | Gemini CLI | `.gemini/skills/` or `.agents/skills/` | `~/.gemini/skills/` or `~/.agents/skills/` | or `gemini skills install <git-url-or-local-dir>` |
 | Cursor | `.agents/skills/` or `.cursor/skills/` | `~/.agents/skills/` or `~/.cursor/skills/` | |
 | GitHub Copilot (VS Code, CLI) | `.github/skills/` (also reads `.agents/skills/`, `.claude/skills/`) | `~/.copilot/skills/` or `~/.agents/skills/` | |
-| Apps that take a skill zip (e.g. claude.ai with code execution on) | upload `dist/resumeai-screening.zip` | | build it with the command below |
+| Chat apps that accept an uploaded skill zip (with code execution on) | upload `dist/resumeai-screening.zip` | | build it with the command below |
 
 ```
 cp -r skills/resumeai-screening ~/.agents/skills/        # personal, most agents

@@ -16,12 +16,14 @@ import subprocess
 import sys
 import threading
 import zipfile
+import zlib
 from difflib import SequenceMatcher
 from xml.etree import ElementTree
 from xml.parsers import expat
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from common import clean_text, die, inside, is_link_like, is_under, scan, write_json  # noqa: E402
+from common import (clean_text, die, inside, is_link_like, is_under, load_state, save_state, scan, sha,  # noqa: E402
+                    write_json)
 
 ALLOWED = (".pdf", ".docx", ".txt", ".md")
 MAX_FILE_BYTES = 10 * 1024 * 1024
@@ -105,7 +107,8 @@ def read_pdf(path: str, unsafe_dirs=()) -> tuple[str, str, list[str]]:
     if not exe:
         raise Unreadable("no PDF reader: install pypdf (pip install pypdf) or poppler's pdftotext")
     try:
-        done = subprocess.run([exe, "-q", "-enc", "UTF-8", "-l", str(MAX_PAGES), path, "-"],
+        # absolute input: the subprocess runs in pdftotext's own folder, not the caller's
+        done = subprocess.run([exe, "-q", "-enc", "UTF-8", "-l", str(MAX_PAGES), os.path.abspath(path), "-"],
                               capture_output=True, timeout=PDF_TIMEOUT, check=False,
                               cwd=os.path.dirname(exe))
     except subprocess.TimeoutExpired:
@@ -158,8 +161,8 @@ def _docx_xml(path: str) -> bytes:
             if len(xml) > MAX_DOCX_XML_BYTES:
                 raise Unreadable("DOCX body is too large")
             return xml
-    except (zipfile.BadZipFile, KeyError, EOFError, NotImplementedError):
-        raise Unreadable("not a valid DOCX file")
+    except (zipfile.BadZipFile, KeyError, EOFError, NotImplementedError, zlib.error, OSError, ValueError):
+        raise Unreadable("not a valid DOCX file (damaged or unsupported compression)")
 
 
 def _near_white(val: str) -> bool:
@@ -442,6 +445,7 @@ def main(argv=None) -> int:
     unsafe = [os.path.realpath(args.out)] + [os.path.realpath(i if os.path.isdir(i) else os.path.dirname(i) or ".")
                                              for i in args.inputs]
     used, entries = set(), []
+    seen = load_state(args.out).get("extract") or {}  # id -> text hash from the last run
     for path in files:
         entry = extract_one(path, unsafe)
         entry["id"] = make_id(path, used)
@@ -450,25 +454,34 @@ def main(argv=None) -> int:
         if text is not None:
             _write(inside(args.out, "text", entry["id"] + ".txt"), text)
             entry["text_file"] = f"text/{entry['id']}.txt"
+            entry["text_sha"] = sha(text)
+            # new / changed: (re)parse in Stage 3; unchanged: keep the candidate JSON
+            entry["change"] = ("new" if entry["id"] not in seen else
+                               "unchanged" if seen[entry["id"]] == entry["text_sha"] else "changed")
         if hidden:
             _write(inside(args.out, "text", entry["id"] + ".hidden.txt"), hidden)
             entry["hidden_text_file"] = f"text/{entry['id']}.hidden.txt"
         entries.append(entry)
     pair_letters([e for e in entries if e["status"] == "ok"])
-    write_json(inside(args.out, "manifest.json"), {"files": entries, "skipped_links": skipped})
+    removed = sorted(set(seen) - {e["id"] for e in entries})
+    write_json(inside(args.out, "manifest.json"), {"files": entries, "skipped_links": skipped, "removed": removed})
+    save_state(args.out, "extract", {e["id"]: e["text_sha"] for e in entries if e.get("text_sha")})
 
     for e in entries:
         extra = ""
         if e.get("kind") == "cover_letter":
             extra = f" -> suggested pair {e['pairs_with']} (by {e['paired_by']}; confirm)" if e.get("pairs_with") \
                 else " -> no matching resume"
-        print(f"{e['status']:<10} {e.get('kind') or '-':<12} {e['id']}{extra}")
+        change = f" [{e['change']}]" if e.get("change") else ""
+        print(f"{e['status']:<10} {e.get('kind') or '-':<12} {e['id']}{change}{extra}")
         for note in e["notes"]:
             print(f"           note: {note}")
         for flag in e["flags"]:
             print(f"           FLAG: {flag}")
     for s in skipped:
         print(f"skipped    {s}")
+    for r in removed:
+        print(f"removed    {r} (in the last run, not in this one: its old results are stale)")
     ok = sum(e["status"] == "ok" for e in entries)
     print(f"\n{ok}/{len(entries)} files extracted to {os.path.join(args.out, 'text')}; manifest: "
           f"{os.path.join(args.out, 'manifest.json')}")
