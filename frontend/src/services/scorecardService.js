@@ -69,8 +69,11 @@ export const cancelScorecardRequest = (jobId, candidateId, uid) =>
     call(`${cardUrl(jobId, candidateId)}/requests/${encodeURIComponent(uid)}`, send('DELETE'), 'Could not withdraw the request');
 
 /** Rejects with err.status 403 while the caller still owes their own scorecard */
-export const getEvidenceSummary = async (jobId, candidateId) =>
-    camel((await call(`${cardUrl(jobId, candidateId)}/summary`, {}, 'Could not load the evidence summary')).summary);
+export const getEvidenceSummary = async (jobId, candidateId) => {
+    const { summary } = await call(`${cardUrl(jobId, candidateId)}/summary`, {}, 'Could not load the evidence summary');
+    // Recommendation counts are keyed by id (strong_no, strong_yes): keep those keys as sent
+    return { ...camel(summary), recommendations: summary.recommendations };
+};
 
 export const getEvidenceBrief = async (jobId, candidateId) =>
     camel((await call(`${cardUrl(jobId, candidateId)}/brief`, send('POST'), 'Could not write the evidence brief')).brief);
