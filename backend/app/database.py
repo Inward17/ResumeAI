@@ -91,6 +91,7 @@ _INDEXES = [
     ("slack_connections", [("org_id", ASCENDING)], {"unique": True}),
     ("interviews", [("org_id", ASCENDING), ("start", ASCENDING)], {}),
     ("interviews", [("token_hash", ASCENDING)], {"unique": True, "sparse": True}),
+    ("scorecards", [("job_id", ASCENDING), ("candidate_id", ASCENDING), ("author_uid", ASCENDING)], {"unique": True}),
 ]
 
 
