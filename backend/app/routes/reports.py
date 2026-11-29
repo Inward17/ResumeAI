@@ -86,10 +86,10 @@ def pct(part: int, whole: int):
 
 def history(app: dict) -> tuple[list, bool]:
     """[(status, at)] oldest first, and whether it is a best-effort guess from timestamps."""
-    entries = [(normalize_status(e.get("status")) or e.get("status"), e["at"])
-               for e in app.get("status_history") or [] if isinstance(e, dict) and isinstance(e.get("at"), datetime)]
+    raw = [e for e in app.get("status_history") or [] if isinstance(e, dict) and isinstance(e.get("at"), datetime)]
+    entries = [(normalize_status(e.get("status")) or e.get("status"), e["at"]) for e in raw]
     if entries:
-        return entries, False
+        return entries, any(e.get("legacy") for e in raw)  # legacy: started before status tracking
     applied = app.get("application_date") or app.get("updated_at")
     status = normalize_status(app.get("status")) or "Under Review"
     guess = [("Under Review", applied)] if applied else []
@@ -195,7 +195,9 @@ def has_red_flags(verification: dict | None) -> bool:
     discrepancies = (v.get("verificationStatus") or {}).get("discrepancies") or []
     if any(isinstance(d, dict) and str(d.get("severity") or "").lower() in RED_FLAG_SEVERITIES for d in discrepancies):
         return True
-    return bool((v.get("githubData") or {}).get("redFlags"))
+    github = v.get("githubData") or {}
+    # a failed GitHub check stores a service-error marker in redFlags, not a finding about the candidate
+    return bool(github.get("success") and github.get("redFlags"))
 
 
 def failure_reason(status: str, error: str | None) -> str:
@@ -252,10 +254,16 @@ def job_status(job: dict) -> str:
     return job.get("status") or ("Active" if job.get("is_active", True) else "Closed")
 
 
-def job_health(jobs: list, rows: list, stuck_rows: list, overdue_rows: list, now: datetime) -> list:
+def job_health(jobs: list, rows: list, stuck_rows: list, overdue_rows: list, now: datetime,
+               last_applied_by_job: dict | None = None) -> list:
+    """``last_applied_by_job``: newest application per job regardless of the date filter
+    (defaults to the newest in ``rows``), so a date range can't make a job look quiet."""
     by_job = defaultdict(list)
     for r in rows:
         by_job[r["job_id"]].append(r)
+    if last_applied_by_job is None:
+        last_applied_by_job = {jid: max((r["applied"] for r in apps if r["applied"]), default=None)
+                               for jid, apps in by_job.items()}
     stuck_n = Counter(r["job_id"] for r in stuck_rows)
     overdue_n = Counter(r["job_id"] for r in overdue_rows)
     out = []
@@ -264,7 +272,7 @@ def job_health(jobs: list, rows: list, stuck_rows: list, overdue_rows: list, now
         apps = by_job.get(jid, [])
         posted = job.get("posted_at")
         open_days = int(_days(now - posted)) if isinstance(posted, datetime) else None
-        last_applied = max((r["applied"] for r in apps if r["applied"]), default=None)
+        last_applied = last_applied_by_job.get(jid)
         activity = [r["last_activity"] for r in apps if r["last_activity"]]
         status = job_status(job)
         quiet_since = last_applied or posted
@@ -431,13 +439,17 @@ async def build_report(user, job_id: Optional[str], start: Optional[date], end: 
     ).sort("application_date", -1).to_list(MAX_APPLICATIONS)
     rows = [app_row(a, now) for a in apps]
     cids = list({r["candidate_id"] for r in rows})
+    last_applied_by_job = {row["_id"]: row["last"] async for row in db.applications.aggregate([
+        {"$match": {"job_id": {"$in": job_ids}}},
+        {"$group": {"_id": "$job_id", "last": {"$max": "$application_date"}}}])}
 
     evaluated = {(e["job_id"], e["candidate_id"]) async for e in db.evaluations.find(
         {"job_id": {"$in": job_ids}, "candidate_id": {"$in": cids}}, {"job_id": 1, "candidate_id": 1})}
     verification_by_cid = {}
     async for v in db.verification_data.find(
             {"$or": [{"candidateId": {"$in": cids}}, {"candidate_id": {"$in": cids}}]},
-            {"candidateId": 1, "candidate_id": 1, "verificationStatus": 1, "githubData.redFlags": 1}):
+            {"candidateId": 1, "candidate_id": 1, "verificationStatus": 1,
+             "githubData.redFlags": 1, "githubData.success": 1}):
         verification_by_cid.setdefault(v.get("candidateId") or v.get("candidate_id"), v)
 
     task_match = {"job_id": {"$in": job_ids}, **({"created_at": rng} if rng else {})}
@@ -470,7 +482,7 @@ async def build_report(user, job_id: Optional[str], start: Optional[date], end: 
         "overdue_feedback": {"count": len(overdue_rows), "days": feedback_days,
                              "candidates": _person_rows(overdue_rows, names, titles)},
         "screening": screening(rows, verification_by_cid, task_counts, failures),
-        "jobs": job_health(jobs, rows, stuck_rows, overdue_rows, now),
+        "jobs": job_health(jobs, rows, stuck_rows, overdue_rows, now, last_applied_by_job),
         "ai_usage": await usage_today((await membership(user))["org_id"]),
     }
     report["pain_points"] = pain_points(report, stuck_rows, overdue_rows, stuck_days, feedback_days)

@@ -57,8 +57,10 @@ class TestStatusHistory:
         assert (await client.put(url, json={"status": "shortlisted"})).status_code == 200  # same status
         assert (await client.put(url, json={"status": "Rejected"})).status_code == 200
         app = await mock_db.applications.find_one({"candidate_id": "c1"})
-        assert [e["status"] for e in app["status_history"]] == ["Shortlisted", "Rejected"]
-        assert {e["by"] for e in app["status_history"]} == {TEST_USER_UID}
+        # predates status tracking: the stage it had is kept first, marked legacy
+        assert [e["status"] for e in app["status_history"]] == ["Under Review", "Shortlisted", "Rejected"]
+        assert [e.get("legacy") for e in app["status_history"]] == [True, None, None]
+        assert {e["by"] for e in app["status_history"][1:]} == {TEST_USER_UID}
         assert app["status"] == "Rejected"
         missing = await client.put(f"/api/v1/jobs/{job_id}/candidates/nobody/status", json={"status": "Shortlisted"})
         assert missing.status_code == 404
@@ -71,6 +73,22 @@ class TestStatusHistory:
         app = await mock_db.applications.find_one({"candidate_id": "c"})
         assert len(app["status_history"]) == HISTORY_LIMIT
 
+    async def test_legacy_application_keeps_reached_stage_and_stays_partial(self, mock_db):
+        from app.routes.reports import app_row, funnel
+        from app.services.status_history import set_status
+        await mock_db.applications.insert_one({"job_id": "j", "candidate_id": "c", "status": "Interview",
+                                               "application_date": _ago(30), "updated_at": _ago(10)})
+        assert await set_status("j", "c", "Rejected", "u") == (True, True)
+        await set_status("j", "c", "Offer", "u")  # later changes don't add another legacy entry
+        app = await mock_db.applications.find_one({"candidate_id": "c"})
+        assert [(e["status"], e.get("legacy")) for e in app["status_history"]] == [
+            ("Interview", True), ("Rejected", None), ("Offer", None)]
+        app["status"] = "Rejected"
+        app["status_history"] = app["status_history"][:2]
+        row = app_row(app, NOW)
+        assert row["partial"] is True
+        assert funnel([row])["stages"][2]["reached"] == 1  # still counted as reaching Interview
+
     async def test_evaluation_moves_to_interview_with_history(self, client, mock_db, test_user):
         job_id = await _workspace_job(mock_db, test_user)
         await mock_db.applications.insert_one({"job_id": job_id, "candidate_id": "c1", "status": "Shortlisted"})
@@ -82,7 +100,7 @@ class TestStatusHistory:
         assert r.json()["candidate_status"] is None  # later stages are left alone
         c1 = await mock_db.applications.find_one({"candidate_id": "c1"})
         c2 = await mock_db.applications.find_one({"candidate_id": "c2"})
-        assert [e["status"] for e in c1["status_history"]] == ["Interview"]
+        assert [e["status"] for e in c1["status_history"]] == ["Shortlisted", "Interview"]
         assert "status_history" not in c2 and c2["status"] == "Offer"
 
 
@@ -216,6 +234,10 @@ class TestMaths:
         assert health["j5"]["no_new_candidates"] is True
         assert health["j1"]["open_days"] == 60
         assert health["j2"]["last_activity"] == _ago(1)
+        # a date filter that hides j1's recent application must not make it look quiet
+        health = {j["job_id"]: j for j in job_health(jobs, rows, [], [], NOW, {"j1": _ago(1)})}
+        assert health["j1"]["no_new_candidates"] is False and health["j1"]["last_application"] == _ago(1)
+        assert health["j2"]["no_new_candidates"] is True  # no application at all -> posted_at decides
 
     def test_screening_null_is_not_zero(self):
         from app.routes.reports import screening
@@ -229,7 +251,9 @@ class TestMaths:
         verification = {
             "v1": {"verificationStatus": {"github": "verified", "discrepancies": [{"severity": "major"}]}},
             "v2": {"verificationStatus": {"discrepancies": [{"severity": "minor"}]}, "githubData": {"redFlags": []}},
-            "u1": {"githubData": {"redFlags": ["Copied repository"]}},
+            "u1": {"githubData": {"success": True, "redFlags": ["Copied repository"]}},
+            # GitHub service error: a marker, not a finding about the candidate
+            "u2": {"githubData": {"success": False, "redFlags": ["GitHub verification failed"]}},
         }
         s = screening(rows, verification, {"done": 6, "failed": 3, "verification_failed": 1},
                       [{"status": "failed", "error": "Could not parse this resume (TimeoutError). Reading the file took too long", "count": 2},
@@ -288,7 +312,7 @@ class TestPainPoints:
         rows = [_row("Under Review", cid=f"u{i}") for i in range(19)] + [_row("Shortlisted", cid="s")]
         scr = screening(
             [_row("Under Review", cid=f"v{i}", score_details={"overall_score": 30 if i < 3 else 90}) for i in range(6)],
-            {"v0": {"githubData": {"redFlags": ["x"]}}}, {"done": 7, "failed": 3}, [])
+            {"v0": {"githubData": {"success": True, "redFlags": ["x"]}}}, {"done": 7, "failed": 3}, [])
         report = _report(
             funnel=funnel(rows), screening=scr,
             jobs=[{"job_id": "q1", "no_new_candidates": True}],
@@ -383,6 +407,8 @@ class TestRoutes:
         assert (await client.get(f"/api/reports/overview?from={since}")).json()["totals"]["candidates"] == 1
         until = (datetime.utcnow() - timedelta(days=5)).date().isoformat()
         assert (await client.get(f"/api/reports/overview?to={until}")).json()["totals"]["candidates"] == 1
+        # job inactivity ignores the date filter: c2 applied yesterday
+        assert (await client.get(f"/api/reports/overview?to={until}")).json()["jobs"][0]["no_new_candidates"] is False
         assert (await client.get("/api/reports/overview?stuck_days=0")).status_code == 422
 
     async def test_workspace_isolation(self, client, mock_db, test_user):

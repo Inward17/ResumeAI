@@ -283,7 +283,11 @@ const Reports = () => {
               <Section id="feedback" title="Overdue interview feedback" subtitle={`At Interview for over ${r.overdueFeedback.days} days with no evaluation`}>
                 <PeopleTable caption="Candidates waiting for interview feedback" rows={r.overdueFeedback.candidates} empty="Every interview has feedback." />
               </Section>
+            </>
+          )}
 
+          {/* failed uploads never create a candidate, so show them even when there is none */}
+          {(!noData || r.screening.tasksTotal > 0) && (
               <Section id="screening" title="Screening quality">
                 <div className="grid grid-cols-1 gap-6 p-5 md:grid-cols-2">
                   <div className="space-y-4">
@@ -308,7 +312,6 @@ const Reports = () => {
                   </div>
                 </div>
               </Section>
-            </>
           )}
 
           <Section id="jobs" title="Job health" subtitle="Jobs with the most stuck candidates and overdue feedback first"
