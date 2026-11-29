@@ -12,7 +12,7 @@ from pydantic import BaseModel
 
 from app.auth import AuthUser, get_current_user, require_job_action, require_job_owner
 from app.database import db
-from app.org import ensure_org
+from app.org import RESTRICTED_ROLES, ensure_org, role_label
 from app.routes.evaluation_routes import EARLY_STATUSES
 from app.services import scorecards as sc
 from app.services.cover_letter_service import _parse_json
@@ -160,6 +160,10 @@ async def request_scorecard(job_id: str, candidate_id: str, body: RequestIn,
     member = await db.org_members.find_one({"org_id": job["org_id"], "uid": body.uid})
     if not member:
         raise HTTPException(404, "Member not found")
+    # Interviewers and hiring managers see only jobs whose hiring team includes them
+    if member["role"] in RESTRICTED_ROLES and body.uid not in (job.get("team_uids") or []):
+        raise HTTPException(409, f"{member.get('name') or member.get('email') or 'This teammate'} ({role_label(member['role'])}) "
+                                 "isn't on this job's hiring team, so they can't open the scorecard. Add them to the hiring team first.")
     now = datetime.utcnow()
     await db.scorecards.update_one(
         {"job_id": job_id, "candidate_id": candidate_id, "author_uid": body.uid},
