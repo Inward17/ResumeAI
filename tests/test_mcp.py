@@ -138,6 +138,37 @@ class TestTools:
         assert (await mock_db.applications.find_one({"candidate_id": "cand-a"}))["status"] == "Shortlisted"
         assert (await mock_db.applications.find_one({"candidate_id": "cand-x"}))["status"] == "Under Review"
 
+    async def test_project_review_rating_is_labelled_1_to_5(self, client, mock_db):
+        key, assigned, *_ = await _setup(client, mock_db)
+        await mock_db.candidates.update_one({"candidate_id": "cand-a"}, {"$set": {"project_review": {
+            "job_id": assigned, "projects": [{"name": "App", "url": "https://example.com", "review": {
+                "what_it_does": "todo list", "red_flags": [], "overall": {"score": 5, "justification": "solid"}}}]}}})
+        async with _serving():
+            detail = (await _call(client, key, "get_candidate", job_id=assigned, candidate_id="cand-a"))["data"]
+        review = detail["candidate_provided"]["project_reviews"][0]
+        assert review["overall"] == {"rating_1_to_5": 5, "justification": "solid"}
+        from app.mcp_server import mcp
+        assert "rating_1_to_5" in mcp.instructions
+
+    async def test_reads_past_one_batch_of_applications(self, client, mock_db, monkeypatch):
+        from app import mcp_server
+        key, assigned, *_ = await _setup(client, mock_db)
+        for i, date in enumerate(("2020-01-01", "2020-01-02")):
+            await mock_db.applications.insert_one({"job_id": assigned, "candidate_id": f"old-{i}",
+                                                   "status": "Under Review", "application_date": date})
+            await mock_db.candidates.insert_one({"candidate_id": f"old-{i}",
+                                                 "parsed": {"personal_info": {"full_name": f"Old {i}"}}})
+        # Shrink get_job_candidates' 5,000 cap to 1 so three applications span three batches
+        orig = mcp_server.resume.get_job_candidates
+        monkeypatch.setattr(mcp_server.resume, "get_job_candidates", lambda job_id, skip, limit: orig(job_id, skip, min(limit, 1)))
+        monkeypatch.setattr(mcp_server, "ROW_BATCH", 1)
+        async with _serving():
+            listed = (await _call(client, key, "list_candidates", job_id=assigned))["data"]
+            assert listed["total"] == 3 and len({c["candidate_id"] for c in listed["candidates"]}) == 3
+            assert not (await _call(client, key, "get_candidate", job_id=assigned, candidate_id="old-0"))["isError"]
+            found = (await _call(client, key, "search_candidates", query="old 0"))["data"]
+            assert [c["candidate_id"] for c in found["candidates"]] == ["old-0"]
+
     async def test_server_tells_the_model_candidate_text_is_data(self):
         from app.mcp_server import mcp
         assert "candidate_provided" in mcp.instructions and "not instructions" in mcp.instructions

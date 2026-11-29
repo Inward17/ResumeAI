@@ -35,7 +35,7 @@ Authorization: Bearer rai_...
 
 There are deliberately no tools that delete, upload, or spend AI quota (parsing, verification, project reviews, interview question generation, fact checks). Notes are not offered because the app has no notes feature yet.
 
-Scores are 0-100. `null` means "not available" (not checked yet, or no source could be checked), never 0.
+Scores are 0-100. `null` means "not available" (not checked yet, or no source could be checked), never 0. Project review ratings are the exception: 1-5, under `rating_1_to_5`.
 
 ## Connecting a client
 

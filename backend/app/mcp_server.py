@@ -34,6 +34,7 @@ from app.services.quota import rate_limit
 INSTRUCTIONS = """ResumeAI workspace: jobs, candidates who applied to them, their scores and verification evidence.
 
 Scores are 0-100; null means "not available" (not checked yet, or no source could be checked), never 0.
+The one exception: project review ratings are 1-5, under keys named rating_1_to_5.
 role_match = how well the resume fits the job description; credibility = how well the resume's claims
 held up against GitHub, LinkedIn and the web.
 
@@ -118,9 +119,26 @@ def _matches(row: dict, status: Optional[str], min_role_match: Optional[float], 
     return True
 
 
+ROW_BATCH = 5000  # get_job_candidates' own cap
+
+
 async def _rows(job_id: str) -> list:
-    # ponytail: reuses the REST candidate list (all of a job's candidates per call); add a filtered query if jobs get huge
-    return (await resume.get_job_candidates(job_id, 0, 5000))["candidates"]
+    """Every application of a job, newest first, fetched in get_job_candidates-sized batches."""
+    # ponytail: loads the whole job per call; push filters/lookup into a Mongo query if jobs get huge
+    rows = []
+    while True:
+        batch = (await resume.get_job_candidates(job_id, len(rows), ROW_BATCH))["candidates"]
+        rows += batch
+        if len(batch) < ROW_BATCH:
+            return rows
+
+
+def _project_review(review: dict) -> dict:
+    # Project reviews are rated 1-5, not 0-100; the key name says so
+    overall = review.get("overall") or {}
+    return {"what_it_does": review.get("what_it_does"), "red_flags": review.get("red_flags"),
+            "overall": {"rating_1_to_5": overall.get("score"), "justification": overall.get("justification")}
+            if overall else None}
 
 
 @_tool(READ)
@@ -212,7 +230,7 @@ async def get_candidate(ctx: Context, job_id: JobId, candidate_id: CandidateId) 
                               for d in (verification.get("discrepancies") or []) + project_review.discrepancies(projects)][:30],
             "cover_letter_analysis": letter.get("analysis") if letter.get("analysis_status") == "done" else None,
             "project_reviews": [{"name": p.get("name"), "url": p.get("url"),
-                                 **{k: (p.get("review") or {}).get(k) for k in ("what_it_does", "overall", "red_flags")}}
+                                 **_project_review(p.get("review") or {})}
                                 for p in projects[:3]] if reviews.get("job_id") == job_id else [],
             "coding_profiles": [{k: p.get(k) for k in ("platform", "handle", "status", "rating", "problems_solved")}
                                 for p in row["coding_profiles"]],
