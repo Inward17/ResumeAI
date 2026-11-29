@@ -233,11 +233,15 @@ def check_brief(data, labels: Dict[str, str]) -> Optional[dict]:
     """The model's brief with labels turned back into names, or None if it isn't usable."""
     if not isinstance(data, dict) or not isinstance(data.get("summary"), str) or not data["summary"].strip():
         return None
+    raw_points = data.get("points") or []
+    if not isinstance(raw_points, list):
+        return None
     points = []
-    for p in data.get("points") or []:
+    for p in raw_points:
         if not isinstance(p, dict) or not isinstance(p.get("text"), str) or not p["text"].strip():
             continue
-        cited = [labels[c] for c in (p.get("cited") or []) if isinstance(c, str) and c in labels]
+        raw_cited = p.get("cited") or []
+        cited = [labels[c] for c in (raw_cited if isinstance(raw_cited, list) else []) if isinstance(c, str) and c in labels]
         if not cited:  # an uncited point isn't backed by any note
             continue
         points.append({"competency": str(p.get("competency") or "")[:80], "text": _named(p["text"].strip(), labels)[:600], "cited": cited})

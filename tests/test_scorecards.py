@@ -30,11 +30,11 @@ async def _setup(client, mock_db, job_id, cid="c1"):
     return f"/api/jobs/{job_id}/candidates/{cid}/scorecards"
 
 
-async def _add_member(client, mock_db, uid, name):
+async def _add_member(client, mock_db, uid, name, role="member"):
     from app.auth import AuthUser
     await client.get("/api/org")  # creates the owner's workspace
     org_id = (await mock_db.users.find_one({"uid": "test-user"}))["org_id"]
-    await mock_db.org_members.insert_one({"org_id": org_id, "uid": uid, "email": f"{uid}@example.com", "name": name, "role": "member"})
+    await mock_db.org_members.insert_one({"org_id": org_id, "uid": uid, "email": f"{uid}@example.com", "name": name, "role": role})
     await mock_db.users.insert_one({"uid": uid, "org_id": org_id})
     return AuthUser(uid=uid, email=f"{uid}@example.com", name=name)
 
@@ -188,6 +188,16 @@ class TestSubmission:
         assert (await client.delete(url + "/requests/ana")).status_code == 200
         assert (await client.get(url)).json()["interviewers"] == []
 
+    async def test_request_restricted_role_needs_hiring_team(self, client, mock_db, owned_job_id):
+        from bson import ObjectId
+        url = await _setup(client, mock_db, owned_job_id)
+        await _add_member(client, mock_db, "iv", "Ivy", role="interviewer")
+        resp = await client.post(url + "/requests", json={"uid": "iv"})
+        assert resp.status_code == 409 and "hiring team" in resp.json()["detail"]
+        assert await mock_db.scorecards.count_documents({}) == 0
+        await mock_db.jobs.update_one({"_id": ObjectId(owned_job_id)}, {"$set": {"team_uids": ["iv"]}})
+        assert (await client.post(url + "/requests", json={"uid": "iv"})).status_code == 200
+
 
 class TestIndependence:
     async def test_interviewer_sees_others_only_after_submitting(self, client, mock_db, owned_job_id, test_user):
@@ -310,6 +320,12 @@ class TestBrief:
         assert resp.status_code == 503 and "AI service is down" in resp.json()["detail"]
         with patch(GROQ, AsyncMock(return_value="no json")):
             assert (await client.post(url + "/brief")).status_code == 503
+        # Valid JSON with wrongly typed collections is an unusable brief, not a 500
+        for bad, code in (({"summary": "s", "points": 4}, 503), ({"summary": "s", "points": [{"text": "t", "cited": 4}]}, 200)):
+            with patch(GROQ, AsyncMock(return_value=json.dumps(bad))):
+                assert (await client.post(url + "/brief")).status_code == code
+        assert sc.check_brief({"summary": "s", "points": 4}, {}) is None
+        assert sc.check_brief({"summary": "s", "points": [{"text": "t", "cited": 4}]}, {"I1": "A"})["points"] == []
 
 
 class TestCountsAndApiKeys:
