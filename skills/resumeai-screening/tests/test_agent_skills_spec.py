@@ -32,7 +32,7 @@ def frontmatter(text: str) -> tuple[dict, str]:
 class SpecTest(unittest.TestCase):
     def setUp(self):
         with open(os.path.join(SKILL, "SKILL.md"), encoding="utf-8") as fh:
-            self.text = fh.read()
+            self.text = fh.read().replace("\r\n", "\n")  # CRLF checkouts
         self.meta, self.body = frontmatter(self.text)
 
     def test_keys(self):
