@@ -348,3 +348,91 @@ async def test_roles_limit_scheduling(client, mock_db):
     listed = (await client.get("/api/interviews")).json()["interviews"]
     assert {i["job_id"] for i in listed} == {assigned}
     assert (await client.post(f"/api/jobs/{other}/candidates/cand-b/interviews/availability", json=body)).status_code == 404
+
+
+class TestReviewFixes:
+    """PR #85 review: unreadable calendars, original connection, deleted jobs, withdraw race, departed members."""
+
+    async def link_token(self, client, setup, slots):
+        out = await TestSelfScheduling().make_link(client, setup, slots)
+        return out, urlsplit(out["url"]).path.rsplit("/", 1)[-1]
+
+    async def test_unreadable_connected_calendar_blocks_booking(self, client, anon_client, setup, fake, mock_db):
+        mon = next_monday()
+        out, token = await self.link_token(client, setup, [at(mon, 10)])
+        await mock_db.user_connections.update_one({"uid": "ana"}, {"$set": {"status": "expired"}})
+        resp = await client.post(setup["base"], json=book_body(at(mon, 14)))
+        assert resp.status_code == 502 and "Ana Example" in resp.json()["detail"]
+        picked = await anon_client.post(f"/api/public/schedule/{token}", json={"start": z(at(mon, 10))})
+        assert picked.status_code == 502
+        assert (await mock_db.interviews.find_one({"_id": __import__("bson").ObjectId(out["interview"]["id"])}))["status"] == "proposed"
+        assert not [r for r in fake.calls("www.googleapis.com", "/events") if r.method == "POST"]
+        # Ben has no calendar at all: still bookable, as before
+        resp = await client.post(setup["base"], json=book_body(at(mon, 14), interviewer_uids=["test-user", "ben"]))
+        assert resp.status_code == 200, resp.text
+
+    async def test_reschedule_and_cancel_use_the_connection_that_made_the_event(self, client, setup, fake, mock_db):
+        iv = (await client.post(setup["base"], json=book_body(at(next_monday(), 14)))).json()["interview"]
+        assert (await mock_db.interviews.find_one({}))["provider_account"] == "tester@example.com"
+        # Organizer reconnects Google with another account: the event isn't in that calendar
+        await mock_db.user_connections.update_one({"uid": "test-user"}, {"$set": {"email": "other@example.com"}})
+        resp = await client.patch(f"/api/interviews/{iv['id']}", json={"start": z(at(next_monday(), 16))})
+        assert resp.status_code == 400
+        await mock_db.user_connections.update_one({"uid": "test-user"}, {"$set": {"email": "tester@example.com"}})
+        # A Microsoft connection added later is not used for the Google event
+        await connect_calendar(mock_db, "test-user", setup["org_id"], provider="microsoft", token="ms-token")
+        from app.services import integrations
+        conn = await integrations.calendar_connection("test-user", setup["org_id"], "microsoft")
+        assert conn["provider"] == "microsoft"
+        resp = await client.post(f"/api/interviews/{iv['id']}/cancel")
+        assert resp.status_code == 200 and resp.json()["calendar"]["deleted"] is True
+        assert [r for r in fake.calls("www.googleapis.com", "/events/g-evt") if r.method == "DELETE"]
+
+    async def test_cancel_after_disconnect_says_the_event_is_left(self, client, setup, fake, mock_db):
+        iv = (await client.post(setup["base"], json=book_body(at(next_monday(), 14)))).json()["interview"]
+        await mock_db.user_connections.delete_many({"uid": "test-user"})
+        resp = await client.post(f"/api/interviews/{iv['id']}/cancel")
+        assert resp.status_code == 200
+        assert resp.json()["calendar"]["deleted"] is False and "still on" in resp.json()["calendar"]["error"]
+        assert (await mock_db.interviews.find_one({}))["history"][-1]["calendar_event_deleted"] is False
+
+    async def test_link_dies_with_its_job(self, client, anon_client, setup, fake, mock_db):
+        mon = next_monday()
+        out, token = await self.link_token(client, setup, [at(mon, 10)])
+        assert (await client.delete(f"/api/jobs/{setup['job_id']}")).status_code == 200
+        assert (await anon_client.get(f"/api/public/schedule/{token}")).status_code == 404
+        assert (await anon_client.post(f"/api/public/schedule/{token}", json={"start": z(at(mon, 10))})).status_code == 404
+        assert (await mock_db.interviews.find_one({}))["status"] == "cancelled"
+
+    async def test_link_dies_with_the_application(self, client, anon_client, setup, fake, mock_db):
+        out, token = await self.link_token(client, setup, [at(next_monday(), 10)])
+        await mock_db.applications.delete_many({"candidate_id": "cand-1"})
+        assert (await anon_client.get(f"/api/public/schedule/{token}")).status_code == 404
+
+    async def test_withdraw_loses_to_a_pick_in_progress(self, client, setup, fake, mock_db):
+        out, _ = await self.link_token(client, setup, [at(next_monday(), 10)])
+        from unittest.mock import patch
+        from app.routes import scheduling_routes
+        real = scheduling_routes._interview
+
+        async def read_then_claimed(interview_id, user):  # the candidate's pick claims it right after our read
+            m, iv = await real(interview_id, user)
+            await mock_db.interviews.update_one({"_id": iv["_id"]}, {"$set": {"status": "booking"}})
+            return m, iv
+        with patch.object(scheduling_routes, "_interview", read_then_claimed):
+            resp = await client.post(f"/api/interviews/{out['interview']['id']}/cancel")
+        assert resp.status_code == 409
+        assert (await mock_db.interviews.find_one({}))["status"] == "booking"
+
+    async def test_departed_member_connection_stops_working(self, client, anon_client, setup, fake, mock_db):
+        from app.services import integrations
+        out, token = await self.link_token(client, setup, [at(next_monday(), 10)])
+        # Ana's connection: gone once she is removed (and revoked)
+        assert (await client.delete("/api/org/members/ana")).status_code == 200
+        assert await mock_db.user_connections.count_documents({"uid": "ana"}) == 0
+        # The organizer's: unusable as soon as membership ends, even if the row is still there
+        await mock_db.org_members.delete_one({"uid": "test-user"})
+        assert await integrations.calendar_connection("test-user", setup["org_id"]) is None
+        picked = await anon_client.post(f"/api/public/schedule/{token}", json={"start": z(at(next_monday(), 10))})
+        assert picked.status_code == 502
+        assert not [r for r in fake.calls("www.googleapis.com", "/events") if r.method == "POST"]

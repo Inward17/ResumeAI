@@ -148,15 +148,8 @@ async def disconnect(provider: str, user: AuthUser = Depends(get_current_user)):
     if provider not in CALENDAR_PROVIDERS:
         raise HTTPException(404, "Unknown provider")
     m = await _member(user)
-    doc = await db.user_connections.find_one_and_delete({"uid": user.uid, "org_id": m["org_id"], "provider": provider})
-    if not doc:
+    if not await integrations.drop_connections(user.uid, m["org_id"], provider):
         raise HTTPException(404, f"No {NAMES[provider]} account is connected")
-    try:
-        token = doc.get("refresh_token") or doc.get("access_token")
-        if token:
-            await integrations.revoke(provider, provider_keys.decrypt(token))
-    except Exception:  # unreadable token: nothing to revoke
-        pass
     return {"removed": provider}
 
 

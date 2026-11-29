@@ -224,9 +224,15 @@ def expired_message(provider: str) -> str:
     return f"{NAMES[provider]} calendar access expired. Reconnect it in Settings > Integrations."
 
 
-async def calendar_connection(uid: str, org_id: str) -> Optional[dict]:
-    """The user's calendar connection in this workspace (Google first), or None."""
-    conns = await db.user_connections.find({"uid": uid, "org_id": org_id}).to_list(5)
+async def calendar_connection(uid: str, org_id: str, provider: Optional[str] = None) -> Optional[dict]:
+    """The user's calendar connection in this workspace (Google first, or the given provider), or None.
+
+    None too once the user is no longer a member: their calendar and mailbox stop acting for the workspace.
+    """
+    if not await db.org_members.find_one({"org_id": org_id, "uid": uid}, {"_id": 1}):
+        return None
+    q = {"uid": uid, "org_id": org_id, **({"provider": provider} if provider else {})}
+    conns = await db.user_connections.find(q).to_list(5)
     conns.sort(key=lambda c: CALENDAR_PROVIDERS.index(c["provider"]) if c["provider"] in CALENDAR_PROVIDERS else 9)
     return conns[0] if conns else None
 
@@ -289,6 +295,21 @@ async def api(conn: dict, method: str, url: str, what: str, **kwargs) -> dict:
         return resp.json() if resp.content else {}
     except ValueError:
         return {}
+
+
+async def drop_connections(uid: str, org_id: str, provider: Optional[str] = None) -> int:
+    """Delete the user's calendar connections in this workspace and revoke them at the provider (best effort)."""
+    q = {"uid": uid, "org_id": org_id, **({"provider": provider} if provider else {})}
+    docs = await db.user_connections.find(q).to_list(10)
+    for doc in docs:
+        await db.user_connections.delete_one({"_id": doc["_id"]})
+        try:
+            token = doc.get("refresh_token") or doc.get("access_token")
+            if token:
+                await revoke(doc["provider"], provider_keys.decrypt(token))
+        except Exception:  # unreadable token: nothing to revoke
+            pass
+    return len(docs)
 
 
 async def revoke(provider: str, token: str) -> None:

@@ -418,7 +418,11 @@ export const UpcomingInterviews = ({ jobId, refreshKey }) => {
           try {
             const r = await cancelInterview(cancelling.id);
             setItems((list) => list.filter((x) => x.id !== cancelling.id));
-            toast({ title: 'Cancelled', description: r.email && !r.email.sent ? "The candidate wasn't emailed; the calendar cancellation still reaches them if they had the invite." : undefined });
+            if (r.calendar && !r.calendar.deleted) {
+              toast({ title: 'Cancelled here, not in the calendar', description: r.calendar.error, variant: 'destructive' });
+            } else {
+              toast({ title: 'Cancelled', description: r.email && !r.email.sent ? "The candidate wasn't emailed; the calendar cancellation still reaches them if they had the invite." : undefined });
+            }
           } catch (e) {
             toast({ title: 'Could not cancel', description: e.message, variant: 'destructive' });
           }

@@ -171,7 +171,7 @@ async def _busy_by_person(org_id: str, people: List[dict], start: datetime, end:
         try:
             busy[p["uid"]] = await scheduling.busy(conn, start, end)
         except ProviderError as exc:
-            unchecked.append({"uid": p["uid"], "name": p.get("name"), "reason": str(exc)})
+            unchecked.append({"uid": p["uid"], "name": p.get("name"), "reason": str(exc), "failed": True})
     return busy, unchecked
 
 
@@ -183,10 +183,21 @@ async def _conflicts(org_id: str, people: List[dict], start: datetime, end: date
     ponytail: a busy block exactly equal to the old slot is skipped; if the provider merged it with an
     adjacent meeting it still counts as busy. Exclude by event id if that bites.
     """
-    busy, _ = await _busy_by_person(org_id, people, start - timedelta(minutes=1), end + timedelta(minutes=1))
+    busy, unchecked = await _busy_by_person(org_id, people, start - timedelta(minutes=1), end + timedelta(minutes=1))
+    failed = [u for u in unchecked if u.get("failed")]
+    if failed:  # a connected calendar we couldn't read is not a free one
+        raise ProviderError(f"Couldn't check {failed[0].get('name') or 'an interviewer'}'s calendar: {failed[0]['reason']}")
     names = {p["uid"]: p.get("name") or p.get("email") for p in people}
     return [names[uid] for uid, intervals in busy.items()
             if any(s < end and start < e and (s, e) != ignore for s, e in intervals)]
+
+
+async def _event_connection(iv: dict) -> Optional[dict]:
+    """The organizer's connection that created this interview's event: same provider and account, else None."""
+    conn = await integrations.calendar_connection(iv["organizer_uid"], iv["org_id"], iv.get("provider"))
+    if conn and iv.get("provider_account") and conn.get("email") != iv["provider_account"]:
+        return None  # reconnected with a different account: the event isn't in this calendar
+    return conn
 
 
 def _history(action: str, by: Optional[str], **extra) -> dict:
@@ -280,7 +291,7 @@ async def _book(iv: dict, start: datetime, by: Optional[str], tz: Optional[str] 
     event = await scheduling.create_event(conn, summary, description, start, end, attendees,
                                           iv["location_type"], iv.get("location_text", ""))
     update = {"status": "scheduled", "start": naive(start), "end": naive(end), "provider": conn["provider"],
-              "provider_event_id": event["event_id"], "join_url": event["join_url"], "offered_slots": []}
+              "provider_account": conn.get("email"), "provider_event_id": event["event_id"], "join_url": event["join_url"], "offered_slots": []}
     iv = await db.interviews.find_one_and_update({"_id": iv["_id"]}, {"$set": update, **_history("scheduled", by)},
                                                  return_document=ReturnDocument.AFTER)
     moved = await db.applications.update_one(
@@ -348,7 +359,10 @@ async def book(job_id: str, candidate_id: str, body: BookIn,
     if start <= datetime.now(timezone.utc):
         raise HTTPException(400, "Pick a time in the future")
     people = await _interviewers(m["org_id"], body.interviewer_uids)
-    busy = await _conflicts(m["org_id"], people, start, start + timedelta(minutes=body.duration_minutes))
+    try:
+        busy = await _conflicts(m["org_id"], people, start, start + timedelta(minutes=body.duration_minutes))
+    except ProviderError as exc:
+        raise _provider_error(exc)
     if busy:
         raise HTTPException(409, f"That time is no longer free for {', '.join(busy)}")
     iv = await _new_interview(job, candidate_id, body, m, user, "booking")
@@ -413,13 +427,13 @@ async def reschedule(interview_id: str, body: RescheduleIn, user: AuthUser = Dep
         raise HTTPException(400, "Pick a time in the future")
     duration = body.duration_minutes or iv["duration_minutes"]
     end = start + timedelta(minutes=duration)
-    busy = await _conflicts(m["org_id"], iv["interviewers"], start, end, ignore=(utc(iv["start"]), utc(iv["end"])))
-    if busy:
-        raise HTTPException(409, f"That time isn't free for {', '.join(busy)}")
-    conn = await integrations.calendar_connection(iv["organizer_uid"], m["org_id"])
+    conn = await _event_connection(iv)
     if not conn:
-        raise HTTPException(400, "The organizer's calendar is no longer connected")
+        raise HTTPException(400, "The organizer's calendar that holds this event is no longer connected")
     try:
+        busy = await _conflicts(m["org_id"], iv["interviewers"], start, end, ignore=(utc(iv["start"]), utc(iv["end"])))
+        if busy:
+            raise HTTPException(409, f"That time isn't free for {', '.join(busy)}")
         await scheduling.move_event(conn, iv["provider_event_id"], start, end)
     except ProviderError as exc:
         raise _provider_error(exc)
@@ -438,18 +452,30 @@ async def cancel(interview_id: str, user: AuthUser = Depends(get_current_user)):
     if iv["status"] not in ("proposed", "scheduled"):
         raise HTTPException(409, "This interview can't be cancelled")
     was_scheduled = iv["status"] == "scheduled"
+    calendar = None  # for scheduled interviews: whether the calendar event went too
     if was_scheduled and iv.get("provider_event_id"):
-        conn = await integrations.calendar_connection(iv["organizer_uid"], m["org_id"])
+        conn = await _event_connection(iv)
         if conn:
             try:
                 await scheduling.cancel_event(conn, iv["provider_event_id"])
             except ProviderError as exc:
                 if "HTTP 404" not in str(exc) and "HTTP 410" not in str(exc):  # already deleted there
                     raise _provider_error(exc)
+            calendar = {"deleted": True, "error": None}
+        else:  # cancel here anyway (the organizer may have left), but say the event is still there
+            calendar = {"deleted": False, "error": f"The calendar event is still on {iv.get('organizer_name') or 'the organizer'}'s "
+                        "calendar, which is no longer connected. Delete it there so attendees are told."}
+    # Conditional on the status read above, so a candidate's pick that claimed the link meanwhile wins
     iv = await db.interviews.find_one_and_update(
-        {"_id": iv["_id"]}, {"$set": {"status": "cancelled"}, "$unset": {"token_hash": ""}, **_history("cancelled", user.uid)},
+        {"_id": iv["_id"], "status": iv["status"]},
+        {"$set": {"status": "cancelled"}, "$unset": {"token_hash": ""},
+         **_history("cancelled", user.uid, calendar_event_deleted=calendar["deleted"] if calendar else None)},
         return_document=ReturnDocument.AFTER)
+    if not iv:
+        raise HTTPException(409, "The candidate is booking this interview right now. Refresh and try again.")
     out = {"interview": _out(iv)}
+    if calendar:
+        out["calendar"] = calendar
     if was_scheduled:
         out["email"] = await _email_candidate(iv, "cancelled")
         out["slack"] = await _notify_slack(iv, "cancelled")
@@ -464,7 +490,9 @@ def _client_key(request: Request) -> str:
 
 async def _by_token(token: str) -> dict:
     iv = await db.interviews.find_one({"token_hash": _hash(token)}) if 20 <= len(token) <= 100 else None
-    if not iv or iv["status"] == "cancelled":
+    # The link dies with its job or the candidate's application (job deleted, candidate removed)
+    if not iv or iv["status"] == "cancelled" or not await db.applications.find_one(
+            {"job_id": iv["job_id"], "candidate_id": iv["candidate_id"]}, {"_id": 1}):
         raise HTTPException(404, "This scheduling link isn't valid")
     return iv
 

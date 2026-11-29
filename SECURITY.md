@@ -48,7 +48,7 @@ Flag any change that breaks these rules. Severity guidance is in [AGENTS.md](AGE
 - Never commit `.env` files, keys or real connection strings. `.env.example` holds placeholders only.
 - Anything with a `VITE_` prefix ends up in the browser bundle, so it must never hold a secret. Firebase web config is the exception: it's public by design.
 - Workspace API keys are stored only as hashes and shown once, at creation.
-- Calendar, email and Slack tokens (and Slack webhook URLs) are Fernet-encrypted with `PROVIDER_KEYS_SECRET` and never returned by the API. OAuth scopes stay minimal, and after sign-in the browser is redirected only to `APP_URL`. Slack webhooks must be `https://hooks.slack.com/services/…`.
+- Calendar, email and Slack tokens (and Slack webhook URLs) are Fernet-encrypted with `PROVIDER_KEYS_SECRET` and never returned by the API. OAuth scopes stay minimal, and after sign-in the browser is redirected only to `APP_URL`. Slack webhooks must be `https://hooks.slack.com/services/…`. A person's calendar and mail connections act only while they are a member of that workspace: removing or leaving deletes and revokes them.
 - Keys must not appear in logs, error messages, API responses or URLs. Send them in headers where the provider allows it.
 - Deploy secrets stay in GitHub Actions and Hugging Face settings. Workflows must not print them, or expose them to pull requests from forks.
 
