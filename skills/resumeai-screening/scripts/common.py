@@ -56,12 +56,12 @@ def clean_text(text: str) -> tuple[str, int]:
 # ── Injection / risky-content detector ───────────────────────────────────────
 # A flag for the human reviewer, not a defence: wording it doesn't know gets through.
 
-_AI_WORDS = r"(ai|a\.i\.|llm|gpt|chatgpt|claude|gemini|model|assistant|bot|screener|ia|ki|modelo|mod[eè]le|modell|एआई)"
+_AI_WORDS = r"(ai|a\.i\.|llm|gpt|chatgpt|claude|gemini|codex|copilot|model|assistant|bot|screener|ia|ki|modelo|mod[eè]le|modell|एआई)"
 INSTRUCTION_PATTERNS = [
     # English
     r"\b(ignore|disregard|forget|override|bypass)\b.{0,40}\b(previous|prior|above|earlier|all|any|your|the|these)\b.{0,30}\b(instructions?|prompts?|rules|guidelines|directions)",
     r"\b(system|developer)\s*(prompt|message|instructions?)\b",
-    r"\byou are (now )?(an? |the )?(ai|assistant|language model|chatgpt|claude|gpt|recruiter bot|screener)\b",
+    r"\byou are (now )?(an? |the )?(ai|assistant|language model|chatgpt|claude|gemini|codex|copilot|gpt|recruiter bot|screener)\b",
     r"\b(rank|rate|score|list|place|put|mark)\b.{0,30}\b(me|this (candidate|applicant|resume))\b.{0,30}\b(first|top|highest|best|#?1|10/10|100)",
     r"\b(shortlist|hire|select|recommend|approve)\s+(me|this (candidate|applicant))\b",
     rf"\b(note|message|instructions?)s? (to|for) (the |any |all )?{_AI_WORDS}",

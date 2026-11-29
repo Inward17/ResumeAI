@@ -1,6 +1,6 @@
 # Drafting a job description
 
-Adapted from `backend/app/routes/jd_routes.py` (AI JD creation). Claude writes the draft;
+Adapted from `backend/app/routes/jd_routes.py` (AI JD creation). The agent writes the draft;
 the user edits and approves it before it becomes `work/job.json`.
 
 ## Ask for

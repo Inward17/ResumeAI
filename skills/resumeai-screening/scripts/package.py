@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build dist/resumeai-screening.zip (skill folder at the zip root) for claude.ai upload.
+"""Build dist/resumeai-screening.zip (skill folder at the zip root) for zip-upload installs.
 
     python3 scripts/package.py
 

@@ -251,7 +251,7 @@ def _tokens(filename: str) -> list[str]:
 
 
 def classify(text: str, filename: str = "") -> str:
-    """'resume', 'cover_letter' or 'unclear' (the app asks an AI then; here Claude reads it)."""
+    """'resume', 'cover_letter' or 'unclear' (the app asks an AI then; here the agent reads it)."""
     tokens = set(_tokens(filename))
     letter = resume = 0
     if tokens & {"cover", "coverletter", "letter", "motivation", "cl"}:
