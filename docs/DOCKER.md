@@ -22,6 +22,7 @@
 |---|---|---|
 | `PORT` (backend) | `8000` | The image defaults to 7860 for Hugging Face. |
 | `CORS_ORIGINS`, `APP_URL` | `http://localhost:3000` | Where the browser loads the app. Override them in your shell or the `--env-file` when you serve on another address. |
+| `RESUMES_DIR` (backend) | `/home/user/resumes` | The `resumes` volume. Overrides `RESUMES_DIR=resumes` copied from `.env.example`, which would put uploads outside the volume. |
 | `VITE_API_URL` | `http://localhost:8000` | Unless your env file sets it. |
 
 Everything else comes from `backend/.env` (loaded with `env_file`, never copied into an image: `.env` files are in both `.dockerignore` files).
