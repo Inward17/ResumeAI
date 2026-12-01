@@ -21,7 +21,7 @@ from app.services import provider_keys
 from app.database import client, ensure_indexes, ping_database
 from app.services.task_queue import RESUME_WORKERS, task_queue
 from app import mcp_server
-from app.routes import resume, unified_verification_routes, job_routes, interview_questions_routes, evaluation_routes, fact_checker_routes, auth_routes, org_routes, cover_letter_routes, project_review_routes, scorecard_routes, jd_routes
+from app.routes import resume, unified_verification_routes, job_routes, interview_questions_routes, evaluation_routes, fact_checker_routes, auth_routes, org_routes, cover_letter_routes, project_review_routes, scorecard_routes, jd_routes, reports
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger(__name__)
@@ -105,6 +105,7 @@ app.include_router(evaluation_routes.router, prefix="/api", dependencies=authent
 app.include_router(scorecard_routes.router, prefix="/api", dependencies=authenticated)
 app.include_router(fact_checker_routes.router, prefix="/api", dependencies=authenticated)
 app.include_router(org_routes.router, prefix="/api", dependencies=authenticated)
+app.include_router(reports.router, prefix="/api", dependencies=authenticated)
 # MCP for AI assistants: workspace API keys only, checked inside the endpoint (app.mcp_server)
 app.add_route("/mcp", mcp_server.endpoint, include_in_schema=False)
 
