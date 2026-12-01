@@ -32,6 +32,7 @@ from app.services import integrations, provider_keys, scheduling
 from app.services.integrations import ProviderError
 from app.services.quota import rate_limit
 from app.services.scheduling import iso, local_time, naive, utc
+from app.services.status_history import set_status
 
 logger = logging.getLogger(__name__)
 
@@ -294,11 +295,10 @@ async def _book(iv: dict, start: datetime, by: Optional[str], tz: Optional[str] 
               "provider_account": conn.get("email"), "provider_event_id": event["event_id"], "join_url": event["join_url"], "offered_slots": []}
     iv = await db.interviews.find_one_and_update({"_id": iv["_id"]}, {"$set": update, **_history("scheduled", by)},
                                                  return_document=ReturnDocument.AFTER)
-    moved = await db.applications.update_one(
-        {"job_id": iv["job_id"], "candidate_id": iv["candidate_id"], "status": {"$in": EARLY_STATUSES}},
-        {"$set": {"status": "Interview", "updated_at": datetime.utcnow()}})
+    # Same path as other status changes, so the move lands in the status history reports read
+    _, moved = await set_status(iv["job_id"], iv["candidate_id"], "Interview", by, only_from=EARLY_STATUSES)
     return {"interview": _out(iv), "email": await _email_candidate(iv, "scheduled", tz),
-            "slack": await _notify_slack(iv, "booked"), "candidate_status": "Interview" if moved.modified_count else None}
+            "slack": await _notify_slack(iv, "booked"), "candidate_status": "Interview" if moved else None}
 
 
 async def _new_interview(job: dict, candidate_id: str, body: _Where, m: dict, user: AuthUser, status: str) -> dict:

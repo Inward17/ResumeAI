@@ -136,7 +136,10 @@ class TestBooking:
         assert body["email"]["sent"] is True and body["email"]["via"] == "google"
         assert fake.calls("gmail.googleapis.com")
         assert body["slack"]["sent"] is True and body["candidate_status"] == "Interview"
-        assert (await mock_db.applications.find_one({"candidate_id": "cand-1"}))["status"] == "Interview"
+        app_doc = await mock_db.applications.find_one({"candidate_id": "cand-1"})
+        assert app_doc["status"] == "Interview"
+        # Recorded in the status history that hiring reports read
+        assert app_doc["status_history"][-1]["status"] == "Interview"
         stored = await mock_db.interviews.find_one({})
         assert stored["provider_event_id"] == "g-evt" and stored["history"][-1]["action"] == "scheduled"
 
