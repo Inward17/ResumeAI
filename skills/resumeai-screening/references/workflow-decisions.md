@@ -27,7 +27,8 @@ Outcomes and dates live in the results themselves: `manifest.json` (`status`, `c
 | 2 Extract | always (cheap, local) | never | always; read `change` per file | the app re-reads each upload; text hashes tell what changed |
 | 3 Parse to JSON | `change` is `new` or `changed`, or `candidates/<id>.json` is missing | `change` is `unchanged` and the JSON exists | the resume text changed, the user corrects a parse, or `validate.py` fails | the app parses once per upload; a retried task with a parsed candidate skips the parse (`resolved_candidate_id`) |
 | Unreadable file | | `status` is `unreadable`: never guess its content | the user sends another copy | the app marks the task failed and asks for a re-upload |
-| Removed file (`removed` in manifest) | | | delete `candidates/<id>.json` and `github/<id>.json`, then score and report again | the app clears a source that is gone on re-verification so old results don't linger |
+| Removed file (`removed` in manifest) | | | automatic: `extract.py` deletes its candidate JSON, GitHub result and text; `score.py` only scores resumes in the latest manifest | the app clears a source that is gone on re-verification so old results don't linger |
+| Moved or renamed file, same text | | keeps its results: `extract.py` moves them to the new id (`renamed_from`) | | ids hash the path, so the move is detected by identical text |
 | Cover-letter pairing | a letter is in the batch | no letter | a new resume or letter arrives (pairing is recomputed by `extract.py`; confirm again) | the app pairs waiting letters once the batch settles; unpaired letters never become candidates |
 | 4 Score | any input changed | `score.py` says "nothing changed" (job, candidates, aliases, options same) | `job.json`, any candidate JSON, `skill-aliases.json` or `--recency` changed, or `--force` | the app re-scores on every re-upload but keeps the recruiter's status and notes |
 | 5 GitHub | the user agreed, and the candidate has a valid GitHub username | no username (written as `not_checked`, no request); the user said no; no network | never checked; the link changed; last `status` was `not_checked` (rate limited, unreachable, error); last result `partial`; the candidate JSON changed (projects and languages feed the check); older than `--max-age-days` (30); or `--force` | the app verifies only the sources a candidate has; a failed source is "not checked", never a low score; re-verification replaces stale data |
@@ -39,9 +40,10 @@ Outcomes and dates live in the results themselves: `manifest.json` (`status`, `c
 
 ## How to run the stages again
 
-1. `extract.py` on the same folder. Ids come from file names, so they stay stable.
+1. `extract.py` on the same folder. Ids hash each file's path inside the input folder, so
+   other files coming and going never change them.
 2. Parse only `new` and `changed` files (Stage 3), then `validate.py`.
-3. Clean up `removed` ids (see the table).
+3. Tell the user which `removed` ids were cleaned up.
 4. `score.py`. It skips itself when nothing changed.
 5. GitHub, with the user's earlier yes for this batch: run the dry run first. It lists each
    candidate as "look up: <reason>" or "keep saved result: <reason>". Show the user the lookups

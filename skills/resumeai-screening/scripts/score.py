@@ -214,7 +214,9 @@ def main(argv=None) -> int:
     out = args.out or os.path.join(os.path.dirname(os.path.abspath(args.job)), "scores.json")
     work = os.path.dirname(os.path.abspath(args.job))
     paths = sorted(glob.glob(os.path.join(args.candidates, "*.json")))
+    manifest_path = os.path.join(work, "manifest.json")
     inputs = {"job": file_sha(args.job), "aliases": file_sha(ALIASES_PATH), "out": os.path.abspath(out),
+              "manifest": file_sha(manifest_path),
               "recency": today_s if args.recency else None,
               "candidates": {os.path.basename(p): file_sha(p) for p in paths}}
     last = load_state(work).get("score") or {}
@@ -234,8 +236,14 @@ def main(argv=None) -> int:
         if old_c and old_c.get(name) != new_c.get(name):
             what = "new" if name not in old_c else "removed" if name not in new_c else "changed"
             print(f"{what}: {name}")
+    # Only resumes that are in the latest extract: a file removed from the input leaves the shortlist
+    # even if its JSON is still there. No manifest (JSON written by hand): score every file.
+    in_input = None
+    if os.path.exists(manifest_path):
+        in_input = {f.get("id") for f in (load_json(manifest_path).get("files") or [])
+                    if f.get("status") == "ok" and f.get("kind") != "cover_letter"}
     aliases = load_aliases()
-    rows, skipped = [], []
+    rows, skipped, excluded = [], [], []
     for path in paths:
         try:
             cand = load_json(path)
@@ -246,11 +254,15 @@ def main(argv=None) -> int:
         if errs:
             skipped.append(f"{os.path.basename(path)}: {errs[0]} (run validate.py)")
             continue
+        if in_input is not None and cand["id"] not in in_input:
+            excluded.append(cand["id"])
+            continue
         rows.append(score_candidate(cand, job, aliases, today))
     rows.sort(key=rank_key)
     write_json(out, {"job": job["title"], "recency": bool(args.recency), "as_of": today_s if args.recency else None,
                      "method": "keyword+alias evidence, no embeddings",
-                     "candidates": rows, "skipped": skipped})
+                     "candidates": rows, "skipped": skipped,
+                     **({"excluded_not_in_input": excluded} if excluded else {})})
     print(f"{'rank':<5}{'role match':<12}{'required':<10}candidate")
     for i, r in enumerate(rows, 1):
         rm = "n/a" if r["role_match"] is None else f"{r['role_match']:.1f}"
@@ -258,6 +270,8 @@ def main(argv=None) -> int:
         print(f"{i:<5}{rm:<12}{req:<10}{r.get('name') or r['id']}")
     for s in skipped:
         print(f"skipped: {s}")
+    for cid in excluded:
+        print(f"excluded: {cid} (not an extracted resume in manifest.json; removed from the input?)")
     save_state(work, "score", inputs)
     print(f"\nwrote {out}")
     return 1 if skipped else 0

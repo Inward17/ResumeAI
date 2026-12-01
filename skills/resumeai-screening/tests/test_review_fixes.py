@@ -173,8 +173,8 @@ class T004HiddenDocx(Tmp):
         work = os.path.join(self.tmp, "work")
         quiet(extract.main, [path, "--out", work])
         man = json.load(open(os.path.join(work, "manifest.json"), encoding="utf-8"))["files"][0]
-        self.assertEqual(man["hidden_text_file"], "text/cv.hidden.txt")
-        main_text = open(os.path.join(work, "text", "cv.txt"), encoding="utf-8").read()
+        self.assertEqual(man["hidden_text_file"], f"text/{man['id']}.hidden.txt")
+        main_text = open(os.path.join(work, "text", man["id"] + ".txt"), encoding="utf-8").read()
         self.assertNotIn("kubernetes", main_text)
 
 

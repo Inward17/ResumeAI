@@ -56,13 +56,13 @@ class PipelineTest(unittest.TestCase):
 
     def test_extract_manifest(self):
         files = {f["id"]: f for f in load(os.path.join(self.work, "manifest.json"))["files"]}
-        self.assertEqual(files["riley-chen-cover-letter"]["kind"], "cover_letter")
-        self.assertEqual(files["riley-chen-cover-letter"]["pairs_with"], "riley-chen-resume")
-        self.assertEqual(files["riley-chen-cover-letter"]["paired_by"], "file name")
-        self.assertEqual(files["riley-chen-resume"]["kind"], "resume")
-        self.assertTrue(any("AI screener" in f for f in files["casey-lindqvist-resume"]["flags"]))
-        self.assertEqual(files["morgan-blake-resume"]["flags"], [])
-        self.assertTrue(os.path.exists(os.path.join(self.work, "text", "riley-chen-resume.txt")))
+        self.assertEqual(files["riley-chen-cover-letter-45b830"]["kind"], "cover_letter")
+        self.assertEqual(files["riley-chen-cover-letter-45b830"]["pairs_with"], "riley-chen-resume-cea196")
+        self.assertEqual(files["riley-chen-cover-letter-45b830"]["paired_by"], "file name")
+        self.assertEqual(files["riley-chen-resume-cea196"]["kind"], "resume")
+        self.assertTrue(any("AI screener" in f for f in files["casey-lindqvist-resume-307aff"]["flags"]))
+        self.assertEqual(files["morgan-blake-resume-97f1c6"]["flags"], [])
+        self.assertTrue(os.path.exists(os.path.join(self.work, "text", "riley-chen-resume-cea196.txt")))
 
     def test_example_validates(self):
         self.assertEqual(quiet(validate.main, [self.work]), 0)
@@ -70,12 +70,12 @@ class PipelineTest(unittest.TestCase):
     def test_ranking_strong_above_weak(self):
         rows = load(os.path.join(self.work, "scores.json"))["candidates"]
         order = [r["id"] for r in rows]
-        self.assertEqual(order, ["riley-chen-resume", "casey-lindqvist-resume", "morgan-blake-resume"])
+        self.assertEqual(order, ["riley-chen-resume-cea196", "casey-lindqvist-resume-307aff", "morgan-blake-resume-97f1c6"])
         self.assertGreater(rows[0]["role_match"], rows[-1]["role_match"])
 
     def test_skills_list_only_is_capped(self):
         morgan = next(r for r in load(os.path.join(self.work, "scores.json"))["candidates"]
-                      if r["id"] == "morgan-blake-resume")
+                      if r["id"] == "morgan-blake-resume-97f1c6")
         sql = next(s for s in morgan["skills"] if s["skill"] == "SQL")
         self.assertTrue(sql["skills_list_only"])
         self.assertLessEqual(sql["score"], score.SKILLS_ONLY_CAP * 10)

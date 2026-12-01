@@ -44,6 +44,7 @@
   "github actions": ["gh actions", "gha"],
   "python": [],
   "ruby": [],
+  "shell": ["bash", "shell scripting", "shell script"],
   "rust": [],
   "c++": ["cpp"],
   "c#": ["c sharp", "csharp"],

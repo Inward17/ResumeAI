@@ -22,8 +22,8 @@ from xml.etree import ElementTree
 from xml.parsers import expat
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from common import (clean_text, die, inside, is_link_like, is_under, load_state, save_state, scan, sha,  # noqa: E402
-                    write_json)
+from common import (clean_text, die, inside, is_link_like, is_under, load_json, load_state, save_state,  # noqa: E402
+                    scan, sha, write_json)
 
 ALLOWED = (".pdf", ".docx", ".txt", ".md")
 MAX_FILE_BYTES = 10 * 1024 * 1024
@@ -36,6 +36,7 @@ MAX_DOCX_MEMBERS = 2000
 MAX_DOCX_TOTAL_BYTES = 50 * 1024 * 1024
 MAX_DOCX_XML_BYTES = 20 * 1024 * 1024
 MAX_DOCX_RATIO = 100
+MAX_LINKS = 50
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
@@ -63,18 +64,50 @@ def find_pdftotext(unsafe_dirs=()) -> str | None:
     return None
 
 
-def _pypdf_text(path: str) -> tuple[str, list[str]]:
+def _pypdf_text(path: str) -> tuple[str, list[str], list[str]]:
     import pypdf
     reader = pypdf.PdfReader(path)
     if reader.is_encrypted:
         raise Unreadable("password-protected PDF")
-    notes = []
+    notes, links = [], []
     if len(reader.pages) > MAX_PAGES:
         notes.append(f"only the first {MAX_PAGES} of {len(reader.pages)} pages were read")
-    return "\n".join((p.extract_text() or "") for p in reader.pages[:MAX_PAGES]), notes
+    for page in reader.pages[:MAX_PAGES]:
+        try:  # link annotations, also those inside compressed object streams
+            for annot in page.get("/Annots") or []:
+                action = annot.get_object().get("/A") or {}
+                if hasattr(action, "get_object"):
+                    action = action.get_object()
+                if isinstance(action.get("/URI"), str):
+                    links.append(action["/URI"])
+        except Exception:  # noqa: BLE001  a broken annotation must not lose the text
+            notes.append("some link annotations could not be read")
+            break
+    return "\n".join((p.extract_text() or "") for p in reader.pages[:MAX_PAGES]), notes, links
 
 
-def read_pdf(path: str, unsafe_dirs=()) -> tuple[str, str, list[str]]:
+_PDF_URI = re.compile(rb"/URI\s*\(((?:[^()\\]|\\.){1,2000})\)")
+
+
+def pdf_raw_links(path: str) -> list[str]:
+    """/URI link targets written uncompressed in the file (most PDFs). Compressed object streams
+    are only read through pypdf."""
+    with open(path, "rb") as fh:
+        raw = fh.read(MAX_FILE_BYTES)
+    return [re.sub(rb"\\(.)", rb"\1", m.group(1)).decode("latin-1") for m in _PDF_URI.finditer(raw)]
+
+
+def clean_links(links) -> list[str]:
+    """Distinct link targets, as text only: never opened. Bounded in number and length."""
+    out = []
+    for link in links:
+        link = re.sub(r"[\x00-\x20\x7f]+", "", str(link))[:500]
+        if re.match(r"^[A-Za-z][A-Za-z0-9+.-]{0,20}:", link) and link not in out:
+            out.append(link)
+    return out[:MAX_LINKS]
+
+
+def read_pdf(path: str, unsafe_dirs=()) -> tuple[str, str, list[str], list[str]]:
     with open(path, "rb") as fh:
         if not fh.read(5).startswith(b"%PDF-"):
             raise Unreadable("not a PDF (content does not match the extension)")
@@ -101,8 +134,8 @@ def read_pdf(path: str, unsafe_dirs=()) -> tuple[str, str, list[str]]:
             if isinstance(box["err"], Unreadable):
                 raise box["err"]
             raise Unreadable(f"PDF could not be read ({type(box['err']).__name__})")
-        text, notes = box["ok"]
-        return text, "", notes
+        text, notes, links = box["ok"]
+        return text, "", notes, clean_links(links + pdf_raw_links(path))
     exe = find_pdftotext(unsafe_dirs)
     if not exe:
         raise Unreadable("no PDF reader: install pypdf (pip install pypdf) or poppler's pdftotext")
@@ -116,7 +149,7 @@ def read_pdf(path: str, unsafe_dirs=()) -> tuple[str, str, list[str]]:
     if done.returncode != 0:
         raise Unreadable("PDF could not be read (encrypted or damaged)")
     return done.stdout.decode("utf-8", "replace")[:MAX_CHARS * 2], "", \
-        [f"read with pdftotext (first {MAX_PAGES} pages at most)"]
+        [f"read with pdftotext (first {MAX_PAGES} pages at most)"], clean_links(pdf_raw_links(path))
 
 
 # ── DOCX ─────────────────────────────────────────────────────────────────────
@@ -142,7 +175,14 @@ def safe_xml(data: bytes) -> ElementTree.Element:
         raise Unreadable("DOCX XML could not be parsed")
 
 
-def _docx_xml(path: str) -> bytes:
+_DOCX_EXTRA = re.compile(r"^word/((header|footer)\d{0,3}\.xml|styles\.xml|"
+                         r"_rels/(document|header\d{0,3}|footer\d{0,3})\.xml\.rels)$")
+MAX_DOCX_EXTRA_PARTS = 40
+
+
+def _docx_parts(path: str) -> dict[str, bytes]:
+    """word/document.xml plus headers, footers, styles and their link relationships.
+    Every part gets the same zip-bomb guards; every XML part later goes through safe_xml."""
     try:
         with zipfile.ZipFile(path) as zf:
             infos = zf.infolist()
@@ -153,14 +193,20 @@ def _docx_xml(path: str) -> bytes:
             for i in infos:
                 if i.file_size > 1024 * 1024 and i.file_size > MAX_DOCX_RATIO * max(i.compress_size, 1):
                     raise Unreadable("DOCX part is compressed more than 100:1 (possible zip bomb)")
-            info = zf.getinfo("word/document.xml")
-            if info.file_size > MAX_DOCX_XML_BYTES:
-                raise Unreadable("DOCX body is too large")
-            with zf.open(info) as fh:  # read at most the cap, whatever the header claims
-                xml = fh.read(MAX_DOCX_XML_BYTES + 1)
-            if len(xml) > MAX_DOCX_XML_BYTES:
-                raise Unreadable("DOCX body is too large")
-            return xml
+            wanted = [zf.getinfo("word/document.xml")]
+            wanted += sorted((i for i in infos if _DOCX_EXTRA.match(i.filename)),
+                             key=lambda i: i.filename)[:MAX_DOCX_EXTRA_PARTS]
+            parts, total = {}, 0
+            for info in wanted:
+                if info.file_size > MAX_DOCX_XML_BYTES:
+                    raise Unreadable("DOCX part is too large")
+                with zf.open(info) as fh:  # read at most the cap, whatever the header claims
+                    data = fh.read(MAX_DOCX_XML_BYTES + 1)
+                total += len(data)
+                if len(data) > MAX_DOCX_XML_BYTES or total > MAX_DOCX_TOTAL_BYTES:
+                    raise Unreadable("DOCX part is too large")
+                parts[info.filename] = data
+            return parts
     except (zipfile.BadZipFile, KeyError, EOFError, NotImplementedError, zlib.error, OSError, ValueError):
         raise Unreadable("not a valid DOCX file (damaged or unsupported compression)")
 
@@ -172,59 +218,119 @@ def _near_white(val: str) -> bool:
     return all(int(val[i:i + 2], 16) >= 0xF0 for i in (0, 2, 4))
 
 
-def _run_hidden(props) -> bool:
+def _rpr(props) -> dict:
+    """The hiding-related properties a w:rPr sets (only those it sets, so a run can override its style)."""
+    out = {}
     if props is None:
-        return False
+        return out
     for tag in ("vanish", "specVanish", "webHidden"):
         el = props.find(W + tag)
-        if el is not None and (el.get(W + "val") or "true").lower() not in ("0", "false", "off"):
-            return True
+        if el is not None:
+            out["vanish"] = out.get("vanish", False) or \
+                (el.get(W + "val") or "true").lower() not in ("0", "false", "off")
     color = props.find(W + "color")
-    if color is not None and _near_white(color.get(W + "val")):
-        return True
+    if color is not None:
+        out["color"] = color.get(W + "val") or ""
     for tag in ("sz", "szCs"):
         el = props.find(W + tag)
-        if el is not None and (el.get(W + "val") or "").isdigit() and int(el.get(W + "val")) <= 4:  # half-points
-            return True
-    return False
+        if el is not None and (el.get(W + "val") or "").isdigit():
+            out[tag] = int(el.get(W + "val"))
+    return out
 
 
-def docx_text(xml: bytes) -> tuple[str, str]:
-    """(visible text, hidden text). A run is hidden when vanished, near-white or 2 pt or smaller."""
+def _hidden(props: dict) -> bool:
+    """Vanished, near-white, or 2 pt or smaller (sizes are half-points)."""
+    return bool(props.get("vanish")) or _near_white(props.get("color")) or \
+        any(props.get(t) is not None and props[t] <= 4 for t in ("sz", "szCs"))
+
+
+def docx_styles(xml: bytes | None) -> dict[str, dict]:
+    """styleId -> hiding properties with the basedOn chain applied (base first, own values win)."""
+    if not xml:
+        return {}
+    own, based = {}, {}
+    for st in safe_xml(xml).iter(W + "style"):
+        sid = st.get(W + "styleId")
+        if not sid:
+            continue
+        own[sid] = _rpr(st.find(W + "rPr"))
+        base = st.find(W + "basedOn")
+        if base is not None and base.get(W + "val"):
+            based[sid] = base.get(W + "val")
+
+    def resolve(sid, depth=0):
+        if sid not in own or depth > 20:  # unknown style, or a basedOn loop
+            return {}
+        return {**(resolve(based[sid], depth + 1) if sid in based else {}), **own[sid]}
+
+    return {sid: resolve(sid) for sid in own}
+
+
+def docx_text(xml: bytes, styles: dict | None = None) -> tuple[str, str]:
+    """(visible text, hidden text). A run is hidden when its own formatting, its character style
+    or its paragraph style (with basedOn) makes it vanished, near-white or 2 pt or smaller."""
     root = safe_xml(xml)
+    styles = styles or {}
     visible, hidden = [], []
 
-    def walk(el, para_vis, para_hid):
+    def style_of(props, tag):
+        el = props.find(W + tag) if props is not None else None
+        return styles.get(el.get(W + "val"), {}) if el is not None else {}
+
+    def walk(el, para_vis, para_hid, para_style):
         for child in el:
             if child.tag == W + "p":  # nested paragraphs (text boxes) become their own lines
                 v, h = [], []
-                walk(child, v, h)
+                walk(child, v, h, style_of(child.find(W + "pPr"), "pStyle"))
                 visible.append("".join(v))
                 if h:
                     hidden.append("".join(h))
             elif child.tag == W + "r":
                 text = "".join((t.text or "") if t.tag == W + "t" else "\t" if t.tag == W + "tab" else "\n"
                                for t in child if t.tag in (W + "t", W + "tab", W + "br"))
-                (para_hid if _run_hidden(child.find(W + "rPr")) else para_vis).append(text)
+                rpr = child.find(W + "rPr")
+                props = {**para_style, **style_of(rpr, "rStyle"), **_rpr(rpr)}
+                (para_hid if _hidden(props) else para_vis).append(text)
             else:
-                walk(child, para_vis, para_hid)
+                walk(child, para_vis, para_hid, para_style)
 
-    walk(root, [], [])
+    walk(root, [], [], {})
     return "\n".join(visible), "\n".join(hidden)
 
 
-def read_docx(path: str, unsafe_dirs=()) -> tuple[str, str, list[str]]:
+REL = "{http://schemas.openxmlformats.org/package/2006/relationships}"
+
+
+def docx_links(rels: bytes) -> list[str]:
+    """External hyperlink targets from a .rels part (as text, never opened)."""
+    return [r.get("Target") or "" for r in safe_xml(rels).iter(REL + "Relationship")
+            if (r.get("Type") or "").endswith("/hyperlink") and r.get("TargetMode") == "External"]
+
+
+def read_docx(path: str, unsafe_dirs=()) -> tuple[str, str, list[str], list[str]]:
     # python-docx is not used: it can't separate hidden runs from visible text
-    text, hidden = docx_text(_docx_xml(path))
-    return text, hidden, []
+    parts = _docx_parts(path)
+    styles = docx_styles(parts.get("word/styles.xml"))
+    texts, hiddens, links = [], [], []
+    names = ([n for n in parts if n.startswith("word/header")] + ["word/document.xml"]
+             + [n for n in parts if n.startswith("word/footer")])
+    for name in names:  # headers and footers often hold the contact details and profile links
+        text, hidden = docx_text(parts[name], styles)
+        if text.strip() and text not in texts:
+            texts.append(text)
+        if hidden.strip():
+            hiddens.append(hidden)
+    for name in sorted(n for n in parts if n.endswith(".rels")):
+        links += docx_links(parts[name])
+    return "\n".join(texts), "\n".join(hiddens), [], clean_links(links)
 
 
-def read_text(path: str, unsafe_dirs=()) -> tuple[str, str, list[str]]:
+def read_text(path: str, unsafe_dirs=()) -> tuple[str, str, list[str], list[str]]:
     with open(path, "rb") as fh:
         raw = fh.read(MAX_FILE_BYTES + 1)
     if b"\x00" in raw[:4096]:
         raise Unreadable("binary content in a text file")
-    return raw.decode("utf-8", "replace"), "", []
+    return raw.decode("utf-8", "replace"), "", [], []
 
 
 READERS = {".pdf": read_pdf, ".docx": read_docx, ".txt": read_text, ".md": read_text}
@@ -334,14 +440,67 @@ def pair_letters(entries: list[dict]) -> None:
 
 # ── Main ─────────────────────────────────────────────────────────────────────
 
-def make_id(path: str, used: set) -> str:
+def make_id(path: str, root: str, used: set) -> str:
+    """Readable slug + a hash of the path relative to its input folder.
+
+    Adding, removing or renaming other files never changes an id, so a file's parsed JSON and
+    GitHub result can't pass to another file. Only the same relative path given under two
+    inputs falls back to the absolute path.
+    """
     base = re.sub(r"[^a-z0-9]+", "-", os.path.splitext(os.path.basename(path))[0].lower()).strip("-")[:50] or "file"
-    cid, n = base, 1
-    while cid in used:
-        n += 1
-        cid = f"{base}-{n}"
+    rel = os.path.relpath(os.path.realpath(path), os.path.realpath(root)).replace(os.sep, "/").lower()
+    cid = f"{base}-{sha(rel)[:6]}"
+    if cid in used:
+        cid = f"{base}-{sha(os.path.realpath(path).lower())[:6]}"
     used.add(cid)
     return cid
+
+
+def input_root(path: str, inputs: list[str]) -> str:
+    """The input folder a file was found under (its own folder when it was named directly)."""
+    for item in inputs:
+        if os.path.isdir(item) and is_under(path, os.path.realpath(item)):
+            return item
+    return os.path.dirname(os.path.abspath(path))
+
+
+# Files keyed by candidate id that move with a renamed id and go with a removed one
+_ID_FILES = ("candidates/{}.json", "github/{}.json", "text/{}.txt", "text/{}.hidden.txt")
+_ID_MAPS = ("statuses.json", "manual_checks.json")  # the user's own notes: moved, never deleted
+
+
+def carry_over(work: str, old: str, new: str) -> None:
+    """Same text under a new id (a moved file or a work/ folder from the old id scheme): keep its results."""
+    for pattern in _ID_FILES[:2]:
+        src, dst = inside(work, pattern.format(old)), inside(work, pattern.format(new))
+        if os.path.exists(src) and not os.path.exists(dst):
+            data = load_json(src)
+            if isinstance(data, dict):
+                data["id"] = new
+            write_json(dst, data)
+    state = load_state(work)
+    for section in ("github", "kit"):
+        if old in (state.get(section) or {}):
+            save_state(work, section, {**{k: v for k, v in state[section].items() if k != old},
+                                       new: state[section][old]})
+    for name in _ID_MAPS:
+        path = inside(work, name)
+        data = load_json(path) if os.path.exists(path) else None
+        if isinstance(data, dict) and old in data and new not in data:
+            data[new] = data.pop(old)
+            write_json(path, data)
+
+
+def drop(work: str, old: str) -> None:
+    """Remove results derived from a file that is no longer in the input."""
+    for pattern in _ID_FILES:
+        path = inside(work, pattern.format(old))
+        if os.path.isfile(path):
+            os.remove(path)
+    state = load_state(work)
+    for section in ("github", "kit"):
+        if old in (state.get(section) or {}):
+            save_state(work, section, {k: v for k, v in state[section].items() if k != old})
 
 
 def collect(inputs: list[str]) -> tuple[list[str], list[str]]:
@@ -389,7 +548,7 @@ def extract_one(path: str, unsafe_dirs=()) -> dict:
         entry.update(status="unreadable", notes=[f"larger than {MAX_FILE_BYTES // (1024 * 1024)} MB"])
         return entry
     try:
-        text, hidden, notes = READERS[ext](path, unsafe_dirs)
+        text, hidden, notes, links = READERS[ext](path, unsafe_dirs)
     except Unreadable as exc:
         entry.update(status="unreadable", notes=[str(exc)])
         return entry
@@ -403,6 +562,10 @@ def extract_one(path: str, unsafe_dirs=()) -> dict:
         entry.update(status="unreadable", notes=entry["notes"] + [
             "almost no visible text: probably a scanned image; OCR was not attempted. Ask for a text-based file."])
         return entry
+    if links:  # link targets behind text like "GitHub": listed for parsing, never opened
+        links = [clean_text(l)[0] for l in links]
+        entry["links_in_document"] = links
+        text += "\n\nLinks in the document (targets of clickable text, not opened):\n" + "\n".join(links)
     if hidden.strip():
         entry["hidden_text"] = hidden[:MAX_CHARS]
         entry["flags"].append(f"{len(hidden.split())} words of hidden, white or tiny text (kept out of the "
@@ -448,7 +611,7 @@ def main(argv=None) -> int:
     seen = load_state(args.out).get("extract") or {}  # id -> text hash from the last run
     for path in files:
         entry = extract_one(path, unsafe)
-        entry["id"] = make_id(path, used)
+        entry["id"] = make_id(path, input_root(path, args.inputs), used)
         text = entry.pop("text", None)
         hidden = entry.pop("hidden_text", None)
         if text is not None:
@@ -464,6 +627,30 @@ def main(argv=None) -> int:
         entries.append(entry)
     pair_letters([e for e in entries if e["status"] == "ok"])
     removed = sorted(set(seen) - {e["id"] for e in entries})
+    # A removed id whose exact text reappears under one new id is the same file, moved or renamed
+    # (or a work/ folder made with the old id scheme): its parsed JSON and results carry over.
+    new_by_sha = {}
+    for e in entries:
+        if e.get("change") == "new":
+            new_by_sha.setdefault(e["text_sha"], []).append(e)
+    for old in list(removed):
+        same = new_by_sha.get(seen[old]) or []
+        if len(same) == 1 and [o for o in removed if seen[o] == seen[old]] == [old]:
+            carry_over(args.out, old, same[0]["id"])
+            drop(args.out, old)  # the copies live under the new id now
+            same[0].update(change="unchanged", renamed_from=old)
+            removed.remove(old)
+    for old in removed:
+        drop(args.out, old)
+    if not seen:  # work/ from before state.json: old ids were the bare slug
+        for e in entries:
+            legacy = e["id"].rsplit("-", 1)[0]
+            if e.get("change") == "new" and os.path.exists(inside(args.out, "candidates", legacy + ".json")) \
+                    and not os.path.exists(inside(args.out, "candidates", e["id"] + ".json")) \
+                    and sum(x["id"].rsplit("-", 1)[0] == legacy for x in entries) == 1:
+                carry_over(args.out, legacy, e["id"])
+                drop(args.out, legacy)
+                e["renamed_from"] = legacy  # text not compared: re-parse if in doubt
     write_json(inside(args.out, "manifest.json"), {"files": entries, "skipped_links": skipped, "removed": removed})
     save_state(args.out, "extract", {e["id"]: e["text_sha"] for e in entries if e.get("text_sha")})
 
@@ -472,7 +659,8 @@ def main(argv=None) -> int:
         if e.get("kind") == "cover_letter":
             extra = f" -> suggested pair {e['pairs_with']} (by {e['paired_by']}; confirm)" if e.get("pairs_with") \
                 else " -> no matching resume"
-        change = f" [{e['change']}]" if e.get("change") else ""
+        was = f", was {e['renamed_from']}" if e.get("renamed_from") else ""
+        change = f" [{e['change']}{was}]" if e.get("change") else ""
         print(f"{e['status']:<10} {e.get('kind') or '-':<12} {e['id']}{change}{extra}")
         for note in e["notes"]:
             print(f"           note: {note}")
@@ -481,7 +669,7 @@ def main(argv=None) -> int:
     for s in skipped:
         print(f"skipped    {s}")
     for r in removed:
-        print(f"removed    {r} (in the last run, not in this one: its old results are stale)")
+        print(f"removed    {r} (no longer in the input: its candidate JSON and GitHub result were deleted)")
     ok = sum(e["status"] == "ok" for e in entries)
     print(f"\n{ok}/{len(entries)} files extracted to {os.path.join(args.out, 'text')}; manifest: "
           f"{os.path.join(args.out, 'manifest.json')}")

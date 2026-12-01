@@ -30,6 +30,7 @@ from difflib import SequenceMatcher
 from urllib.parse import quote, urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from score import load_aliases, skill_terms  # noqa: E402
 from common import GITHUB_USER_RE, ID_RE, inside, load_json, load_state, save_state, sha, write_json  # noqa: E402
 
 API = "https://api.github.com"
@@ -249,10 +250,13 @@ def check(candidate: dict, username: str, now: datetime.datetime) -> dict:
         if r.get("language") and not r.get("fork"):
             langs[r["language"]] = langs.get(r["language"], 0) + 1
     out["languages"] = dict(sorted(langs.items(), key=lambda kv: -kv[1]))
-    seen = {l.lower() for l in langs}
-    claimed = [s for s in candidate.get("skills") or [] if s.lower() in LANGUAGES]
-    out["claimed_languages_seen"] = [s for s in claimed if s.lower() in seen]
-    out["claimed_languages_not_seen"] = [s for s in claimed if s.lower() not in seen]
+    # Both sides through skill-aliases.json: "Golang" on a resume is GitHub's "Go", "TS" is "TypeScript"
+    aliases = load_aliases()
+    canon = lambda name: skill_terms(name, aliases)[0]  # noqa: E731
+    seen = {canon(l) for l in langs}
+    claimed = [s for s in candidate.get("skills") or [] if isinstance(s, str) and canon(s) in LANGUAGES]
+    out["claimed_languages_seen"] = [s for s in claimed if canon(s) in seen]
+    out["claimed_languages_not_seen"] = [s for s in claimed if canon(s) not in seen]
 
     found, missing = match_projects(candidate.get("projects") or [], repos)
     out["projects_found"], out["projects_not_found"] = found, missing

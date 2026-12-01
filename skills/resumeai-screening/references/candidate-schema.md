@@ -64,7 +64,7 @@ Field rules:
 | `source_file` | string | file name from the manifest |
 | `name` | string or null | only used to label the report and pair letters |
 | `contact` | object | `email`, `phone`: string or null. No location field. |
-| `links.github` | string or null | a username or github.com URL exactly as written |
+| `links.github` | string or null | a username or github.com URL exactly as written (also look in the "Links in the document" section at the end of the text) |
 | `links.linkedin` | string or null | as written; never fetched |
 | `links.portfolio` | list of strings | as written; never fetched |
 | `summary` | string or null | the resume's own summary, shortened |

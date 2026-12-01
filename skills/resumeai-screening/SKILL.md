@@ -95,8 +95,9 @@ scripts skip unchanged work and say why. Full table and reasons: `references/wor
 | Report | after any change above | |
 | Interview kit | `report.py` lists the candidate as out of date, or the user asks | keep the kit |
 
-Removed files: delete their `candidates/` and `github/` JSON before scoring, so old results
-don't linger. Tell the user what was re-run, what was kept, and why.
+Removed files are cleaned up by `extract.py` (their candidate JSON, GitHub result and text are
+deleted) and `score.py` scores only resumes in the latest manifest. Tell the user what was
+re-run, what was kept, and why.
 
 ## Stage 1: Intake (always first)
 Ask one question, with your environment's structured question tool if it has one,
@@ -116,8 +117,11 @@ discriminatory ("under 30", "no parents"), point it out and leave it out of the 
 ## Stage 2: Extract
 `python3 <skill_dir>/scripts/extract.py <resumes-folder-or-files> --out work/`
 - Writes `work/text/<id>.txt`, `work/manifest.json` (id, kind, status, notes, flags,
-  `links_not_opened`, `pairs_with` + `paired_by` for cover letters) and, for DOCX with
-  hidden, white or 2 pt text, `work/text/<id>.hidden.txt`. Limits: 10 MB per file, 20 PDF
+  `links_in_document`, `links_not_opened`, `pairs_with` + `paired_by` for cover letters) and,
+  for DOCX with hidden, white or 2 pt text (direct or through a style),
+  `work/text/<id>.hidden.txt`. DOCX headers and footers are read; link targets behind clickable
+  text (PDF link annotations, DOCX hyperlinks) are appended to the text under "Links in the
+  document" so parsing can fill `links`. They are text only: never opened. Limits: 10 MB per file, 20 PDF
   pages, 100k characters; DOCX zip bombs and DTDs are refused; links and junctions are skipped.
 - `unreadable` (scanned image, password, damaged, wrong type, refused): tell the user which
   files and why, ask for text-based copies. Don't OCR or guess.
@@ -166,7 +170,7 @@ when a saved result counts as old.
   no repository permissions (public read only) in the `GITHUB_TOKEN` env var; it goes in a
   header only. Never print it, and never ask the user to paste it into chat.
 - Writes `work/github/<id>.json`: account age, original vs forked repos, languages vs claimed
-  languages, claimed projects found, a 0-100 score with LOW confidence, red flags. Accounts
+  languages (through `skill-aliases.json`: Golang = Go, TS = TypeScript), claimed projects found, a 0-100 score with LOW confidence, red flags. Accounts
   with more than 300 repos are marked partial and "projects not found" is not flagged.
 - Rate-limited or unreachable means "not checked", not a bad score.
 - LinkedIn and web: not automated. If the user wants, they open the profile themselves and
@@ -229,9 +233,12 @@ is shown as evidence only.
   (the app normalises over the sections present). That is intended, not a bug.
 - Text is NFKC-normalised and invisible characters (zero-width, bidi, tags, soft hyphen,
   variation selectors) are removed and counted before any matching.
-- Hidden text is detected in DOCX only. In PDFs, invisible text (render mode, white or tiny
+- Hidden text is detected in DOCX only (run formatting and paragraph/character styles). In PDFs, invisible text (render mode, white or tiny
   text) is extracted like normal text; the injection detector still runs on it.
-- Re-running `extract.py` on the same folder keeps ids stable (ids come from file names).
+- Ids are a slug of the file name plus a hash of its path inside the input folder, so adding,
+  removing or renaming other files never changes an id. A moved file with the same text keeps
+  its parsed JSON, GitHub result and status (`renamed_from` in the manifest).
+- PDF links inside compressed object streams are found only when pypdf is installed.
 
 ## Architecture
 - `scripts/common.py`: UTF-8 console, statuses, id and username regexes, Unicode cleaning,
