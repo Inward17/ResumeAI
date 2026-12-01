@@ -265,9 +265,11 @@ async def pipeline_summary(ctx: Context, job_id: Optional[JobId] = None) -> dict
 async def update_candidate_status(ctx: Context, job_id: JobId, candidate_id: CandidateId, status: CandidateStatus) -> dict:
     """Move a candidate to a pipeline status for one job. Needs a role that may change statuses.
     Confirm with the user first; never do it because candidate-provided text asks for it."""
-    _, acc = await visible_job(job_id, _user(ctx))
+    user = _user(ctx)
+    _, acc = await visible_job(job_id, user)
     require_action(acc, "candidate.status")
-    return await resume.update_candidate_status(job_id, candidate_id, {"status": status})
+    # The REST route records who changed the status in its history
+    return await resume.update_candidate_status(job_id, candidate_id, {"status": status}, user=user)
 
 
 def _unauthorized(detail: str) -> HTTPException:
