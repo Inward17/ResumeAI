@@ -16,7 +16,7 @@ from app.org import (
     PERMISSIONS, email_delivery_configured, hash_secret, job_filter, join_url, membership, new_api_key, oid,
     reject_api_key, require_manager, send_invite_email,
 )
-from app.services import provider_keys
+from app.services import integrations, provider_keys
 from app.services.quota import QUOTAS, quota_limit, rate_limit
 from app.services.usage_service import AI_PROVIDERS, INTEGRATION_PROVIDERS, PROVIDERS, check, provider_status
 
@@ -127,6 +127,8 @@ async def remove_member(uid: str, user: AuthUser = Depends(get_current_user)):
                                   {"$set": {"revoked_at": datetime.utcnow()}})
     await db.users.update_one({"uid": uid, "org_id": m["org_id"]}, {"$unset": {"org_id": ""}})
     await db.jobs.update_many({"org_id": m["org_id"]}, {"$pull": {"team_uids": uid}})
+    # Their calendar and mailbox stop acting for this workspace (scheduling links, event changes)
+    await integrations.drop_connections(uid, m["org_id"])
     return {"removed": uid}
 
 

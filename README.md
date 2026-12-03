@@ -12,10 +12,11 @@ AI resume screening for hiring teams. ResumeAI parses every resume with Gemini, 
 - **Ranked pipeline.** Sortable candidate table with role match and credibility, inline status changes, and a dossier for each candidate.
 - **Cover letters.** Attach a cover letter (file or pasted text) in a candidate's dossier, or drop letters in with the resumes: each upload is classified as resume or cover letter, and letters are paired with their resume by filename or signed name (a letter-then-resume PDF is split). Letters that match no resume are listed after the upload and never create a candidate. One AI call summarises the letter, checks how well it fits the job, lists differences from the resume by severity, and suggests points to probe; the analysis feeds the interview questions. Letters are evidence only and never change a score.
 - **Interview kit.** AI-generated questions tailored to the job and resume, a checklist scorer, and a fact checker you can ask about any claim.
+- **Interview scheduling.** Each person connects their Google or Microsoft calendar (Settings → Integrations). From a candidate's dossier or the Interviews page, pick interviewers, duration, dates and working hours to see common free times, then book one (calendar invite with a Meet or Teams link, email to the candidate) or send the candidate a link to pick a time themselves. Reschedule and cancel update the calendar event. An optional Slack app or webhook posts bookings to a channel and DMs the interviewers.
 - **Teams.** Shared workspaces with email invitations (via Composio Gmail) or copyable invite links, and five roles: owner, admin, recruiter, hiring manager and interviewer. Hiring managers and interviewers see only the jobs whose hiring team they are on.
 - **Workspace API keys** for calling the API from your own tools.
 - **AI and Integrations settings.** Today's AI calls and uploads against the daily limits, usage by feature and over 30 days, and live limits of every external key the backend runs on (GitHub, Firecrawl, Apify, Gemini, Groq, Composio). Owners and admins can give a workspace its own key for any of them.
-- Light and dark themes, phone layouts, keyboard and screen-reader support.
+- A public homepage at `/`, skeleton loading screens that match each page, light and dark themes, phone layouts, keyboard and screen-reader support.
 
 ## Stack
 
@@ -48,6 +49,12 @@ yarn install
 yarn dev                                          # http://localhost:3000
 ```
 
+Or run both in containers (needs Docker; see [docs/DOCKER.md](docs/DOCKER.md)):
+
+```bash
+docker compose --env-file frontend/.env up --build   # app on http://localhost:3000, API on :8000
+```
+
 Sign in once, then load demo data into your workspace if you want something to click through:
 
 ```bash
@@ -71,7 +78,8 @@ All backend settings live in `backend/.env`; [`backend/.env.example`](backend/.e
 | `FIRECRAWL_API_KEY`, `PORTFOLIO_CHECKS_ENABLED` | Behance, Dribbble, Kaggle and portfolio-website checks (one Firecrawl scrape per source per verification; without a key they show "not checked"; `false` switches them off) |
 | `PROJECT_REVIEW_MAX_PROJECTS`, `PROJECT_REVIEW_MAX_PAGES` | Project reviews: projects per review (default 3) and pages per project (default 3). Needs `FIRECRAWL_API_KEY` and `GEMINI_API_KEY`; about 3 Firecrawl credits and 1 Gemini call per project |
 | `COMPOSIO_API_KEY`, `APP_URL` | Invitation emails and their links |
-| `PROVIDER_KEYS_SECRET` | Workspace keys in Settings → Integrations: a Fernet key (`python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`) that encrypts them. Without it, every workspace uses the server keys above |
+| `PROVIDER_KEYS_SECRET` | Workspace keys in Settings → Integrations: a Fernet key (`python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`) that encrypts them. Without it, every workspace uses the server keys above. Also required for calendar, email and Slack connections |
+| `OAUTH_REDIRECT_BASE_URL`, `GOOGLE_OAUTH_CLIENT_ID/SECRET`, `MICROSOFT_OAUTH_CLIENT_ID/SECRET`, `MICROSOFT_OAUTH_TENANT`, `SLACK_CLIENT_ID/SECRET` | Calendar & email connections and the Slack app for interview scheduling. Register `{OAUTH_REDIRECT_BASE_URL}/api/integrations/oauth/callback/{google,microsoft,slack}` as redirect URIs. `APP_URL` must be the frontend's full URL: sign-in returns to `{APP_URL}/settings` and scheduling links are `{APP_URL}/schedule/…` |
 
 The frontend needs `VITE_API_URL` and the `VITE_FIREBASE_*` values ([`frontend/.env.example`](frontend/.env.example)).
 
@@ -106,6 +114,7 @@ docs/                    Architecture, setup guides, reports
 - [Architecture](docs/ARCHITECTURE.md): components, request flow, data model
 - [Deployment](docs/DEPLOYMENT.md): CI/CD, GitHub Pages and Hugging Face setup
 - [MCP server](docs/MCP.md): connect Claude, Cursor or other AI assistants to a workspace
+- [Docker](docs/DOCKER.md): run the backend and frontend in containers
 - [Scalability, database, authentication and teams](docs/SCALING_DATABASE_AUTH.md): setup guide
 - [Project report](docs/PROJECT_REPORT.md): algorithms and implementation in depth
 - [Evaluation results](docs/EVALUATION_RESULTS.md)
