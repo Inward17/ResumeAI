@@ -45,7 +45,8 @@ async def lifespan(app: FastAPI):
         await ensure_indexes()
     # RESUME_WORKERS=0 runs an API-only process (pair it with `python -m app.worker`)
     task_queue.start(resume.process_resume_task, RESUME_WORKERS)
-    yield
+    async with mcp_server.mcp.session_manager.run():
+        yield
     await task_queue.stop()
     # Close MongoDB connection on shutdown
     client.close()
