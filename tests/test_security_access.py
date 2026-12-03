@@ -66,7 +66,7 @@ async def _member_key(client, mock_db, test_user):
     org_id = (await mock_db.users.find_one({"uid": test_user.uid}))["org_id"]
     await mock_db.org_members.insert_one({"org_id": org_id, "uid": "m2", "email": "m2@example.com", "role": "admin"})
     await mock_db.users.insert_one({"uid": "m2", "org_id": org_id})
-    _sign_in_as(AuthUser(uid="m2", email="m2@example.com"))
+    _sign_in_as(AuthUser(uid="m2", email="m2@example.com", email_verified=True))
     key = (await client.post("/api/org/api-keys", json={"name": "sync"})).json()
     return {"Authorization": f"Bearer {key['key']}"}
 

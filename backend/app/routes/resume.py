@@ -850,7 +850,7 @@ async def upload_resumes(
         if not content_matches_type(ext, content):
             raise HTTPException(400, f"{file.filename} is not a valid .{ext} file")
 
-    await use_quota(await ensure_org(user), "resume_upload", len(files), feature="resume_parsing")
+    await use_quota(await ensure_org(user), "resume_upload", len(files), feature="resume_parsing", user=user)
 
     saved = []
     tasks = []

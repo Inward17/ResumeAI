@@ -32,7 +32,7 @@ async def _workspace(client, mock_db):
 
 def _user(uid):
     from app.auth import AuthUser
-    return AuthUser(uid=uid, email=f"{uid}@example.com", name=uid)
+    return AuthUser(uid=uid, email=f"{uid}@example.com", email_verified=True, name=uid)
 
 
 class TestPermissionTable:
