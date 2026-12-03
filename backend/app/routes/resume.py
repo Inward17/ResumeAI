@@ -16,9 +16,9 @@ from app.services import portfolios as portfolio_checks
 from app.services.project_reviews import from_resume as project_links_from_resume
 from app.utils.file_utils import read_file, content_matches_type
 from app.services.quota import rate_limit, use_quota
-from app.org import ensure_org
+from app.org import ensure_org, reject_api_key
 from app.services.skill_matching.pipeline import run_unified_skill_scoring
-from app.services.task_queue import task_queue, TERMINAL_STATUSES
+from app.services.task_queue import task_queue, IN_PROGRESS_STATUSES, TERMINAL_STATUSES
 from app.services import cover_letter_service
 from app.services import provider_keys
 from app.services.status_history import history_entry, set_status
@@ -941,6 +941,82 @@ async def update_candidate_status(job_id: str, candidate_id: str, status_update:
         raise HTTPException(404, "Application not found")
         
     return {"status": "success", "new_status": new_status}
+
+
+_IN_FLIGHT = ["queued", *IN_PROGRESS_STATUSES]
+
+
+def _tasks_of(candidate_id: str, **extra) -> dict:
+    """Tasks that produced or belong to this candidate (resume tasks and attached cover letters)."""
+    return {"$or": [{"task_id": candidate_id}, {"resolved_candidate_id": candidate_id}], **extra}
+
+
+async def _upcoming_interview(job_id: str, candidate_id: str):
+    """An interview being booked or booked for the future: it has a calendar event and an invited candidate."""
+    return await db.interviews.find_one({"job_id": job_id, "candidate_id": candidate_id, "$or": [
+        {"status": "booking"}, {"status": "scheduled", "end": {"$gte": datetime.utcnow()}}]}, {"_id": 1})
+
+
+_UPCOMING_MSG = ("This candidate has an upcoming interview. Cancel it on the Interviews page first, so the "
+                 "calendar event is removed and the candidate is told, then remove the candidate.")
+
+
+@router.delete("/{job_id}/candidates/{candidate_id}")
+async def delete_candidate(job_id: str, candidate_id: str, job: dict = Depends(require_job_action("candidate.delete")),
+                           user: AuthUser = Depends(get_current_user)):
+    """Permanently remove a candidate from a job, with everything stored about that application.
+
+    When the candidate has no application left in any job, their resume data and
+    verification results are purged too. Refused (409) while the resume is still being
+    screened or an interview is booked, so nothing recreates the data or is left on a calendar.
+    """
+    reject_api_key(user)  # irreversible erasure: a signed-in person, not an integration
+    pair = {"job_id": job_id, "candidate_id": candidate_id}
+    if await db.tasks.find_one(_tasks_of(candidate_id, job_id=job_id, status={"$in": _IN_FLIGHT}), {"_id": 1}):
+        raise HTTPException(409, "This resume is still being screened. Try again when it has finished.")
+    if await _upcoming_interview(job_id, candidate_id):
+        raise HTTPException(409, _UPCOMING_MSG)
+    # Close open self-scheduling links first, so no pick can book once we've looked;
+    # then look again in case a pick claimed its link in between
+    await db.interviews.update_many({**pair, "status": "proposed"},
+                                    {"$set": {"status": "cancelled"}, "$unset": {"token_hash": ""}})
+    if await _upcoming_interview(job_id, candidate_id):
+        raise HTTPException(409, _UPCOMING_MSG)
+
+    # The application first: the candidate leaves the pipeline, and routes that write
+    # evaluations, scorecards or letters check for it
+    removed = {"applications": (await db.applications.delete_one(pair)).deleted_count}
+    removed["evaluations"] = (await db.evaluations.delete_many(pair)).deleted_count
+    removed["scorecards"] = (await db.scorecards.delete_many(pair)).deleted_count
+    # Past and cancelled interviews; upcoming ones were refused above
+    removed["interviews"] = (await db.interviews.delete_many(pair)).deleted_count
+    tasks = _tasks_of(candidate_id, job_id=job_id)
+    await delete_task_files(tasks)
+    removed["tasks"] = (await db.tasks.delete_many(tasks)).deleted_count
+
+    # Purge the person once no job holds them: only a candidate of this workspace (or one
+    # whose application we just removed), and not while another job is still screening them
+    candidate = await db.candidates.find_one({"candidate_id": candidate_id}, {"org_id": 1, "filename": 1})
+    purged = bool(
+        candidate
+        and (removed["applications"] or candidate.get("org_id") == job.get("org_id"))
+        and not await db.applications.find_one({"candidate_id": candidate_id}, {"_id": 1})
+        and not await db.tasks.find_one(_tasks_of(candidate_id, status={"$in": _IN_FLIGHT}), {"_id": 1})
+    )
+    removed.update(candidates=0, verification_data=0)
+    if purged:
+        await asyncio.to_thread(_remove_stored_file, candidate.get("filename"))
+        others = _tasks_of(candidate_id)  # finished tasks in jobs it was removed from earlier
+        await delete_task_files(others)
+        removed["tasks"] += (await db.tasks.delete_many(others)).deleted_count
+        removed["candidates"] = (await db.candidates.delete_many({"candidate_id": candidate_id})).deleted_count
+        removed["verification_data"] = (await db.verification_data.delete_many(
+            {"$or": [{"candidateId": candidate_id}, {"candidate_id": candidate_id}]})).deleted_count
+
+    if not any(removed.values()):
+        raise HTTPException(404, "Candidate not found")
+    print(f"[DELETE] Candidate {candidate_id} removed from job {job_id} (purged={purged}): {removed}")
+    return {"status": "deleted", "candidate_purged": purged, "removed": removed}
 
 
 async def _verification_by_candidate(collection, candidate_ids: List[str]) -> Dict[str, dict]:
