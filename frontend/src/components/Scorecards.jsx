@@ -197,6 +197,7 @@ export const ScorecardForm = ({ jobId, candidateId, onSubmitted }) => {
   const [submitting, setSubmitting] = useState(false);
   const [showProblems, setShowProblems] = useState(false);
   const dirty = useRef(false);
+  const pending = useRef(null); // unsaved draft, flushed if the form closes before the autosave timer fires
 
   const load = useCallback(async () => {
     setLoadError(null);
@@ -206,6 +207,7 @@ export const ScorecardForm = ({ jobId, candidateId, onSubmitted }) => {
       setForm(fromCard(d.template, d.mine));
       setQuestions(evaluation?.questions || []);
       dirty.current = false;
+      pending.current = null;
     } catch (err) { setLoadError(err.message); }
   }, [jobId, candidateId]);
   useEffect(() => { load(); }, [load]);
@@ -215,7 +217,9 @@ export const ScorecardForm = ({ jobId, candidateId, onSubmitted }) => {
   // Drafts autosave a moment after the last change; a submitted card is only saved by submitting again
   useEffect(() => {
     if (!form || !dirty.current || submitted) return undefined;
+    pending.current = form;
     const timer = setTimeout(async () => {
+      pending.current = null;
       setSaveState('saving');
       try {
         const mine = await saveMyScorecard(jobId, candidateId, { ...form, submit: false });
@@ -226,6 +230,10 @@ export const ScorecardForm = ({ jobId, candidateId, onSubmitted }) => {
     }, 1500);
     return () => clearTimeout(timer);
   }, [form, submitted, jobId, candidateId]);
+  useEffect(() => () => {
+    // Unmount (panel or form closed): save the last edits instead of dropping them
+    if (pending.current) saveMyScorecard(jobId, candidateId, { ...pending.current, submit: false }).catch(() => {});
+  }, [jobId, candidateId]);
 
   const change = (patch) => { dirty.current = true; setSaveState(null); setForm((f) => ({ ...f, ...patch })); };
   const changeRating = (i, patch) => change({ ratings: form.ratings.map((r, j) => (j === i ? { ...r, ...patch } : r)) });
@@ -236,6 +244,7 @@ export const ScorecardForm = ({ jobId, candidateId, onSubmitted }) => {
     setSubmitting(true);
     try {
       dirty.current = false;
+      pending.current = null;
       const mine = await saveMyScorecard(jobId, candidateId, { ...form, submit: true });
       setData((d) => ({ ...d, mine }));
       setShowProblems(false);
@@ -438,7 +447,10 @@ const ResumeEvidence = ({ candidate }) => {
   );
 };
 
-export const InterviewScorecards = ({ jobId, candidate, compact = false }) => {
+// Interviewers and hiring managers can open only jobs whose hiring team includes them
+const RESTRICTED_ROLES = ['hiring_manager', 'interviewer'];
+
+export const InterviewScorecards = ({ jobId, teamUids, candidate, compact = false }) => {
   const { can } = usePermissions();
   const { toast } = useToast();
   const [data, setData] = useState(null);
@@ -515,7 +527,7 @@ export const InterviewScorecards = ({ jobId, candidate, compact = false }) => {
               <label htmlFor={`ask-${candidate.id}`} className="sr-only">Ask a teammate for a scorecard</label>
               <Select id={`ask-${candidate.id}`} value={pick} onChange={(e) => setPick(e.target.value)} className="h-8 flex-1 text-xs">
                 <option value="">Ask a teammate to interview…</option>
-                {members.filter((m) => !asked.has(m.uid)).map((m) => <option key={m.uid} value={m.uid}>{m.name || m.email}</option>)}
+                {members.filter((m) => !asked.has(m.uid) && (!RESTRICTED_ROLES.includes(m.role) || !teamUids || teamUids.includes(m.uid))).map((m) => <option key={m.uid} value={m.uid}>{m.name || m.email}</option>)}
               </Select>
               <Button size="sm" variant="secondary" onClick={ask} disabled={!pick}><UserPlus aria-hidden="true" /> Ask</Button>
             </div>

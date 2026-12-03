@@ -341,7 +341,7 @@ const CandidateDossier = ({ candidate, job, prefs = DEFAULT_PREFERENCES, compact
 
         {job?.id && <ProjectReviews jobId={job.id} candidateId={candidate.id} state={projectReviews} />}
 
-        {job?.id && <InterviewScorecards jobId={job.id} candidate={candidate} compact={compact} />}
+        {job?.id && <InterviewScorecards jobId={job.id} teamUids={job.teamUids} candidate={candidate} compact={compact} />}
       </div>
 
       {/* Right: evidence */}
