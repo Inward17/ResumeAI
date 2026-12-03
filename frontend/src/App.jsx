@@ -21,6 +21,8 @@ const Settings = lazy(() => import("./components/Settings"));
 const Interviews = lazy(() => import("./components/Interviews"));
 const QAPage = lazy(() => import("./components/QAPage"));
 const JoinOrg = lazy(() => import("./components/JoinOrg"));
+const PublicSchedule = lazy(() => import("./components/PublicSchedule"));
+const Reports = lazy(() => import("./components/Reports"));
 
 // Layout for signed-in pages: sidebar (desktop) or header + bottom nav (phone)
 function AppLayout() {
@@ -68,6 +70,9 @@ function App() {
             <Route path="/register" element={<Register />} />
           </Route>
 
+          {/* Candidate's interview scheduling link: no sign-in */}
+          <Route path="/schedule/:token" element={<Suspense fallback={<PageLoader />}><PublicSchedule /></Suspense>} />
+
           {/* Signed-in routes */}
           <Route element={<ProtectedRoute><AppLayout /></ProtectedRoute>}>
             <Route path="/dashboard" element={<Dashboard />} />
@@ -75,6 +80,7 @@ function App() {
             <Route path="/jobs/:jobId" element={<CandidatePipeline />} />
             <Route path="/jobs/:jobId/candidates/:candidateId/interview" element={<QAPage />} />
             <Route path="/interviews" element={<Interviews />} />
+            <Route path="/reports" element={<Reports />} />
             <Route path="/settings" element={<Settings />} />
             <Route path="/profile" element={<Profile />} />
             <Route path="/join/:token" element={<JoinOrg />} />
