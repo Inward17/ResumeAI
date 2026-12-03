@@ -20,6 +20,7 @@ from app.auth import AUTH_DISABLED, AuthUser, get_current_user
 from app.services import provider_keys
 from app.database import client, ensure_indexes, ping_database
 from app.services.task_queue import RESUME_WORKERS, task_queue
+from app import mcp_server
 from app.routes import resume, unified_verification_routes, job_routes, interview_questions_routes, evaluation_routes, fact_checker_routes, auth_routes, org_routes, cover_letter_routes, project_review_routes, scorecard_routes, integration_routes, scheduling_routes, jd_routes, reports
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -107,6 +108,8 @@ app.include_router(org_routes.router, prefix="/api", dependencies=authenticated)
 app.include_router(reports.router, prefix="/api", dependencies=authenticated)
 app.include_router(integration_routes.router, prefix="/api", dependencies=authenticated)
 app.include_router(scheduling_routes.router, prefix="/api", dependencies=authenticated)
+# MCP for AI assistants: workspace API keys only, checked inside the endpoint (app.mcp_server)
+app.add_route("/mcp", mcp_server.endpoint, include_in_schema=False)
 
 # The only routes without a bearer token: the OAuth provider's redirect back (authenticated by its
 # signed, single-use state) and the candidate's scheduling page (by its random, hashed, expiring link)
