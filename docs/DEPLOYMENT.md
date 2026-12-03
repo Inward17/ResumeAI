@@ -61,11 +61,34 @@ The deploy also sets these Space variables: `CORS_ORIGINS` (your Pages origin), 
 
 ### 6. Deploy
 
-Merge to `main` (or **Actions → CI/CD → Run workflow** on `main`). The first backend build takes 10–15 minutes while PyTorch installs; the first request after that downloads the models.
+Merge to `main` (or **Actions → CI/CD → Run workflow** on `main`). The first backend build takes 10–15 minutes while PyTorch installs and the models (~1.9 GB) download into the image, so the first upload doesn't wait for them. A Space variable `PREFETCH_MODELS=0` skips the model download (Spaces pass variables to the Docker build as build arguments); the models then download on first use and again after every restart.
 
 ## Notes
 
 - **Cold starts:** free Spaces sleep after about 48 hours without traffic. The first request afterwards takes a minute or two.
 - **Uploaded resumes** are stored on the Space's disk, which is reset on every redeploy or restart. Finished candidates live in MongoDB and are unaffected; only files still queued at that moment are lost. Persistent storage (or object storage such as S3) removes this limit.
 - **Pull requests** run tests and the build but never deploy.
-- The backend image (`backend/Dockerfile`) runs on any container host: set `PORT` and the variables in `backend/.env.example`.
+- The backend image (`backend/Dockerfile`) runs on any container host: set `PORT` and the variables in `backend/.env.example`. See below.
+
+## Running the backend image on other hosts
+
+Render, Railway, Fly.io, Cloud Run, a VPS: build `backend/Dockerfile` and set the variables from `backend/.env.example`.
+
+- **Health check:** point the platform's health or readiness check at `GET /health` (200 when MongoDB answers, 503 otherwise; no auth). `GET /` is a liveness check that never touches the database; use it where a failed check restarts the container, so a database outage doesn't cause restart loops. The image also has a Docker `HEALTHCHECK` on `/health`.
+- **Models:** baked in at build time; `--build-arg PREFETCH_MODELS=0` skips them (see [DOCKER.md](DOCKER.md#ml-models)).
+- **`AUTH_DISABLED=true`** refuses to start when `SPACE_ID`, `RENDER`, `RAILWAY_ENVIRONMENT`, `FLY_APP_NAME`, `K_SERVICE` (Cloud Run) or `DYNO` (Heroku) is set, when `PORT=7860`, or when `ENVIRONMENT`/`APP_ENV` is `production`. On other hosts, set `ENVIRONMENT=production` so the guard applies.
+- **Separate worker:** needs a disk both containers share; see [DOCKER.md](DOCKER.md#api-and-worker-split-optional).
+
+### Behind a reverse proxy: `FORWARDED_ALLOW_IPS`
+
+uvicorn runs with `--proxy-headers`: it replaces the client address and scheme with `X-Forwarded-For`/`X-Forwarded-Proto`, but only for connections from the addresses in `FORWARDED_ALLOW_IPS` (IPs or CIDR ranges, comma-separated). The image default is `127.0.0.1`.
+
+The client address matters: the public scheduling page and the OAuth callback rate-limit per IP (`RATE_LIMIT_PER_MINUTE`). Behind a proxy with the default, every visitor appears as the proxy's address and shares one limit. Set `FORWARDED_ALLOW_IPS` to the addresses your proxy connects from:
+
+| Where | Value |
+|---|---|
+| Local, Docker Compose without a proxy | Leave the default. |
+| Your own nginx/Caddy/Traefik in front | That proxy's IP (or its Docker network range), and make sure the backend port isn't published to the internet. |
+| Hugging Face Spaces, Render, Railway, Fly.io, Cloud Run | The app is reachable only through the platform's proxy, which connects from a private address: `10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7`. Check once deployed that rate-limit keys show real client IPs. |
+
+Never use `*`. uvicorn then trusts every hop and takes the leftmost `X-Forwarded-For` entry, which the client writes, so anyone can pick their own IP and get a fresh rate limit on every request. With a list of proxy ranges uvicorn reads the header from the right and stops at the first address it doesn't trust, which is the one the platform proxy saw.
