@@ -125,39 +125,41 @@ class UnifiedVerificationService:
         """
         # Run all verifications concurrently
         # Using return_exceptions=True so one failure doesn't block others
+        # Per-run cache so concurrent verifications for the same candidate_id stay isolated
+        run_cache = VerificationCache()
         tasks = []
         task_names = []
         # Kept so LinkedIn data can be compared with the resume's claims
-        self.cache.set(candidate_id, "resume", parsed_resume or {})
-        self.cache.set(candidate_id, "codingClaims", coding_claims or [])
-        self.cache.set(candidate_id, "portfolioClaims", portfolio_claims or [])
+        run_cache.set(candidate_id, "resume", parsed_resume or {})
+        run_cache.set(candidate_id, "codingClaims", coding_claims or [])
+        run_cache.set(candidate_id, "portfolioClaims", portfolio_claims or [])
         
         if github_username:
             # Pass the full parsed resume (not just the web-search stub)
             # so that projects reach the resume→repo matching stage.
-            tasks.append(self._verify_github(candidate_id, github_username, parsed_resume))
+            tasks.append(self._verify_github(candidate_id, github_username, parsed_resume, cache=run_cache))
             task_names.append("github")
         else:
-            self.cache.set(candidate_id, "github", None)
+            run_cache.set(candidate_id, "github", None)
         
         if linkedin_url:
-            tasks.append(self._verify_linkedin(candidate_id, linkedin_url))
+            tasks.append(self._verify_linkedin(candidate_id, linkedin_url, cache=run_cache))
             task_names.append("linkedin")
         else:
-            self.cache.set(candidate_id, "linkedin", None)
+            run_cache.set(candidate_id, "linkedin", None)
         
         if profile_data:
-            tasks.append(self._verify_web_search(candidate_id, profile_data))
+            tasks.append(self._verify_web_search(candidate_id, profile_data, cache=run_cache))
             task_names.append("webSearch")
         else:
-            self.cache.set(candidate_id, "webSearch", None)
+            run_cache.set(candidate_id, "webSearch", None)
 
         if coding_profiles:
-            tasks.append(self._verify_coding_profiles(candidate_id, coding_profiles))
+            tasks.append(self._verify_coding_profiles(candidate_id, coding_profiles, cache=run_cache))
             task_names.append("codingProfiles")
 
         if portfolios:
-            tasks.append(self._verify_portfolios(candidate_id, portfolios))
+            tasks.append(self._verify_portfolios(candidate_id, portfolios, cache=run_cache))
             task_names.append("portfolios")
         
         # Execute all tasks concurrently
@@ -170,15 +172,22 @@ class UnifiedVerificationService:
                     logger.warning("Verification error for %s (candidate %s): %s", task_names[i], candidate_id, result)
         
         # Build and persist unified verification data
-        verification_data = await self._build_and_persist(candidate_id)
+        verification_data = await self._build_and_persist(candidate_id, cache=run_cache)
         
-        # Clear cache after persistence
-        self.cache.clear(candidate_id)
+        # Clear run-local cache after persistence
+        run_cache.clear(candidate_id)
         
         return verification_data
     
-    async def _verify_github(self, candidate_id: str, username: str, parsed_resume: Optional[dict] = None) -> dict:
+    async def _verify_github(
+        self,
+        candidate_id: str,
+        username: str,
+        parsed_resume: Optional[dict] = None,
+        cache: Optional[VerificationCache] = None,
+    ) -> dict:
         """Run GitHub verification using the new async pipeline"""
+        target_cache = cache or self.cache
         try:
             # Build a parsed_resume dict suitable for verify_github
             resume_for_github = parsed_resume or {}
@@ -193,7 +202,7 @@ class UnifiedVerificationService:
             )
             
             # Cache the result object
-            self.cache.set(candidate_id, "github", result)
+            target_cache.set(candidate_id, "github", result)
             return result
             
         except Exception as e:
@@ -203,64 +212,92 @@ class UnifiedVerificationService:
                 "score": 0,
                 "redFlags": ["GitHub verification failed"]
             }
-            self.cache.set(candidate_id, "github", error_result)
+            target_cache.set(candidate_id, "github", error_result)
             return error_result
     
-    async def _verify_linkedin(self, candidate_id: str, linkedin_url: str) -> dict:
+    async def _verify_linkedin(
+        self,
+        candidate_id: str,
+        linkedin_url: str,
+        cache: Optional[VerificationCache] = None,
+    ) -> dict:
         """Run LinkedIn scraping"""
+        target_cache = cache or self.cache
         try:
             # LinkedIn scraping via Apify
             result = await scrape_linkedin_profiles([linkedin_url])
             
             if result.get("status") == "success" and result.get("data"):
                 linkedin_data = result["data"][0] if result["data"] else {}
-                self.cache.set(candidate_id, "linkedin", linkedin_data)
+                target_cache.set(candidate_id, "linkedin", linkedin_data)
                 return linkedin_data
             else:
                 error_result = {"error": "LinkedIn scraping failed", "status": "failed"}
-                self.cache.set(candidate_id, "linkedin", error_result)
+                target_cache.set(candidate_id, "linkedin", error_result)
                 return error_result
                 
         except Exception as e:
             error_result = {"error": str(e), "status": "failed"}
-            self.cache.set(candidate_id, "linkedin", error_result)
+            target_cache.set(candidate_id, "linkedin", error_result)
             return error_result
     
-    async def _verify_web_search(self, candidate_id: str, profile_data: dict) -> dict:
+    async def _verify_web_search(
+        self,
+        candidate_id: str,
+        profile_data: dict,
+        cache: Optional[VerificationCache] = None,
+    ) -> dict:
         """Run web search verification"""
+        target_cache = cache or self.cache
         try:
             result = await verify_profile(profile_data)
-            self.cache.set(candidate_id, "webSearch", result)
+            target_cache.set(candidate_id, "webSearch", result)
             return result
             
         except Exception as e:
             error_result = {"error": str(e), "status": "failed"}
-            self.cache.set(candidate_id, "webSearch", error_result)
+            target_cache.set(candidate_id, "webSearch", error_result)
             return error_result
     
-    async def _verify_coding_profiles(self, candidate_id: str, handles: Dict[str, str]) -> list:
+    async def _verify_coding_profiles(
+        self,
+        candidate_id: str,
+        handles: Dict[str, str],
+        cache: Optional[VerificationCache] = None,
+    ) -> list:
         """Look up the candidate's competitive-programming profiles (never raises into the pipeline)."""
+        target_cache = cache or self.cache
         try:
             profiles = await fetch_coding_profiles(handles)
         except Exception as e:
             logger.warning("Coding profile lookup failed for candidate %s: %s", candidate_id, type(e).__name__)
             profiles = []
-        self.cache.set(candidate_id, "codingProfiles", profiles)
+        target_cache.set(candidate_id, "codingProfiles", profiles)
         return profiles
 
-    async def _verify_portfolios(self, candidate_id: str, portfolios: Dict[str, str]) -> list:
+    async def _verify_portfolios(
+        self,
+        candidate_id: str,
+        portfolios: Dict[str, str],
+        cache: Optional[VerificationCache] = None,
+    ) -> list:
         """Look up portfolio and community profiles (never raises into the pipeline)."""
+        target_cache = cache or self.cache
         try:
             entries = await fetch_portfolios(portfolios)
         except Exception as e:
             logger.warning("Portfolio lookup failed for candidate %s: %s", candidate_id, type(e).__name__)
             entries = []
-        self.cache.set(candidate_id, "portfolios", entries)
+        target_cache.set(candidate_id, "portfolios", entries)
         return entries
 
-    async def _build_and_persist(self, candidate_id: str) -> VerificationDataModel:
+    async def _build_and_persist(
+        self,
+        candidate_id: str,
+        cache: Optional[VerificationCache] = None,
+    ) -> VerificationDataModel:
         """Build verification model from cache and persist to MongoDB"""
-        cached = self.cache.get_all(candidate_id)
+        cached = (cache or self.cache).get_all(candidate_id)
         now = datetime.utcnow()
         
         # Build GitHub data model

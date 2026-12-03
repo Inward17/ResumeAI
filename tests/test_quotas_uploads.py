@@ -53,6 +53,14 @@ class TestQuota:
             resp = await client.post("/api/fact-checker/c1", json={"message": "hi"})
         assert resp.status_code == 429 and "AI calls" in resp.json()["detail"]
 
+    async def test_fact_checker_invalid_input_uses_no_quota(self, client, mock_db, owned_job_id, monkeypatch):
+        """Empty, whitespace-only, or oversized prompts must fail before charging AI quota."""
+        monkeypatch.setenv("QUOTA_AI_CALLS_PER_DAY", "1")
+        await mock_db.applications.insert_one({"job_id": owned_job_id, "candidate_id": "c1"})
+        assert (await client.post("/api/fact-checker/c1", json={"message": "   "})).status_code == 400
+        assert (await client.post("/api/fact-checker/c1", json={"message": "a" * 2001})).status_code == 422
+        assert await mock_db.usage_quotas.count_documents({}) == 0
+
     async def test_cached_interview_questions_use_no_quota(self, client, mock_db, owned_job_id, monkeypatch):
         monkeypatch.setenv("QUOTA_AI_CALLS_PER_DAY", "0")
         await mock_db.applications.insert_one(

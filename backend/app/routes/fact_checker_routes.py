@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from app.auth import AuthUser, get_current_user, require_candidate_access
 from app.org import ensure_org
 from app.services.quota import rate_limit, use_quota
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.services.fact_checker_service import AIServiceUnavailable, fact_check
 
@@ -15,8 +15,8 @@ router = APIRouter(prefix="/fact-checker", tags=["fact-checker"])
 
 class FactCheckRequest(BaseModel):
     """Request body for the fact-check endpoint."""
-    message: str
-    candidate_name: str = "the candidate"
+    message: str = Field(min_length=1, max_length=2000)
+    candidate_name: str = Field(default="the candidate", max_length=120)
 
 
 @router.post("/{candidate_id}", dependencies=[Depends(require_candidate_access)])
@@ -31,16 +31,17 @@ async def check_fact(candidate_id: str, body: FactCheckRequest, user: AuthUser =
       3. verify_project — Project existence verification.
       4. verify_authenticity — Project ownership / originality check.
     """
+    message = body.message.strip()
+    if not message:
+        raise HTTPException(400, "Message cannot be empty")
     rate_limit(user.uid, "ai")
     await use_quota(await ensure_org(user), "ai_call", feature="fact_checker")
-    if not body.message.strip():
-        raise HTTPException(400, "Message cannot be empty")
 
     try:
         result = await fact_check(
             candidate_id=candidate_id,
-            user_message=body.message.strip(),
-            candidate_name=body.candidate_name,
+            user_message=message,
+            candidate_name=body.candidate_name.strip() or "the candidate",
         )
     except AIServiceUnavailable:
         raise HTTPException(503, "The AI service is down, so the fact checker can't answer right now. Try again later.")
