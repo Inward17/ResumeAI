@@ -1,0 +1,62 @@
+{
+  "id": "riley-chen-resume-cea196",
+  "source_file": "riley_chen_resume.txt",
+  "name": "Riley Chen",
+  "contact": {
+    "email": "riley.chen@example.com",
+    "phone": null
+  },
+  "links": {
+    "github": "github.com/riley-chen-example",
+    "linkedin": null,
+    "portfolio": []
+  },
+  "summary": "Data analyst with 7 years in retail and banking analytics.",
+  "skills": [
+    "SQL",
+    "Python",
+    "pandas",
+    "Tableau",
+    "dbt",
+    "Excel",
+    "Statistics",
+    "A/B testing"
+  ],
+  "experience": [
+    {
+      "title": "Senior Data Analyst",
+      "company": "Example Retail Co",
+      "start": "2021-03",
+      "end": "present",
+      "description": "Built dbt models and SQL pipelines feeding Tableau dashboards used by 40 stores. Designed and analysed A/B testing of pricing and promotions; wrote Python (pandas) notebooks for the analysis."
+    },
+    {
+      "title": "Data Analyst",
+      "company": "Sample Bank",
+      "start": "2018-06",
+      "end": "2021-02",
+      "description": "Monthly risk reporting in SQL and Excel. Statistical analysis of loan defaults (logistic regression, hypothesis testing)."
+    }
+  ],
+  "projects": [
+    {
+      "name": "churn-model",
+      "description": "Customer churn model with a statistics write-up.",
+      "technologies": [
+        "Python",
+        "pandas",
+        "scikit-learn"
+      ],
+      "url": null,
+      "year": "2023"
+    }
+  ],
+  "education": [
+    {
+      "degree": "BSc Mathematics and Statistics",
+      "institution": "University of Example"
+    }
+  ],
+  "certifications": [],
+  "red_flags": []
+}

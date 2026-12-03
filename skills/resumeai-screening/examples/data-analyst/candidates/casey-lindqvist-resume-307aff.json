@@ -1,0 +1,52 @@
+{
+  "id": "casey-lindqvist-resume-307aff",
+  "source_file": "casey_lindqvist_resume.txt",
+  "name": "Casey Lindqvist",
+  "contact": {
+    "email": "casey.lindqvist@example.com",
+    "phone": null
+  },
+  "links": {
+    "github": "github.com/casey-lindqvist-example",
+    "linkedin": null,
+    "portfolio": []
+  },
+  "summary": null,
+  "skills": [
+    "SQL",
+    "Python",
+    "Tableau",
+    "Excel",
+    "Statistics",
+    "dbt",
+    "A/B testing"
+  ],
+  "experience": [
+    {
+      "title": "Junior Data Analyst",
+      "company": "Example Logistics",
+      "start": "2023-09",
+      "end": "present",
+      "description": "Wrote SQL queries for delivery-time reports and built Tableau dashboards. Automated a weekly Excel export with Python."
+    }
+  ],
+  "projects": [
+    {
+      "name": "delivery-dashboard",
+      "description": "Tableau dashboard of delivery delays.",
+      "technologies": [
+        "Tableau"
+      ],
+      "url": null,
+      "year": null
+    }
+  ],
+  "education": [
+    {
+      "degree": "BSc Economics",
+      "institution": "University of Example"
+    }
+  ],
+  "certifications": [],
+  "red_flags": []
+}

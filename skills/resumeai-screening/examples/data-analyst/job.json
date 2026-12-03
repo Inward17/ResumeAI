@@ -1,0 +1,8 @@
+{
+  "title": "Data Analyst",
+  "description": "Fictional example job. Turn sales and product data into decisions: build SQL models and dashboards, run experiments, and explain results to non-technical teams. Hybrid, two days a week in the office.",
+  "required_skills": ["SQL", "Python", "Tableau", "Statistics"],
+  "preferred_skills": ["dbt", "A/B testing", "Excel"],
+  "seniority": "Mid-level",
+  "location": "Hybrid"
+}
