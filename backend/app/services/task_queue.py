@@ -27,6 +27,7 @@ from typing import Awaitable, Callable, Optional
 from pymongo import ReturnDocument
 
 from app.database import db
+from app.services import erasure
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +90,8 @@ class TaskQueue:
             try:
                 if (datetime.utcnow() - last_recovery).total_seconds() >= TASK_HEARTBEAT_SECONDS:
                     await recover_stale_tasks()
+                    # Resume files a candidate removal couldn't delete (read-only volume, permissions)
+                    await erasure.retry_file_cleanup()
                     last_recovery = datetime.utcnow()
 
                 await self._slots.acquire()

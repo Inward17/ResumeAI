@@ -21,6 +21,7 @@ from app.services.skill_matching.pipeline import run_unified_skill_scoring
 from app.services.task_queue import task_queue, IN_PROGRESS_STATUSES, TERMINAL_STATUSES
 from app.services import cover_letter_service
 from app.services import provider_keys
+from app.services import erasure
 from app.services.status_history import history_entry, set_status
 
 # Gemini concurrency, retries and rate-limit backoff are handled in
@@ -478,10 +479,17 @@ def _remove_stored_file(filename: str | None):
         print(f"[PARSE] Could not delete {filename}: {e!r}")
 
 
-async def delete_task_files(query: dict):
-    """Delete the stored resume files of the tasks matching ``query``."""
-    async for task in db.tasks.find(query, {"filename": 1}):
-        await asyncio.to_thread(_remove_stored_file, task.get("filename"))
+def _stored_path(filename: str) -> str:
+    return os.path.abspath(os.path.join(RESUMES_DIR, os.path.basename(filename)))
+
+
+async def delete_task_files(query: dict) -> int:
+    """Delete the stored resume files of the tasks matching ``query``.
+
+    Files that can't be deleted are kept for retry (app.services.erasure); returns how many.
+    """
+    paths = [_stored_path(t["filename"]) async for t in db.tasks.find(query, {"filename": 1}) if t.get("filename")]
+    return await erasure.remove_files(paths)
 
 
 _INSTITUTION_WORDS = ("university", "institute", "college", "school", "academy", "polytechnic")
@@ -620,6 +628,16 @@ async def _run_unified_verification(candidate_id: str, job_id: str, task_id: str
         # The job was deleted while this resume was screened (its tasks went with it)
         print(f"[APP] Job {job_id} was deleted; {candidate_id} not added to it")
         return
+    except CandidateRemoved:
+        # The candidate was removed (and purged) while this resume was screened: don't keep
+        # verification results this run wrote for them, and don't add them back to the job
+        await db.verification_data.delete_many({"$or": [{"candidateId": candidate_id}, {"candidate_id": candidate_id}]})
+        await db.tasks.update_one(
+            {"task_id": task_id},
+            {"$set": {"status": "failed", "completed_at": datetime.utcnow(),
+                      "error": "This candidate was removed while the resume was being screened. Re-upload it to add them again."}}
+        )
+        return
     except Exception as e:
         print(f"[APP] FAILED to save application for {candidate_id}: {e}")
         traceback.print_exc()
@@ -646,6 +664,10 @@ async def _run_unified_verification(candidate_id: str, job_id: str, task_id: str
 
 class JobDeleted(Exception):
     """The job was deleted while its resume was being screened."""
+
+
+class CandidateRemoved(Exception):
+    """The candidate was removed from every job (and purged) while a resume was being screened."""
 
 
 async def _create_application(candidate_id: str, job_id: str, verification_data: dict = None):
@@ -706,7 +728,9 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
 
     # ── Step 3: Load candidate resume + job requirements ──────────────
     candidate_doc = await db.candidates.find_one({"candidate_id": candidate_id})
-    parsed_resume = candidate_doc.get("parsed", {}) if candidate_doc else {}
+    if not candidate_doc:
+        raise CandidateRemoved(candidate_id)
+    parsed_resume = candidate_doc.get("parsed", {})
     job_doc = await db.jobs.find_one({"_id": ObjectId(job_id)})
     if not job_doc:
         raise JobDeleted(job_id)
@@ -971,29 +995,49 @@ async def delete_candidate(job_id: str, candidate_id: str, job: dict = Depends(r
     When the candidate has no application left in any job, their resume data and
     verification results are purged too. Refused (409) while the resume is still being
     screened or an interview is booked, so nothing recreates the data or is left on a calendar.
+    The application's removal lease (app.services.erasure) keeps bookings, evaluations and
+    scorecards from crossing the removal.
     """
     reject_api_key(user)  # irreversible erasure: a signed-in person, not an integration
+    await erasure.retry_file_cleanup()  # files an earlier removal couldn't delete
     pair = {"job_id": job_id, "candidate_id": candidate_id}
     if await db.tasks.find_one(_tasks_of(candidate_id, job_id=job_id, status={"$in": _IN_FLIGHT}), {"_id": 1}):
         raise HTTPException(409, "This resume is still being screened. Try again when it has finished.")
+    # None when there is no application (a retry of a removal that stopped part-way)
+    token = await erasure.start_removal(job_id, candidate_id, user.uid)
+    try:
+        removed, purged, pending, kept = await _remove(job, job_id, candidate_id, pair, token)
+    except BaseException:
+        if token:
+            await erasure.end_removal(job_id, candidate_id, token)
+        raise
+    print(f"[DELETE] Candidate {candidate_id} removed from job {job_id} (purged={purged}, files pending={pending}): {removed}")
+    return {"status": "deleted", "candidate_purged": purged and not pending, "removed": removed,
+            "files_pending_cleanup": pending, "calendar_events_left": kept}
+
+
+async def _remove(job: dict, job_id: str, candidate_id: str, pair: dict, token: str | None) -> tuple:
     if await _upcoming_interview(job_id, candidate_id):
         raise HTTPException(409, _UPCOMING_MSG)
     # Close open self-scheduling links first, so no pick can book once we've looked;
-    # then look again in case a pick claimed its link in between
+    # then look again in case a pick claimed its link in between. Signed-in bookings
+    # can't start: they need the application's booking lease, which the removal lease excludes.
     await db.interviews.update_many({**pair, "status": "proposed"},
                                     {"$set": {"status": "cancelled"}, "$unset": {"token_hash": ""}})
     if await _upcoming_interview(job_id, candidate_id):
         raise HTTPException(409, _UPCOMING_MSG)
 
-    # The application first: the candidate leaves the pipeline, and routes that write
-    # evaluations, scorecards or letters check for it
+    # The application first: the candidate leaves the pipeline. Evaluation and scorecard
+    # writes that checked for it earlier undo themselves (erasure.undo_if_removed).
     removed = {"applications": (await db.applications.delete_one(pair)).deleted_count}
     removed["evaluations"] = (await db.evaluations.delete_many(pair)).deleted_count
     removed["scorecards"] = (await db.scorecards.delete_many(pair)).deleted_count
-    # Past and cancelled interviews; upcoming ones were refused above
+    # Past and cancelled interviews; upcoming ones were refused above. A cancelled one whose
+    # calendar event couldn't be deleted leaves a tombstone without the candidate's details.
+    kept = await erasure.keep_calendar_tombstones(pair)
     removed["interviews"] = (await db.interviews.delete_many(pair)).deleted_count
     tasks = _tasks_of(candidate_id, job_id=job_id)
-    await delete_task_files(tasks)
+    pending = await delete_task_files(tasks)
     removed["tasks"] = (await db.tasks.delete_many(tasks)).deleted_count
 
     # Purge the person once no job holds them: only a candidate of this workspace (or one
@@ -1007,18 +1051,18 @@ async def delete_candidate(job_id: str, candidate_id: str, job: dict = Depends(r
     )
     removed.update(candidates=0, verification_data=0)
     if purged:
-        await asyncio.to_thread(_remove_stored_file, candidate.get("filename"))
+        if candidate.get("filename"):
+            pending += await erasure.remove_files([_stored_path(candidate["filename"])])
         others = _tasks_of(candidate_id)  # finished tasks in jobs it was removed from earlier
-        await delete_task_files(others)
+        pending += await delete_task_files(others)
         removed["tasks"] += (await db.tasks.delete_many(others)).deleted_count
         removed["candidates"] = (await db.candidates.delete_many({"candidate_id": candidate_id})).deleted_count
         removed["verification_data"] = (await db.verification_data.delete_many(
             {"$or": [{"candidateId": candidate_id}, {"candidate_id": candidate_id}]})).deleted_count
 
-    if not any(removed.values()):
+    if not any(removed.values()) and not pending:
         raise HTTPException(404, "Candidate not found")
-    print(f"[DELETE] Candidate {candidate_id} removed from job {job_id} (purged={purged}): {removed}")
-    return {"status": "deleted", "candidate_purged": purged, "removed": removed}
+    return removed, purged, pending, kept
 
 
 async def _verification_by_candidate(collection, candidate_ids: List[str]) -> Dict[str, dict]:

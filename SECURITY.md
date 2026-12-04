@@ -69,7 +69,7 @@ Resumes, and everything fetched about a candidate (GitHub repositories, READMEs,
 
 - Don't log resume contents or contact details. Log candidate ids instead.
 - Deleting a job must also remove its applications and evaluations.
-- Removing a candidate from a job (`DELETE /api/v1/jobs/{job_id}/candidates/{candidate_id}`, `candidate.delete`) must remove everything stored for that application, and the candidate's resume and verification data once no job holds them. It is permanent, so workspace API keys can't call it, even though they otherwise act with Recruiter rights.
+- Removing a candidate from a job (`DELETE /api/v1/jobs/{job_id}/candidates/{candidate_id}`, `candidate.delete`) must remove everything stored for that application, and the candidate's resume and verification data once no job holds them. It is permanent, so workspace API keys can't call it, even though they otherwise act with Recruiter rights. A write that can recreate candidate data (bookings, evaluations, scorecards) must go through the application's removal guard in `app/services/erasure.py`, and a resume file that can't be deleted must stay in `file_cleanup` until it is.
 - Candidate data sent to a new third-party service, or stored in new browser storage, needs a stated reason in the pull request.
 - Test data and fixtures must be fictional (`example.com` addresses).
 

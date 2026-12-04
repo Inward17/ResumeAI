@@ -28,7 +28,7 @@ from app.auth import AuthUser, get_current_user, require_job_action
 from app.database import db
 from app.org import APP_URL, RESTRICTED_ROLES, access, job_filter, oid, reject_api_key, require_action, send_email
 from app.routes.evaluation_routes import EARLY_STATUSES
-from app.services import integrations, provider_keys, scheduling
+from app.services import erasure, integrations, provider_keys, scheduling
 from app.services.integrations import ProviderError
 from app.services.quota import rate_limit
 from app.services.scheduling import iso, local_time, naive, utc
@@ -365,12 +365,17 @@ async def book(job_id: str, candidate_id: str, body: BookIn,
         raise _provider_error(exc)
     if busy:
         raise HTTPException(409, f"That time is no longer free for {', '.join(busy)}")
-    iv = await _new_interview(job, candidate_id, body, m, user, "booking")
+    # The booking lease keeps a candidate removal from crossing this booking (app.services.erasure)
+    lease = await erasure.start_booking(job_id, candidate_id)
     try:
-        return await _book(iv, start, user.uid)
-    except ProviderError as exc:
-        await db.interviews.delete_one({"_id": iv["_id"]})
-        raise _provider_error(exc)
+        iv = await _new_interview(job, candidate_id, body, m, user, "booking")
+        try:
+            return await _book(iv, start, user.uid)
+        except ProviderError as exc:
+            await db.interviews.delete_one({"_id": iv["_id"]})
+            raise _provider_error(exc)
+    finally:
+        await erasure.end_booking(job_id, candidate_id, lease)
 
 
 @router.post("/jobs/{job_id}/candidates/{candidate_id}/interviews/link")
@@ -384,13 +389,17 @@ async def create_link(job_id: str, candidate_id: str, body: LinkIn,
     slots = sorted({utc(s) for s in body.slots if utc(s) > now})
     if not slots:
         raise HTTPException(400, "Offer at least one time in the future")
-    iv = await _new_interview(job, candidate_id, body, m, user, "proposed")
-    token = secrets.token_urlsafe(32)
-    expires = now + timedelta(days=body.expires_in_days)
-    iv = await db.interviews.find_one_and_update(
-        {"_id": iv["_id"]},
-        {"$set": {"token_hash": _hash(token), "offered_slots": [naive(s) for s in slots], "token_expires_at": naive(expires)}},
-        return_document=ReturnDocument.AFTER)
+    lease = await erasure.start_booking(job_id, candidate_id)  # see book()
+    try:
+        iv = await _new_interview(job, candidate_id, body, m, user, "proposed")
+        token = secrets.token_urlsafe(32)
+        expires = now + timedelta(days=body.expires_in_days)
+        iv = await db.interviews.find_one_and_update(
+            {"_id": iv["_id"]},
+            {"$set": {"token_hash": _hash(token), "offered_slots": [naive(s) for s in slots], "token_expires_at": naive(expires)}},
+            return_document=ReturnDocument.AFTER)
+    finally:
+        await erasure.end_booking(job_id, candidate_id, lease)
     url = schedule_url(token)
     email = await _email_candidate(iv, "link", link=url)
     return {"interview": _out(iv), "url": url, "email": email}
