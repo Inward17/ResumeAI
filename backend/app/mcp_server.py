@@ -29,6 +29,7 @@ from app.database import db
 from app.org import API_KEY_PREFIX, access, hash_secret, job_filter, require_action
 from app.routes import job_routes, resume
 from app.services.project_reviews import review as project_review
+from app.services import audit
 from app.services.quota import rate_limit
 
 INSTRUCTIONS = """ResumeAI workspace: jobs, candidates who applied to them, their scores and verification evidence.
@@ -168,10 +169,14 @@ async def list_candidates(
 ) -> dict:
     """List candidates who applied to a job, newest first, with status, role match and credibility (0-100, null = not available).
     Filter by status, minimum role match, or a search term; page with limit/offset."""
-    await visible_job(job_id, _user(ctx))
+    job, _ = await visible_job(job_id, _user(ctx))
     rows = [r for r in await _rows(job_id) if _matches(r, status, min_role_match, search)]
+    page = rows[offset:offset + limit]
+    # Ids only: the search term may be a name
+    await audit.record(_user(ctx), "candidates.listed", job.get("org_id"), target={"job_id": job_id},
+                       details={"candidate_ids": [r["candidate_id"] for r in page]})
     return {"job_id": job_id, "total": len(rows), "offset": offset,
-            "candidates": [_candidate_brief(r) for r in rows[offset:offset + limit]]}
+            "candidates": [_candidate_brief(r) for r in page]}
 
 
 @_tool(READ)
@@ -187,6 +192,9 @@ async def search_candidates(
     # ponytail: one candidate-list query per visible job; fine for tens of jobs, add an indexed search beyond that
     for job in await job_routes.get_jobs(_user(ctx)):
         found += [_candidate_brief(r, job) for r in await _rows(job["id"]) if _matches(r, status, min_role_match, query)]
+    user = _user(ctx)
+    await audit.record(user, "candidates.listed", (await access(user))["org_id"],
+                       details={"candidates": [{"job_id": c["job_id"], "candidate_id": c["candidate_id"]} for c in found[:limit]]})
     return {"total": len(found), "candidates": found[:limit]}
 
 
@@ -195,10 +203,11 @@ async def get_candidate(ctx: Context, job_id: JobId, candidate_id: CandidateId) 
     """Full view of a candidate for one job: status, role match and credibility scores (0-100, null = not available),
     per-skill matches, verification results and discrepancies, cover letter and project review summaries, and
     interview questions if they were already generated."""
-    await visible_job(job_id, _user(ctx))
+    job, _ = await visible_job(job_id, _user(ctx))
     row = next((r for r in await _rows(job_id) if r["candidate_id"] == candidate_id), None)
     if not row:
         raise ToolError("Candidate not found")
+    await audit.record(_user(ctx), "candidate.viewed", job.get("org_id"), target={"job_id": job_id, "candidate_id": candidate_id})
     app = await db.applications.find_one({"job_id": job_id, "candidate_id": candidate_id},
                                          {"cover_letter.analysis": 1, "cover_letter.analysis_status": 1,
                                           "interview_questions": 1}) or {}

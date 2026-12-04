@@ -93,6 +93,9 @@ _INDEXES = [
     ("interviews", [("org_id", ASCENDING), ("start", ASCENDING)], {}),
     ("interviews", [("token_hash", ASCENDING)], {"unique": True, "sparse": True}),
     ("scorecards", [("job_id", ASCENDING), ("candidate_id", ASCENDING), ("author_uid", ASCENDING)], {"unique": True}),
+    # Activity page; the TTL index on `at` is set by app.services.audit.ensure_retention
+    ("audit_events", [("org_id", ASCENDING), ("at", DESCENDING)], {}),
+    ("audit_events", [("org_id", ASCENDING), ("target.candidate_id", ASCENDING), ("at", DESCENDING)], {}),
 ]
 
 

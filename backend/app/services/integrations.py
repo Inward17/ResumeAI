@@ -207,6 +207,10 @@ async def complete(provider: str, code: str, state_doc: dict) -> None:
                       "team": (tokens.get("team") or {}).get("name"), "scopes": tokens.get("scope", ""),
                       "connected_by": state_doc["uid"], "connected_at": now}},
             upsert=True)
+        from app.auth import AuthUser
+        from app.services import audit
+        await audit.record(AuthUser(uid=state_doc["uid"]), "slack.connected", state_doc["org_id"],
+                           details={"team": (tokens.get("team") or {}).get("name")})
         return
     fields = {
         "email": await _account_email(provider, tokens["access_token"]),

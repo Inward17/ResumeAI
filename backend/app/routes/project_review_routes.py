@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from app.auth import AuthUser, get_current_user, require_job_action, require_job_owner
 from app.database import db
 from app.org import ensure_org
+from app.services import audit
 from app.services.quota import rate_limit, refund_quota, use_quota
 from app.services.project_reviews import discovery, review, visit
 
@@ -141,6 +142,8 @@ async def start_project_reviews(job_id: str, candidate_id: str, retry: bool = Fa
         wait = COOLDOWN - (now - state.get("requested_at", now))
         raise HTTPException(429, f"Projects were reviewed moments ago. Try again in {max(1, round(wait.total_seconds() / 60))} min.")
 
+    await audit.record(user, "ai.project_review_requested", job.get("org_id"),
+                       target={"job_id": job_id, "candidate_id": candidate_id}, details={"retry": retry})
     task = asyncio.create_task(run_review(candidate_id, dict(job), retry=retry))
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)

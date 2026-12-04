@@ -4,6 +4,7 @@ Evaluation Routes — Store interview evaluation scores in the evaluations colle
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException
 from app.auth import AuthUser, get_current_user, require_job_action, require_job_owner
+from app.services import audit
 from app.services.status_history import set_status
 from pydantic import BaseModel
 from typing import List, Dict
@@ -66,6 +67,8 @@ async def submit_evaluation(job_id: str, candidate_id: str, evaluation: Evaluati
         upsert=True,
     )
 
+    await audit.record(user, "evaluation.submitted", target={"job_id": job_id, "candidate_id": candidate_id},
+                       details={"total_score": evaluation.total_score})
     # An interviewed candidate is at the Interview stage; later stages are left alone
     _, moved = await set_status(job_id, candidate_id, "Interview", user, source="system", only_from=EARLY_STATUSES)
 

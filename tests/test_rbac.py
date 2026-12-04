@@ -40,7 +40,9 @@ class TestPermissionTable:
         from app.org import PERMISSIONS, ROLES, can
         assert set(PERMISSIONS) == set(ROLES)
         for role in ("owner", "admin", "member"):
-            assert PERMISSIONS[role] == PERMISSIONS["owner"]
+            assert PERMISSIONS[role] - {"audit.view"} == PERMISSIONS["member"]
+        # The Activity log is for owners and admins only
+        assert [r for r in ROLES if can(r, "audit.view")] == ["owner", "admin"]
         assert can("hiring_manager", "candidate.status") and can("hiring_manager", "ai.run")
         assert not can("hiring_manager", "candidate.upload") and not can("hiring_manager", "job.assign_team")
         for action in ("candidate.view", "interview.questions", "evaluation.write", "fact_check"):

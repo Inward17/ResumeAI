@@ -53,9 +53,10 @@ async def _actor(actor, org_id: str) -> dict:
         # Keys always act as Recruiter (app.org.access)
         return {"type": "api_key", "uid": actor.uid, "email": actor.email, "name": actor.name, "role": "member",
                 "key_prefix": prefix, "via": getattr(actor, "via", None), "label": f"api_key:{prefix}"}
-    member = await db.org_members.find_one({"org_id": org_id, "uid": actor.uid}, {"role": 1}) or {}
-    return {"type": "user", "uid": actor.uid, "email": actor.email, "name": actor.name,
-            "role": member.get("role"), "label": actor.email or actor.uid}
+    member = await db.org_members.find_one({"org_id": org_id, "uid": actor.uid}, {"role": 1, "email": 1, "name": 1}) or {}
+    email, name = actor.email or member.get("email"), actor.name or member.get("name")
+    return {"type": "user", "uid": actor.uid, "email": email, "name": name,
+            "role": member.get("role"), "label": email or actor.uid}
 
 
 async def record(actor, action: str, org_id: str | None = None, *, target: dict | None = None,

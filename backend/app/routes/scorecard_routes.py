@@ -14,7 +14,9 @@ from app.auth import AuthUser, get_current_user, require_job_action, require_job
 from app.database import db
 from app.org import RESTRICTED_ROLES, ensure_org, role_label
 from app.routes.evaluation_routes import EARLY_STATUSES
+from app.services import audit
 from app.services import scorecards as sc
+from app.services.status_history import set_status
 from app.services.cover_letter_service import _parse_json
 from app.services.fact_checker_service import AIServiceUnavailable, _call_groq
 from app.services.quota import rate_limit, use_quota
@@ -64,6 +66,8 @@ async def save_template(body: sc.TemplateIn, job: dict = Depends(require_job_act
     scorecard = {"competencies": [c.model_dump() for c in body.competencies],
                  "updated_at": datetime.utcnow(), "updated_by": user.name or user.email or user.uid}
     await db.jobs.update_one({"_id": job["_id"]}, {"$set": {"scorecard": scorecard}})
+    await audit.record(user, "job.scorecard_updated", job["org_id"], target={"job_id": str(job["_id"])},
+                       details={"competencies": len(scorecard["competencies"])})
     return {"scorecard": scorecard}
 
 
@@ -140,11 +144,11 @@ async def save_my_scorecard(job_id: str, candidate_id: str, body: sc.ScorecardIn
             update["$push"] = {"history": {k: existing.get(k) for k in ("ratings", "recommendation", "summary", "submitted_at")}}
     await db.scorecards.update_one(key, update, upsert=True)
     if body.submit:
-        # A scorecard means the candidate was interviewed; later stages are left alone
-        await db.applications.update_one(
-            {"job_id": job_id, "candidate_id": candidate_id, "status": {"$in": EARLY_STATUSES}},
-            {"$set": {"status": "Interview", "updated_at": now}},
-        )
+        await audit.record(user, "scorecard.submitted", job["org_id"], target={"job_id": job_id, "candidate_id": candidate_id},
+                           details={"recommendation": body.recommendation, "resubmitted": bool(existing and existing["status"] == "submitted")})
+        # A scorecard means the candidate was interviewed; later stages are left alone.
+        # Through set_status, so the move is in the status history and the audit log
+        await set_status(job_id, candidate_id, "Interview", user, source="system", only_from=EARLY_STATUSES)
     return {"mine": _card_out(await db.scorecards.find_one(key, {"_id": 0}))}
 
 

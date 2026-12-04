@@ -9,6 +9,7 @@ from starlette.datastructures import UploadFile
 from app.auth import AuthUser, get_current_user, require_job_action, require_job_owner
 from app.database import db
 from app.org import ensure_org
+from app.services import audit
 from app.services import cover_letter_service as cl
 from app.services.quota import rate_limit, use_quota
 from app.utils.file_utils import read_file
@@ -83,6 +84,8 @@ async def attach_cover_letter(job_id: str, candidate_id: str, request: Request,
     letter = await _letter_from_request(request)
     await use_quota(await ensure_org(user), "ai_call", feature="cover_letters", user=user)
     await cl.attach(job_id, candidate_id, letter)
+    await audit.record(user, "cover_letter.attached", target={"job_id": job_id, "candidate_id": candidate_id},
+                       details={"source": letter.get("source")})
     return {"cover_letter": await cl.analyze_and_store(job_id, candidate_id)}
 
 
@@ -93,6 +96,7 @@ async def retry_cover_letter_analysis(job_id: str, candidate_id: str, user: Auth
     if not app.get("cover_letter"):
         raise HTTPException(404, "No cover letter attached")
     await use_quota(await ensure_org(user), "ai_call", feature="cover_letters", user=user)
+    await audit.record(user, "ai.cover_letter_analysis_requested", target={"job_id": job_id, "candidate_id": candidate_id})
     return {"cover_letter": await cl.analyze_and_store(job_id, candidate_id)}
 
 

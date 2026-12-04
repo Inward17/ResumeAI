@@ -41,8 +41,9 @@ _VIEW = {"candidate.view", "interview.questions", "evaluation.write", "fact_chec
 _RECRUITER = _VIEW | {"job.create", "job.edit", "job.delete", "job.assign_team", "candidate.upload",
                       "candidate.delete", "candidate.status", "candidate.verify", "ai.run"}
 PERMISSIONS = {
-    "owner": _RECRUITER,
-    "admin": _RECRUITER,
+    # audit.view: the workspace Activity log (app/routes/activity_routes.py)
+    "owner": _RECRUITER | {"audit.view"},
+    "admin": _RECRUITER | {"audit.view"},
     "member": _RECRUITER,
     "hiring_manager": _VIEW | {"candidate.status", "ai.run"},
     "interviewer": _VIEW,

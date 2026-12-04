@@ -16,7 +16,7 @@ from app.org import (
     PERMISSIONS, email_delivery_configured, hash_secret, job_filter, join_url, membership, new_api_key, oid,
     reject_api_key, require_manager, send_invite_email,
 )
-from app.services import integrations, provider_keys
+from app.services import audit, integrations, provider_keys
 from app.services.quota import QUOTAS, quota_limit, rate_limit, require_verified_email
 from app.services.usage_service import AI_PROVIDERS, INTEGRATION_PROVIDERS, PROVIDERS, check, provider_status
 
@@ -94,6 +94,7 @@ async def get_org(user: AuthUser = Depends(get_current_user)):
 async def rename_org(body: OrgUpdate, user: AuthUser = Depends(get_current_user)):
     m = await require_manager(user)
     await db.orgs.update_one({"_id": ObjectId(m["org_id"])}, {"$set": {"name": body.name.strip()}})
+    await audit.record(user, "workspace.renamed", m["org_id"], details={"name": body.name.strip()})
     return {"name": body.name.strip()}
 
 
@@ -106,6 +107,8 @@ async def change_role(uid: str, body: RoleUpdate, user: AuthUser = Depends(get_c
     if target["role"] == "owner":
         raise HTTPException(400, "The owner's role can't be changed")
     await db.org_members.update_one({"_id": target["_id"]}, {"$set": {"role": body.role}})
+    await audit.record(user, "member.role_changed", m["org_id"], target={"uid": uid},
+                       details={"email": target.get("email"), "from": target["role"], "to": body.role})
     return {"uid": uid, "role": body.role}
 
 
@@ -129,6 +132,8 @@ async def remove_member(uid: str, user: AuthUser = Depends(get_current_user)):
     await db.jobs.update_many({"org_id": m["org_id"]}, {"$pull": {"team_uids": uid}})
     # Their calendar and mailbox stop acting for this workspace (scheduling links, event changes)
     await integrations.drop_connections(uid, m["org_id"])
+    await audit.record(user, "member.left" if leaving else "member.removed", m["org_id"], target={"uid": uid},
+                       details={"email": target.get("email"), "role": target["role"]})
     return {"removed": uid}
 
 
@@ -154,6 +159,8 @@ async def create_invite(body: InviteCreate, user: AuthUser = Depends(get_current
     error = await send_invite_email(email, org["name"] if org else "a workspace", inviter, join_url(invite["token"]))
     invite.update(email_sent=error is None, email_error=error)
     invite["_id"] = (await db.invites.insert_one(invite)).inserted_id
+    await audit.record(user, "invite.created", m["org_id"], target={"invite_id": str(invite["_id"])},
+                       details={"email": email, "role": body.role, "email_sent": error is None})
     return _invite_out(invite, True)
 
 
@@ -164,6 +171,7 @@ async def revoke_invite(invite_id: str, user: AuthUser = Depends(get_current_use
                                       {"$set": {"status": "revoked"}})
     if not res.modified_count:
         raise HTTPException(404, "Invite not found")
+    await audit.record(user, "invite.revoked", m["org_id"], target={"invite_id": invite_id})
     return {"revoked": invite_id}
 
 
@@ -204,6 +212,8 @@ async def accept_invite(token: str, user: AuthUser = Depends(get_current_user)):
     )
     await db.users.update_one({"uid": user.uid}, {"$set": {"org_id": inv["org_id"]}}, upsert=True)
     await db.invites.update_one({"_id": inv["_id"]}, {"$set": {"status": "accepted", "accepted_by": user.uid, "accepted_at": now}})
+    await audit.record(user, "invite.accepted", inv["org_id"], target={"invite_id": str(inv["_id"]), "uid": user.uid},
+                       details={"email": inv["email"], "role": inv["role"]})
     return {"org_id": inv["org_id"]}
 
 
@@ -226,6 +236,8 @@ async def create_api_key(body: ApiKeyCreate, user: AuthUser = Depends(get_curren
            "created_by": user.uid, "created_by_name": user.name or user.email, "created_at": datetime.utcnow(),
            "last_used_at": None, "revoked_at": None}
     doc["_id"] = (await db.api_keys.insert_one(doc)).inserted_id
+    await audit.record(user, "api_key.created", m["org_id"], target={"api_key_id": str(doc["_id"])},
+                       details={"name": doc["name"], "prefix": doc["prefix"]})
     # The full key is returned once and never stored
     return {**_key_out(doc), "key": raw}
 
@@ -237,6 +249,7 @@ async def revoke_api_key(key_id: str, user: AuthUser = Depends(get_current_user)
                                        {"$set": {"revoked_at": datetime.utcnow()}})
     if not res.modified_count:
         raise HTTPException(404, "API key not found")
+    await audit.record(user, "api_key.revoked", m["org_id"], target={"api_key_id": key_id})
     return {"revoked": key_id}
 
 
@@ -339,6 +352,7 @@ async def save_provider_key(pid: str, body: ProviderKeyIn, user: AuthUser = Depe
         upsert=True,
     )
     provider_keys.forget(m["org_id"])
+    await audit.record(user, "provider_key.saved", m["org_id"], details={"provider": pid})
     return {"provider": pid, "source": "workspace", "last4": body.key[-4:]}
 
 
@@ -350,4 +364,5 @@ async def remove_provider_key(pid: str, user: AuthUser = Depends(get_current_use
     if not res.deleted_count:
         raise HTTPException(404, "This workspace has no key for that provider")
     provider_keys.forget(m["org_id"])
+    await audit.record(user, "provider_key.removed", m["org_id"], details={"provider": pid})
     return {"removed": pid}

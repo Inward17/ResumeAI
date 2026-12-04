@@ -1,7 +1,9 @@
 import asyncio
 import os
 import logging
+import re
 import sys
+import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime
 from fastapi import Depends, FastAPI
@@ -21,9 +23,10 @@ for _stream in (sys.stdout, sys.stderr):
 from app.auth import AUTH_DISABLED, AuthUser, get_current_user
 from app.services import provider_keys
 from app.database import client, ensure_indexes, ping_database
+from app.services import audit
 from app.services.task_queue import RESUME_WORKERS, task_queue
 from app import mcp_server
-from app.routes import resume, unified_verification_routes, job_routes, interview_questions_routes, evaluation_routes, fact_checker_routes, auth_routes, org_routes, cover_letter_routes, project_review_routes, scorecard_routes, integration_routes, scheduling_routes, jd_routes, reports
+from app.routes import resume, unified_verification_routes, job_routes, interview_questions_routes, evaluation_routes, fact_checker_routes, auth_routes, org_routes, cover_letter_routes, project_review_routes, scorecard_routes, integration_routes, scheduling_routes, jd_routes, reports, activity_routes
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger(__name__)
@@ -55,6 +58,7 @@ async def lifespan(app: FastAPI):
         logger.warning("AUTH_DISABLED=true — API is open to anyone. Never use this in production.")
     if await ping_database():
         await ensure_indexes()
+        await audit.ensure_retention()
     # RESUME_WORKERS=0 runs an API-only process (pair it with `python -m app.worker`)
     task_queue.start(resume.process_resume_task, RESUME_WORKERS)
     async with mcp_server.mcp.session_manager.run():
@@ -76,9 +80,17 @@ app = FastAPI(
 )
 
 
+_REQUEST_ID = re.compile(r"[A-Za-z0-9._-]{8,64}")
+
+
 @app.middleware("http")
 async def security_headers(request, call_next):
+    # A request id ties audit events to one request; a proxy's X-Request-ID is kept if it looks like one
+    rid = request.headers.get("x-request-id", "")
+    rid = rid if _REQUEST_ID.fullmatch(rid) else uuid.uuid4().hex
+    audit.request_id.set(rid)
     response = await call_next(request)
+    response.headers["X-Request-ID"] = rid
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["X-Frame-Options"] = "DENY"
@@ -116,6 +128,7 @@ app.include_router(evaluation_routes.router, prefix="/api", dependencies=authent
 app.include_router(scorecard_routes.router, prefix="/api", dependencies=authenticated)
 app.include_router(fact_checker_routes.router, prefix="/api", dependencies=authenticated)
 app.include_router(org_routes.router, prefix="/api", dependencies=authenticated)
+app.include_router(activity_routes.router, prefix="/api", dependencies=authenticated)
 app.include_router(reports.router, prefix="/api", dependencies=authenticated)
 app.include_router(integration_routes.router, prefix="/api", dependencies=authenticated)
 app.include_router(scheduling_routes.router, prefix="/api", dependencies=authenticated)

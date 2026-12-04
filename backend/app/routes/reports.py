@@ -31,6 +31,7 @@ from app.database import db
 from app.org import access, job_filter, membership, reject_api_key
 from app.routes.job_routes import SHORTLISTED_STATUSES
 from app.routes.resume import normalize_status
+from app.services import audit
 from app.services.quota import usage_today
 
 router = APIRouter(prefix="/reports", tags=["reports"])
@@ -550,6 +551,8 @@ async def export_csv(report: Literal["stuck", "jobs", "funnel"], params: dict = 
                      user: AuthUser = Depends(get_current_user)):
     reject_api_key(user)
     header, rows = export_rows(await build_report(user, **params), report)
+    await audit.record(user, "report.exported", (await membership(user))["org_id"],
+                       details={"report": report, "rows": len(rows), **{k: str(v) if isinstance(v, date) else v for k, v in params.items() if v is not None}})
     filename = f"resumeai-{report}-{datetime.utcnow().date().isoformat()}.csv"
     return Response(to_csv(header, rows), media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="{filename}"'})
