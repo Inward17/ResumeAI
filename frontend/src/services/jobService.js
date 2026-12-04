@@ -111,6 +111,16 @@ export const deleteJob = async (jobId) => {
     return response.json();
 };
 
+/** Permanently remove a candidate from a job (DELETE /api/v1/jobs/:jobId/candidates/:candidateId) */
+export const deleteCandidate = async (jobId, candidateId) => {
+    const response = await apiFetch(`/api/v1/jobs/${jobId}/candidates/${candidateId}`, { method: 'DELETE' });
+    if (!response.ok) {
+        const err = await response.json().catch(() => ({}));
+        throw new Error(err.detail || 'Failed to remove candidate');
+    }
+    return response.json();
+};
+
 /** Set the job's hiring team (PUT /api/jobs/:id/team) */
 export const setJobTeam = async (jobId, teamUids) => {
     const response = await apiFetch(`/api/jobs/${jobId}/team`, {

@@ -131,7 +131,7 @@ async def start_project_reviews(job_id: str, candidate_id: str, retry: bool = Fa
                            if p.get("review_status") == "ai_unavailable"])
                    if retry else len(selected))
     org_id = await ensure_org(user)
-    await use_quota(org_id, "ai_call", reviewed, feature="project_reviews")
+    await use_quota(org_id, "ai_call", reviewed, feature="project_reviews", user=user)
 
     if not await db.candidates.find_one_and_update(claim, {"$set": update}):
         await refund_quota(org_id, "ai_call", reviewed, feature="project_reviews")

@@ -1,24 +1,25 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
-  Upload, Clock, Users, MapPin, FileText, AlertTriangle, Search, Briefcase, ArrowDown, ArrowUp, Loader2, ChevronRight,
+  Upload, Clock, Users, MapPin, FileText, AlertTriangle, Search, Briefcase, ArrowDown, ArrowUp, Loader2, ChevronRight, Trash2,
 } from 'lucide-react';
 import { useToast } from '../hooks/use-toast';
 import usePolling from '../hooks/usePolling';
 import CandidateModal from './CandidateModal';
+import { ConfirmDialog } from './Modal';
 import HiringTeam from './HiringTeam';
 import { usePermissions } from '../lib/permissions';
 import { ScorecardTemplateCard } from './Scorecards';
 import { getScorecardCounts } from '../services/scorecardService';
 import {
-  getJob, getJobCandidates, getJobTasks, uploadResumes, updateCandidateStatus,
+  getJob, getJobCandidates, getJobTasks, uploadResumes, updateCandidateStatus, deleteCandidate,
 } from '../services/jobService';
 import { CANDIDATE_STATUSES } from '../lib/statuses';
 import { loadPreferences } from '../lib/preferences';
 import { cn } from '../lib/utils';
 import {
   Card, CardHeader, PageContainer, PageHeader, ScoreBar, ScoreRing, Initials, EmptyState, JobStatusPill, Button,
-  Segmented, SearchInput, Tag, Skeleton, StatusSelect,
+  Segmented, SearchInput, Tag, Skeleton, StatusSelect, IconButton,
 } from './common';
 import { SkeletonRegion, RowsSkeleton } from './ui/skeleton';
 
@@ -74,6 +75,8 @@ const CandidatePipeline = () => {
   const { can } = usePermissions();
   const canUpload = can('candidate.upload');
   const canMove = can('candidate.status');
+  const canDelete = can('candidate.delete');
+  const [removing, setRemoving] = useState(null); // candidate waiting for the remove confirmation
 
   const [job, setJob] = useState(null);
   const [jobError, setJobError] = useState(null);
@@ -171,6 +174,18 @@ const CandidatePipeline = () => {
     } catch (err) {
       setCandidates((prev) => prev.map((c) => (c.id === candidateId ? { ...c, status: previous } : c)));
       toast({ title: 'Could not update status', description: err.message, variant: 'destructive' });
+    }
+  };
+
+  const removeCandidate = async (c) => {
+    try {
+      const { candidate_purged: purged } = await deleteCandidate(jobId, c.id);
+      setCandidates((prev) => prev.filter((x) => x.id !== c.id));
+      if (selectedId === c.id) setSearchParams({}, { replace: true });
+      toast({ title: `${c.name} removed`, description: purged ? 'Their resume data and verification results were deleted.'
+        : 'They are still in another job, so their resume data stays there.' });
+    } catch (err) {
+      toast({ title: 'Could not remove candidate', description: err.message, variant: 'destructive' });
     }
   };
 
@@ -386,7 +401,17 @@ const CandidatePipeline = () => {
                           <td className="px-3 py-3"><ScoreBar value={c.jdMatchScore} strong={prefs.matchThreshold} label="Role match" /></td>
                           <td className="px-3 py-3"><CredibilityCell candidate={c} prefs={prefs} /></td>
                           <td className="px-3 py-3"><StatusSelect candidate={c} onChange={handleStatusUpdate} disabled={!canMove} /></td>
-                          <td className="pr-4"><ChevronRight className="h-4 w-4 text-ink-3 opacity-0 transition-opacity group-hover:opacity-100" aria-hidden="true" /></td>
+                          <td className="pr-4">
+                            <div className="flex items-center justify-end gap-1">
+                              {canDelete && (
+                                <IconButton label={`Remove ${c.name}`} onClick={(e) => { e.stopPropagation(); setRemoving(c); }}
+                                  className="opacity-0 hover:text-danger focus-visible:opacity-100 group-hover:opacity-100">
+                                  <Trash2 aria-hidden="true" />
+                                </IconButton>
+                              )}
+                              <ChevronRight className="h-4 w-4 text-ink-3 opacity-0 transition-opacity group-hover:opacity-100" aria-hidden="true" />
+                            </div>
+                          </td>
                         </tr>
                       ))}
                     </tbody>
@@ -408,7 +433,14 @@ const CandidatePipeline = () => {
                               </p>
                             </div>
                           </button>
-                          <StatusSelect candidate={c} onChange={handleStatusUpdate} disabled={!canMove} />
+                          <div className="flex shrink-0 items-center gap-1">
+                            <StatusSelect candidate={c} onChange={handleStatusUpdate} disabled={!canMove} />
+                            {canDelete && (
+                              <IconButton label={`Remove ${c.name}`} onClick={() => setRemoving(c)} className="hover:text-danger">
+                                <Trash2 aria-hidden="true" />
+                              </IconButton>
+                            )}
+                          </div>
                         </div>
                         <div className="grid grid-cols-2 gap-4 text-xs text-ink-3">
                           <div><p className="mb-1">Role match</p><ScoreBar value={c.jdMatchScore} strong={prefs.matchThreshold} /></div>
@@ -485,7 +517,14 @@ const CandidatePipeline = () => {
         onClose={closeCandidate}
         onStatusUpdate={canMove ? handleStatusUpdate : undefined}
         onTakeInterview={(c) => navigate(`/jobs/${jobId}/candidates/${c.id}/interview`)}
+        onRemove={canDelete ? setRemoving : undefined}
       />
+      <ConfirmDialog open={!!removing} onOpenChange={(o) => !o && setRemoving(null)}
+        title={`Remove ${removing?.name || 'this candidate'} from this job?`}
+        description={'This is permanent and can\'t be undone. Their application, status history, evaluations, scorecards, '
+          + 'cover letter, interview questions and past or proposed interviews for this job are deleted. If they are in no '
+          + 'other job, their resume data and verification results are deleted too.'}
+        confirmLabel="Remove candidate" onConfirm={() => removeCandidate(removing)} />
     </div>
   );
 };

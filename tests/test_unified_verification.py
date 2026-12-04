@@ -180,6 +180,51 @@ class TestUnifiedVerificationService:
         assert result.candidateId == "cand-li-fail"
         assert result.verificationStatus.linkedin in ("unverified", "pending")
 
+    @patch("app.services.unified_verification.verify_github", new_callable=AsyncMock)
+    async def test_concurrent_runs_same_candidate_are_isolated(self, mock_gh_verify, mock_db):
+        """Concurrent verification runs for the same candidate_id must not clear each other's cache."""
+        import asyncio
+
+        service = self._make_service(mock_db)
+        first_finished = asyncio.Event()
+
+        def _make_gh(score):
+            m = MagicMock()
+            m.success = True
+            m.username = "testuser"
+            m.score100 = score
+            m.score40 = round(score * 0.4, 2)
+            m.confidenceLevel = "HIGH"
+            m.redFlags = []
+            m.to_mongo_dict.return_value = {"username": "testuser", "score100": score}
+            return m
+
+        calls = 0
+
+        async def _slow_then_fast(candidate_id, parsed_resume):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                await first_finished.wait()
+                return _make_gh(90.0)
+            return _make_gh(85.0)
+
+        mock_gh_verify.side_effect = _slow_then_fast
+
+        async def run_first():
+            return await service.run_unified_verification(candidate_id="cand-dup", github_username="testuser")
+
+        async def run_second():
+            res = await service.run_unified_verification(candidate_id="cand-dup", github_username="testuser")
+            first_finished.set()
+            return res
+
+        res1, res2 = await asyncio.gather(run_first(), run_second())
+        assert res1.verificationStatus.github == "verified"
+        assert res2.verificationStatus.github == "verified"
+        assert res1.githubData.score == 90.0
+        assert res2.githubData.score == 85.0
+
 
 # ============================================================================
 # Match score calculation tests

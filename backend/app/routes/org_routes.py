@@ -17,7 +17,7 @@ from app.org import (
     reject_api_key, require_manager, send_invite_email,
 )
 from app.services import integrations, provider_keys
-from app.services.quota import QUOTAS, quota_limit, rate_limit
+from app.services.quota import QUOTAS, quota_limit, rate_limit, require_verified_email
 from app.services.usage_service import AI_PROVIDERS, INTEGRATION_PROVIDERS, PROVIDERS, check, provider_status
 
 router = APIRouter(tags=["organization"])
@@ -219,6 +219,8 @@ async def list_api_keys(user: AuthUser = Depends(get_current_user)):
 @router.post("/org/api-keys")
 async def create_api_key(body: ApiKeyCreate, user: AuthUser = Depends(get_current_user)):
     m = await require_manager(user)
+    # Keys spend quotas without the email check, so only verified people may create them
+    require_verified_email(user)
     raw = new_api_key()
     doc = {"org_id": m["org_id"], "name": body.name.strip(), "prefix": raw[:12], "key_hash": hash_secret(raw),
            "created_by": user.uid, "created_by_name": user.name or user.email, "created_at": datetime.utcnow(),

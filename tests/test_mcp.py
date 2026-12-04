@@ -176,7 +176,7 @@ class TestTools:
 
 def _ctx(uid):
     from app.auth import AuthUser
-    user = AuthUser(uid=uid, email=f"{uid}@example.com", name=uid)
+    user = AuthUser(uid=uid, email=f"{uid}@example.com", email_verified=True, name=uid)
     return SimpleNamespace(request_context=SimpleNamespace(request=SimpleNamespace(state=SimpleNamespace(mcp_user=user))))
 
 

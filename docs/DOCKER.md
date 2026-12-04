@@ -23,6 +23,7 @@
 | `PORT` (backend) | `8000` | The image defaults to 7860 for Hugging Face. |
 | `CORS_ORIGINS`, `APP_URL` | `http://localhost:3000` | Where the browser loads the app. Override them in your shell or the `--env-file` when you serve on another address. |
 | `RESUMES_DIR` (backend) | `/home/user/resumes` | The `resumes` volume. Overrides `RESUMES_DIR=resumes` copied from `.env.example`, which would put uploads outside the volume. |
+| `RESUME_WORKERS` (backend) | `${API_RESUME_WORKERS:-8}` | Resume-processing slots in the API process. Set `API_RESUME_WORKERS=0` with the worker profile (below). |
 | `VITE_API_URL` | `http://localhost:8000` | Unless your env file sets it. |
 
 Everything else comes from `backend/.env` (loaded with `env_file`, never copied into an image: `.env` files are in both `.dockerignore` files).
@@ -35,15 +36,49 @@ docker compose --env-file frontend/.env --profile local-db up --build
 
 and set `MONGO_URL=mongodb://mongo:27017` in `backend/.env`. Data stays in the `mongo-data` volume.
 
+## API and worker split (optional)
+
+By default the API process also processes uploaded resumes (`RESUME_WORKERS=8` slots). Embedding and parsing are CPU-heavy, so on a busy server you can move them to their own container and keep the API responsive:
+
+```bash
+API_RESUME_WORKERS=0 docker compose --env-file frontend/.env --profile worker up --build
+```
+
+- `backend` runs with `RESUME_WORKERS=0`: it saves uploads and queues them, nothing more.
+- `worker` runs `python -m app.worker` from the same image with `WORKER_RESUME_WORKERS` slots (default 8). It reads the same `backend/.env`, so it uses the same MongoDB, and mounts the same `resumes` volume, because it reads the files the API saved.
+- The queue lives in MongoDB and claims tasks atomically, so you can run more workers (`docker compose --profile worker up --scale worker=2`). A task whose worker dies is re-queued after `TASK_STALE_SECONDS`.
+- Keep `API_RESUME_WORKERS=0` only while a worker runs; otherwise uploads stay queued.
+
+On another host the same applies: one shared `RESUMES_DIR` (a volume both containers mount) and the same `MONGO_URL`. Hosts that can't share a disk between services (most PaaS: Render, Railway, Hugging Face) can't split this way; keep the default single process there. Turn off the image's health check for a worker container (`healthcheck: disable: true`, `docker run --no-healthcheck`): it has no HTTP server.
+
+## Health check
+
+- `GET /` is liveness: the process answers, no database call.
+- `GET /health` is readiness: `200 {"status": "ok"}` when MongoDB answers a ping within 3 seconds, `503 {"status": "unavailable"}` otherwise. No auth, no details in the body.
+
+The image's `HEALTHCHECK` calls `/health` on `$PORT` with Python (the slim image has no curl), so `docker compose ps` shows the backend as unhealthy while MongoDB is unreachable. Docker doesn't restart unhealthy containers by itself; orchestrators that do should use `/` for liveness and `/health` for readiness.
+
+## ML models
+
+The backend image downloads its models at build time (~1.9 GB: MiniLM via fastembed, CodeBERT and BGE-large via transformers) into `/home/user/.cache` (`HF_HOME`, `FASTEMBED_CACHE_PATH`), so the first upload doesn't wait for them. The model list is `backend/scripts/prefetch_models.py`; a test checks it against the names the app loads.
+
+To build a smaller image and download the models on first use instead:
+
+```bash
+docker compose build --build-arg PREFETCH_MODELS=0
+```
+
+There's no model-cache volume any more: a volume mounted over `/home/user/.cache` would hide the baked models with an old copy after an upgrade. If you build with `PREFETCH_MODELS=0` and want downloads to survive restarts, add a volume at `/home/user/.cache` yourself. An old `hf-cache` volume from earlier versions is unused; remove it with `docker volume rm <project>_hf-cache`.
+
 ## Data
 
-- Uploaded resumes: `resumes` volume.
-- Downloaded embedding models: `hf-cache` volume, so restarts don't download them again.
+- Uploaded resumes: `resumes` volume (shared with the worker).
 
 `docker compose down` keeps the volumes; `docker compose down -v` deletes them.
 
 ## Notes
 
-- `AUTH_DISABLED=true` refuses to start on port 7860 or on Hugging Face (`SPACE_ID`). Use it only for local testing, together with `VITE_AUTH_DISABLED=true` in the frontend env file.
+- `AUTH_DISABLED=true` refuses to start on port 7860, on a hosting platform (`SPACE_ID`, `RENDER`, `RAILWAY_ENVIRONMENT`, `FLY_APP_NAME`, `K_SERVICE`, `DYNO`) or with `ENVIRONMENT`/`APP_ENV=production`. Use it only for local testing, together with `VITE_AUTH_DISABLED=true` in the frontend env file.
+- The browser talks to the backend directly (no proxy in front), so compose keeps uvicorn's default `FORWARDED_ALLOW_IPS=127.0.0.1`. If you put a reverse proxy in front, see "Behind a reverse proxy" in [DEPLOYMENT.md](DEPLOYMENT.md).
 - Google sign-in needs `localhost` (or your host) in Firebase → Authentication → Authorized domains.
 - Calendar, mail and Slack integrations need `OAUTH_REDIRECT_BASE_URL` pointing at the backend address the browser can reach.
