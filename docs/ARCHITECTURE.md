@@ -32,8 +32,9 @@ resume._parse_and_store                   text extraction → Gemini parse (boun
 unified_verification                      in parallel (asyncio.gather):
         │                                    GitHub v2 15-step authenticity pipeline
         │                                    LinkedIn lookup (Firecrawl → Apify fallback) vs. resume claims
-        │                                    web search (DuckDuckGo)
+        │                                    web search (DuckDuckGo → Firecrawl search when it answers nothing)
         │                                  → `verification_data` with per-source status
+        │                                  (skipped in shortlist mode below the role-match threshold)
         ▼
 scoring                                   per-skill evidence scores + JD match + credibility
         │                                  → `applications` (one per job × candidate)
@@ -41,6 +42,10 @@ scoring                                   per-skill evidence scores + JD match +
 GET /api/v1/jobs/{job_id}/tasks          progress the pipeline page polls
 GET /api/v1/jobs/{job_id}/candidates     ranked list (3 queries regardless of size)
 ```
+
+Verification mode is a workspace setting (`PUT /api/org/verification`, owners and admins). "all" (the default) checks every upload. "shortlist" parses and skill-scores every upload, but runs the external checks only when the role match reaches the threshold (default 60) with no required skill missing; the rest show credibility as "Not checked yet" (`verification_state: "not_checked"`, score null). `POST /api/v1/jobs/{job}/candidates/{candidate}/verify` (`candidate.verify`) queues a run for one candidate without re-uploading (one at a time per candidate, rate-limited, one `verification` quota unit); it re-runs only the sources that couldn't be checked last time unless `full=true`, then rescores the candidate's existing applications. `GET` on the same path returns the run's state.
+
+Each source's status is stored in `verificationStatus.sources` (ok / failed / rate_limited / unavailable / skipped). Sources that couldn't be checked are left out of credibility and the weights (GitHub .5, LinkedIn .2, web .3) are re-normalised over the ones used (`matchScore.sourcesUsed`); with none usable there is no score. Calls to Gemini, Groq, GitHub, Firecrawl and DuckDuckGo retry transient failures (429, 5xx, timeouts) with exponential backoff and jitter, honouring Retry-After up to `RETRY_MAX_WAIT_SECONDS` (`app/services/http_retry.py`).
 
 Removing a candidate (`DELETE /api/v1/jobs/{job}/candidates/{candidate}`, owners, admins and recruiters, not API keys) deletes the application (with its status history, interview questions and cover letter), the job's evaluations, scorecards, interviews and tasks for that candidate, and their leftover files in `RESUMES_DIR`. When no other application remains, the `candidates` and `verification_data` documents go too. It is refused (409) while the resume is still being screened or an interview is booked; cancel the interview first so the calendar event is removed and the candidate is told.
 

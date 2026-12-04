@@ -8,7 +8,7 @@ import CandidateDossier from './CandidateDossier';
 import { ScheduleDialog } from './Scheduling';
 import { usePermissions } from '../lib/permissions';
 
-const CandidateModal = ({ open, candidate, job, prefs = DEFAULT_PREFERENCES, onClose, onStatusUpdate, onTakeInterview, onScheduled, onRemove }) => {
+const CandidateModal = ({ open, candidate, job, prefs = DEFAULT_PREFERENCES, onClose, onStatusUpdate, onTakeInterview, onScheduled, onRemove, onRefresh }) => {
   const [scheduling, setScheduling] = useState(false);
   const { can } = usePermissions();
   if (!candidate) return null;
@@ -57,7 +57,7 @@ const CandidateModal = ({ open, candidate, job, prefs = DEFAULT_PREFERENCES, onC
       )}
     >
       {/* Radix unmounts the content while closed, so the dossier only fetches while open */}
-      <CandidateDossier candidate={candidate} job={job} prefs={prefs} />
+      <CandidateDossier candidate={candidate} job={job} prefs={prefs} onRefresh={onRefresh} />
       {job && (
         <ScheduleDialog open={scheduling} onOpenChange={setScheduling} job={job} candidate={candidate}
           onDone={(r) => { if (r.candidateStatus) onStatusUpdate?.(candidate.id, r.candidateStatus); onScheduled?.(); }} />
