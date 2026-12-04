@@ -90,6 +90,31 @@
   }
 }
 
+/*
+ * HireCert landing page (components/Home.jsx). Sections alternate two tones:
+ * .hc-a is warm paper (night in dark theme), .hc-b is near-black (a touch lighter in
+ * dark theme). Scoped here so the app's own tokens stay untouched.
+ */
+@layer components {
+  .hc-a {
+    --hc-bg: 239 237 234; --hc-fg: 4 8 10; --hc-muted: 90 89 83;
+    --hc-accent: 22 101 52; --hc-link: 29 78 216;
+  }
+  .hc-b, .dark .hc-a {
+    --hc-bg: 4 8 10; --hc-fg: 239 237 234; --hc-muted: 154 152 147;
+    --hc-accent: 34 197 94; --hc-link: 96 165 250;
+  }
+  .dark .hc-b { --hc-bg: 13 19 22; }
+  .hc-a, .hc-b { background-color: rgb(var(--hc-bg)); color: rgb(var(--hc-fg)); }
+  .hc-a :focus-visible, .hc-b :focus-visible {
+    box-shadow: none; outline: 2px solid rgb(var(--hc-accent)); outline-offset: 3px;
+  }
+  .hc-a ::selection, .hc-b ::selection { background: rgb(var(--hc-accent) / 0.25); }
+  /* Scroll-read paragraph: Home.jsx sets --p (0..1) while it scrolls past; word --i lights at --p*--n.
+     Without JS or with reduced motion --p stays 1, so every word is fully visible. */
+  .hc-words > span { opacity: clamp(0.18, calc(var(--p, 1) * var(--n) - var(--i)), 1); }
+}
+
 @keyframes loader-slide {
   from { transform: translateX(-100%); }
   to { transform: translateX(300%); }
