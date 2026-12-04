@@ -21,6 +21,7 @@ import {
   Segmented, SearchInput, Tag, Skeleton, StatusSelect, IconButton,
 } from './common';
 import { SkeletonRegion, RowsSkeleton } from './ui/skeleton';
+import { SampleBanner } from './OnboardingChecklist';
 
 const ACCEPTED_TYPES = '.pdf,.docx,.doc,.txt';
 
@@ -291,6 +292,8 @@ const CandidatePipeline = () => {
             </Button>
           )}
         />
+
+        {job?.isSample && <SampleBanner />}
 
         {/* Upload / screening progress */}
         {(uploading || activeTasks > 0 || newFailures > 0 || newUnpaired > 0) && (

@@ -44,3 +44,9 @@ export const getIntegrations = async (refresh = false) => camelize(await call(`/
 export const testIntegration = async (id) => camelize(await call(`/api/org/integrations/${id}/test`, send('POST')));
 export const saveProviderKey = async (id, key) => camelize(await call(`/api/org/integrations/${id}`, send('PUT', { key })));
 export const removeProviderKey = (id) => call(`/api/org/integrations/${id}`, send('DELETE'));
+
+// First-run checklist and the sample pipeline (backend: app/routes/onboarding_routes.py)
+export const getOnboarding = () => call('/api/onboarding');
+export const dismissOnboarding = () => call('/api/onboarding/dismiss', send('POST'));
+export const createSampleJob = () => call('/api/onboarding/sample', send('POST'));
+export const removeSampleJob = () => call('/api/onboarding/sample', send('DELETE'));
