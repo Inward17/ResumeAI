@@ -3,17 +3,36 @@
  * focus is trapped inside, and it is announced as a dialog.
  * Bottom sheet on phones, centred panel from md up.
  */
-import React, { useState } from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { AlertTriangle, X } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Button } from './common';
 
-const Modal = ({ open, onOpenChange, title, description, headerExtra, footer, maxWidth = 'md:max-w-2xl', children }) => (
+/**
+ * Radix only returns focus to a Dialog.Trigger, and these dialogs are opened from plain buttons,
+ * so remember what had focus when the dialog opened and go back to it on close.
+ */
+const useReturnFocus = (open) => {
+  const opener = useRef(null);
+  // Layout effect: runs before Radix moves focus into the dialog
+  useLayoutEffect(() => { if (open) opener.current = document.activeElement; }, [open]);
+  return (e) => {
+    e.preventDefault();
+    if (opener.current?.isConnected) opener.current.focus();
+  };
+};
+
+/** initialFocus: ref of the field to focus on open */
+const Modal = ({ open, onOpenChange, title, description, headerExtra, footer, maxWidth = 'md:max-w-2xl', initialFocus, children }) => {
+  const onCloseAutoFocus = useReturnFocus(open);
+  return (
   <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
     <DialogPrimitive.Portal>
       <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[2px] data-[state=open]:animate-in data-[state=open]:fade-in-0 dark:bg-black/60" />
       <DialogPrimitive.Content
+        onOpenAutoFocus={initialFocus ? (e) => { e.preventDefault(); initialFocus.current?.focus(); } : undefined}
+        onCloseAutoFocus={onCloseAutoFocus}
         className={cn(
           'fixed inset-x-0 bottom-0 z-50 flex max-h-[92vh] flex-col overflow-hidden rounded-t-xl border border-line bg-surface shadow-pop outline-none',
           'md:inset-auto md:left-1/2 md:top-1/2 md:max-h-[88vh] md:w-[calc(100%-2rem)] md:-translate-x-1/2 md:-translate-y-1/2 md:rounded-lg',
@@ -42,7 +61,8 @@ const Modal = ({ open, onOpenChange, title, description, headerExtra, footer, ma
       </DialogPrimitive.Content>
     </DialogPrimitive.Portal>
   </DialogPrimitive.Root>
-);
+  );
+};
 
 /**
  * Replaces window.confirm: says what happens and names the action on the button.
@@ -50,6 +70,7 @@ const Modal = ({ open, onOpenChange, title, description, headerExtra, footer, ma
  */
 export const ConfirmDialog = ({ open, onOpenChange, title, description, confirmLabel = 'Confirm', danger = true, onConfirm }) => {
   const [busy, setBusy] = useState(false);
+  const onCloseAutoFocus = useReturnFocus(open);
   const confirm = async () => {
     setBusy(true);
     try {
@@ -65,6 +86,7 @@ export const ConfirmDialog = ({ open, onOpenChange, title, description, confirmL
         <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[2px] data-[state=open]:animate-in data-[state=open]:fade-in-0 dark:bg-black/60" />
         <DialogPrimitive.Content
           role="alertdialog"
+          onCloseAutoFocus={onCloseAutoFocus}
           className="fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-line bg-surface p-5 shadow-pop outline-none data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95"
         >
           <div className="flex gap-3">
