@@ -44,3 +44,8 @@ export const getIntegrations = async (refresh = false) => camelize(await call(`/
 export const testIntegration = async (id) => camelize(await call(`/api/org/integrations/${id}/test`, send('POST')));
 export const saveProviderKey = async (id, key) => camelize(await call(`/api/org/integrations/${id}`, send('PUT', { key })));
 export const removeProviderKey = (id) => call(`/api/org/integrations/${id}`, send('DELETE'));
+
+// Data retention (backend: app/routes/retention_routes.py)
+export const getRetention = () => call('/api/org/retention');
+export const saveRetention = (policy) => call('/api/org/retention', send('PUT', policy));
+export const previewRetention = (policy) => call('/api/org/retention/preview', send('POST', policy));

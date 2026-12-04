@@ -20,7 +20,7 @@ from app.org import ensure_org, reject_api_key
 from app.services.skill_matching.pipeline import run_unified_skill_scoring
 from app.services.task_queue import task_queue, IN_PROGRESS_STATUSES, TERMINAL_STATUSES
 from app.services import cover_letter_service
-from app.services import provider_keys
+from app.services import provider_keys, retention
 from app.services.status_history import history_entry, set_status
 
 # Gemini concurrency, retries and rate-limit backoff are handled in
@@ -973,6 +973,11 @@ async def delete_candidate(job_id: str, candidate_id: str, job: dict = Depends(r
     screened or an interview is booked, so nothing recreates the data or is left on a calendar.
     """
     reject_api_key(user)  # irreversible erasure: a signed-in person, not an integration
+    return await remove_candidate(job_id, candidate_id, job.get("org_id"))
+
+
+async def remove_candidate(job_id: str, candidate_id: str, org_id: str | None) -> dict:
+    """The removal behind DELETE .../candidates/{id}; retention policies (app.services.retention) use it too."""
     pair = {"job_id": job_id, "candidate_id": candidate_id}
     if await db.tasks.find_one(_tasks_of(candidate_id, job_id=job_id, status={"$in": _IN_FLIGHT}), {"_id": 1}):
         raise HTTPException(409, "This resume is still being screened. Try again when it has finished.")
@@ -1001,7 +1006,7 @@ async def delete_candidate(job_id: str, candidate_id: str, job: dict = Depends(r
     candidate = await db.candidates.find_one({"candidate_id": candidate_id}, {"org_id": 1, "filename": 1})
     purged = bool(
         candidate
-        and (removed["applications"] or candidate.get("org_id") == job.get("org_id"))
+        and (removed["applications"] or candidate.get("org_id") == org_id)
         and not await db.applications.find_one({"candidate_id": candidate_id}, {"_id": 1})
         and not await db.tasks.find_one(_tasks_of(candidate_id, status={"$in": _IN_FLIGHT}), {"_id": 1})
     )
@@ -1104,8 +1109,9 @@ async def get_job_candidates(job_id: str, skip: int = 0, limit: int = 1000):
              "coding_profiles": 1, "portfolios": 1},
         )
     }
-    job_doc = await db.jobs.find_one({"_id": ObjectId(job_id)}, {"required_skills": 1})
+    job_doc = await db.jobs.find_one({"_id": ObjectId(job_id)}, {"required_skills": 1, "org_id": 1})
     required_skills = (job_doc or {}).get("required_skills") or []
+    policy = await retention.policy_for((job_doc or {}).get("org_id"))
 
     evaluations_by_id = {
         e["candidate_id"]: e
@@ -1166,6 +1172,9 @@ async def get_job_candidates(job_id: str, skip: int = 0, limit: int = 1000):
             "portfolio_skill_evidence": portfolio_checks.skill_evidence(portfolios, required_skills),
             "skill_matches": skill_matches,  # NEW: Real skill matches
             "has_cover_letter": bool(app.get("cover_letter")),
+            # {"action": "delete"|"anonymise", "due_at"} when the workspace retention policy applies
+            "retention": retention.due(app, policy),
+            "anonymized": bool(app.get("anonymized_at")),
         })
     
     return {"job_id": job_id, "candidates": result}

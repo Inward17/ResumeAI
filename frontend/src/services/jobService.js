@@ -121,6 +121,21 @@ export const deleteCandidate = async (jobId, candidateId) => {
     return response.json();
 };
 
+/** Download everything stored about a candidate as a zip (subject access request) */
+export const exportCandidate = async (jobId, candidateId) => {
+    const response = await apiFetch(`/api/v1/jobs/${jobId}/candidates/${candidateId}/export`);
+    if (!response.ok) {
+        const err = await response.json().catch(() => ({}));
+        throw new Error(err.detail || 'Failed to export candidate data');
+    }
+    const url = URL.createObjectURL(await response.blob());
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `candidate-${candidateId}.zip`;
+    a.click();
+    URL.revokeObjectURL(url);
+};
+
 /** Set the job's hiring team (PUT /api/jobs/:id/team) */
 export const setJobTeam = async (jobId, teamUids) => {
     const response = await apiFetch(`/api/jobs/${jobId}/team`, {
@@ -178,6 +193,9 @@ const transformCandidateFromAPI = (c) => ({
     githubUrl: c.github_url || null,
     linkedinUrl: c.linkedin_url || null,
     hasCoverLetter: !!c.has_cover_letter,
+    // { action: 'delete' | 'anonymise', dueAt } when the workspace retention policy applies
+    retention: c.retention ? { action: c.retention.action, dueAt: c.retention.due_at } : null,
+    anonymized: !!c.anonymized,
     codingProfiles: Array.isArray(c.coding_profiles) ? c.coding_profiles.map(transformCodingProfile) : [],
     portfolios: Array.isArray(c.portfolios) ? c.portfolios.map(transformPortfolio) : [],
     portfolioSkillEvidence: Array.isArray(c.portfolio_skill_evidence)

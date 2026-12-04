@@ -4,12 +4,12 @@
  */
 import React from 'react';
 import {
-  Mail, Phone, Briefcase, GraduationCap, AlertTriangle, CheckCircle2, CircleDashed, XCircle, Globe, Code2, Palette, Users, ChevronDown,
+  Mail, Phone, Briefcase, GraduationCap, AlertTriangle, CalendarClock, CheckCircle2, CircleDashed, XCircle, Globe, Code2, Palette, Users, ChevronDown,
 } from 'lucide-react';
 import { DEFAULT_PREFERENCES } from '../lib/preferences';
 import { Github, Linkedin } from './BrandIcons';
 import { cn } from '../lib/utils';
-import { ScoreRing, Initials, Tag, scoreLevel } from './common';
+import { ScoreRing, Initials, Tag, scoreLevel, formatDate } from './common';
 import ProjectReviews, { useProjectReviews } from './ProjectReviews';
 import CoverLetterSection from './CoverLetterSection';
 import { InterviewScorecards } from './Scorecards';
@@ -319,6 +319,15 @@ const CandidateDossier = ({ candidate, job, prefs = DEFAULT_PREFERENCES, compact
             </div>
           </div>
         </div>
+
+        {(candidate.anonymized || candidate.retention) && (
+          <p className="flex items-start gap-2 rounded-md bg-subtle px-3 py-2 text-sm text-ink-2">
+            <CalendarClock className="mt-0.5 h-4 w-4 shrink-0 text-ink-3" aria-hidden="true" />
+            {candidate.anonymized
+              ? 'Personal data was removed under the workspace retention policy; status and scores are kept for reports.'
+              : `Will be ${candidate.retention.action === 'anonymise' ? 'anonymised' : 'deleted'} on ${formatDate(candidate.retention.dueAt)} under the workspace retention policy.`}
+          </p>
+        )}
 
         <div className={cn('grid grid-cols-3 gap-2 rounded-lg border border-line px-2', compact ? 'py-4' : 'py-5')}>
           <ScoreRing value={candidate.jdMatchScore} label="Role match" sublabel="Resume vs. job" size={ring} strong={prefs.matchThreshold} />
