@@ -158,7 +158,7 @@ async def user_for_api_key(raw: str):
     await db.api_keys.update_one({"_id": key["_id"]}, {"$set": {"last_used_at": datetime.utcnow()}})
     creator = await db.users.find_one({"uid": key["created_by"]}, {"email": 1, "name": 1}) or {}
     return AuthUser(uid=key["created_by"], email=creator.get("email"), name=creator.get("name"),
-                    provider="api_key", org_id=key["org_id"])
+                    provider="api_key", org_id=key["org_id"], api_key_prefix=key.get("prefix"))
 
 
 def email_delivery_configured() -> bool:

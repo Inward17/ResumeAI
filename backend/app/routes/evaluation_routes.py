@@ -67,7 +67,7 @@ async def submit_evaluation(job_id: str, candidate_id: str, evaluation: Evaluati
     )
 
     # An interviewed candidate is at the Interview stage; later stages are left alone
-    _, moved = await set_status(job_id, candidate_id, "Interview", user.uid, only_from=EARLY_STATUSES)
+    _, moved = await set_status(job_id, candidate_id, "Interview", user, source="system", only_from=EARLY_STATUSES)
 
     print(f"[Evaluation] ✅ Stored evaluation for {candidate_id} → job {job_id}: {evaluation.total_score:.1f}%")
 

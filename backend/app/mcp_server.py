@@ -287,6 +287,7 @@ async def _authenticate(scope) -> AuthUser:
         raise _unauthorized("Send a workspace API key: Authorization: Bearer rai_...")
     user = await get_current_user(HTTPAuthorizationCredentials(scheme="Bearer", credentials=token))
     rate_limit("key:" + hash_secret(token)[:16], "mcp")
+    user.via = "mcp"  # status changes made here are recorded as AI decisions
     return user
 
 

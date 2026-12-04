@@ -22,6 +22,7 @@ from app.services.task_queue import task_queue, TERMINAL_STATUSES
 from app.services import cover_letter_service
 from app.services import provider_keys
 from app.services.status_history import history_entry, set_status
+from app.services import audit
 
 # Gemini concurrency, retries and rate-limit backoff are handled in
 # app.services.parser; the number of resumes processed at once is set by
@@ -757,6 +758,11 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
     if not await db.jobs.find_one({"_id": ObjectId(job_id)}, {"_id": 1}):
         await db.applications.delete_one({"candidate_id": candidate_id, "job_id": job_id})
         raise JobDeleted(job_id)
+    # Verification and scoring are the AI's work, not a person's
+    await audit.record("ai", "candidate.scored", job_doc.get("org_id"),
+                       target={"job_id": job_id, "candidate_id": candidate_id},
+                       details={"new_application": bool(result.upserted_id), "score_source": score_details["score_source"],
+                                "verification": (verification or {}).get("verificationStatus")})
     print(
         f"[APP] {'CREATED' if result.upserted_id else 'UPDATED'} application {candidate_id} → job {job_id} "
         f"| overall={overall_credibility} | github={github_verification_score}% "
@@ -850,7 +856,8 @@ async def upload_resumes(
         if not content_matches_type(ext, content):
             raise HTTPException(400, f"{file.filename} is not a valid .{ext} file")
 
-    await use_quota(await ensure_org(user), "resume_upload", len(files), feature="resume_parsing")
+    org_id = await ensure_org(user)
+    await use_quota(org_id, "resume_upload", len(files), feature="resume_parsing")
 
     saved = []
     tasks = []
@@ -886,6 +893,8 @@ async def upload_resumes(
     if tasks:
         await db.tasks.insert_many(tasks)
         task_queue.notify()
+        await audit.record(user, "candidate.uploaded", org_id, target={"job_id": job_id},
+                           details={"candidate_ids": [t["task_id"] for t in tasks]})
     
     return {"status": "accepted", "saved": saved}
 
@@ -936,11 +945,33 @@ async def update_candidate_status(job_id: str, candidate_id: str, status_update:
     if not new_status:
         raise HTTPException(400, f"Status must be one of: {', '.join(CANDIDATE_STATUSES)}")
 
-    found, _ = await set_status(job_id, candidate_id, new_status, user.uid)
+    found, _ = await set_status(job_id, candidate_id, new_status, user, source=audit.source_for(user))
     if not found:
         raise HTTPException(404, "Application not found")
         
     return {"status": "success", "new_status": new_status}
+
+
+@router.get("/{job_id}/candidates/{candidate_id}/history")
+async def get_status_history(job_id: str, candidate_id: str, job: dict = Depends(require_job_owner),
+                             user: AuthUser = Depends(get_current_user)):
+    """Decision history shown in the candidate dossier, newest first: who or what set each status.
+
+    The dossier loads this when it opens, so it is also where dossier views are recorded."""
+    app = await db.applications.find_one({"job_id": job_id, "candidate_id": candidate_id}, {"status_history": 1})
+    if not app:
+        raise HTTPException(404, "Application not found")
+    entries = [e for e in app.get("status_history") or [] if isinstance(e, dict)]
+    uids = list({e["by"] for e in entries if e.get("by")})
+    names = {m["uid"]: m.get("name") or m.get("email")
+             async for m in db.org_members.find({"org_id": job.get("org_id"), "uid": {"$in": uids}}, {"uid": 1, "name": 1, "email": 1})}
+    await audit.record(user, "candidate.viewed", job.get("org_id"), target={"job_id": job_id, "candidate_id": candidate_id})
+    return {"history": [{
+        "status": normalize_status(e.get("status")) or e.get("status"), "at": e.get("at"),
+        # Entries from before sources were recorded: a person if someone is named, else automatic
+        "source": e.get("source") or (None if e.get("legacy") else "human" if e.get("by") else "system"),
+        "by": names.get(e.get("by"), "Former member" if e.get("by") else None), "legacy": bool(e.get("legacy")),
+    } for e in reversed(entries)]}
 
 
 async def _verification_by_candidate(collection, candidate_ids: List[str]) -> Dict[str, dict]:

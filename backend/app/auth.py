@@ -68,6 +68,9 @@ class AuthUser:
     provider: Optional[str] = None
     # Set for workspace API keys, which always act inside their own organization
     org_id: Optional[str] = None
+    # For workspace API keys: the key's visible prefix, and "mcp" when it calls through /mcp (audit log)
+    api_key_prefix: Optional[str] = None
+    via: Optional[str] = None
 
 
 class _CertCache:
