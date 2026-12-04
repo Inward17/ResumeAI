@@ -295,6 +295,16 @@ export const getJobTasks = async (jobId) => {
 };
 
 /** Update candidate status (PUT /api/v1/jobs/:jobId/candidates/:candidateId/status) */
+/** Decision history for the dossier, newest first: [{ status, at, source: human|ai|system|null, by, legacy }] */
+export const getStatusHistory = async (jobId, candidateId) => {
+    const response = await apiFetch(`/api/v1/jobs/${jobId}/candidates/${candidateId}/history`);
+    if (!response.ok) {
+        const err = await response.json().catch(() => ({}));
+        throw new Error(err.detail || 'Failed to load the decision history');
+    }
+    return (await response.json()).history;
+};
+
 export const updateCandidateStatus = async (jobId, candidateId, status) => {
     const response = await apiFetch(
         `/api/v1/jobs/${jobId}/candidates/${candidateId}/status`,

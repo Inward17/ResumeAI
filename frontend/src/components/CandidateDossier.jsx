@@ -2,14 +2,15 @@
  * Candidate dossier body: identity, scores, resume, verification evidence and projects.
  * Used by CandidateModal and, with `compact`, by the interview page's side panel.
  */
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Mail, Phone, Briefcase, GraduationCap, AlertTriangle, CheckCircle2, CircleDashed, XCircle, Globe, Code2, Palette, Users, ChevronDown,
 } from 'lucide-react';
 import { DEFAULT_PREFERENCES } from '../lib/preferences';
 import { Github, Linkedin } from './BrandIcons';
 import { cn } from '../lib/utils';
-import { ScoreRing, Initials, Tag, scoreLevel } from './common';
+import { ScoreRing, Initials, Tag, scoreLevel, RelativeDate } from './common';
+import { getStatusHistory } from '../services/jobService';
 import ProjectReviews, { useProjectReviews } from './ProjectReviews';
 import CoverLetterSection from './CoverLetterSection';
 import { InterviewScorecards } from './Scorecards';
@@ -264,6 +265,50 @@ const Section = ({ title, Icon, items, empty, compact }) => (
   </Block>
 );
 
+const DECISION_SOURCE = {
+  human: { text: 'Person', tone: 'neutral' },
+  ai: { text: 'AI assistant', tone: 'primary' },
+  system: { text: 'Automatic', tone: 'neutral' },
+};
+
+/** Who or what set each status: a person, an AI assistant (MCP), or the app itself. Opening it is recorded in the audit log. */
+const DecisionHistory = ({ jobId, candidateId, status, compact }) => {
+  const [history, setHistory] = useState(null);
+  const [error, setError] = useState(null);
+  useEffect(() => {
+    let live = true;
+    getStatusHistory(jobId, candidateId)
+      .then((h) => live && (setHistory(h), setError(null)))
+      .catch((e) => live && setError(e.message));
+    return () => { live = false; };
+  }, [jobId, candidateId, status]);
+
+  return (
+    <Block title="Decision history" count={history?.length} compact={compact}>
+      {error && <p className="text-sm text-danger">{error}</p>}
+      {!error && !history && <p className="text-sm text-ink-3">Loading…</p>}
+      {history?.length === 0 && <p className="text-sm text-ink-3">No status changes recorded yet.</p>}
+      {history?.length > 0 && (
+        <ol className="space-y-2">
+          {history.map((h, i) => {
+            const source = h.legacy ? null : DECISION_SOURCE[h.source];
+            return (
+              <li key={i} className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+                <span className="font-medium text-ink">{h.status}</span>
+                {source && <Tag tone={source.tone}>{source.text}</Tag>}
+                <span className="text-ink-3">
+                  {h.legacy ? 'Before decisions were tracked' : h.by ? `by ${h.by}` : h.source === 'system' ? 'by ResumeAI' : ''}
+                  {h.at && <> · <RelativeDate value={h.at} /></>}
+                </span>
+              </li>
+            );
+          })}
+        </ol>
+      )}
+    </Block>
+  );
+};
+
 const SKILL_BAR = { good: 'bg-success', fair: 'bg-primary', low: 'bg-warning', none: 'bg-line-strong' };
 
 const CandidateDossier = ({ candidate, job, prefs = DEFAULT_PREFERENCES, compact = false }) => {
@@ -336,6 +381,8 @@ const CandidateDossier = ({ candidate, job, prefs = DEFAULT_PREFERENCES, compact
             <div className="flex flex-wrap gap-1.5">{skills.map((s) => <Tag key={s}>{s}</Tag>)}</div>
           )}
         </Block>
+
+        {job?.id && <DecisionHistory jobId={job.id} candidateId={candidate.id} status={candidate.status} compact={compact} />}
 
         {job?.id && <CoverLetterSection jobId={job.id} candidateId={candidate.id} />}
 

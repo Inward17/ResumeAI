@@ -44,3 +44,29 @@ export const getIntegrations = async (refresh = false) => camelize(await call(`/
 export const testIntegration = async (id) => camelize(await call(`/api/org/integrations/${id}/test`, send('POST')));
 export const saveProviderKey = async (id, key) => camelize(await call(`/api/org/integrations/${id}`, send('PUT', { key })));
 export const removeProviderKey = (id) => call(`/api/org/integrations/${id}`, send('DELETE'));
+
+// Activity (audit log), owners and admins only. filters: { actor, action, candidateId, from, to }
+const activityQuery = ({ actor, action, candidateId, from, to } = {}, extra = {}) => {
+    const q = new URLSearchParams(extra);
+    if (actor) q.set('actor', actor);
+    if (action) q.set('action', action);
+    if (candidateId) q.set('candidate_id', candidateId.trim());
+    if (from) q.set('from', from);
+    if (to) q.set('to', to);
+    return q;
+};
+export const getActivity = (filters, skip = 0, limit = 50) =>
+    call(`/api/org/activity?${activityQuery(filters, { skip, limit })}`);
+export const downloadActivityCsv = async (filters) => {
+    const response = await apiFetch(`/api/org/activity/export.csv?${activityQuery(filters)}`);
+    if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        throw new Error(data.detail || `Request failed (${response.status})`);
+    }
+    const url = URL.createObjectURL(await response.blob());
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'resumeai-activity.csv';
+    a.click();
+    URL.revokeObjectURL(url);
+};
