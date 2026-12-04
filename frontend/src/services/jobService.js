@@ -149,7 +149,8 @@ export const getJobCandidates = async (jobId) => {
     return (data.candidates || []).map(transformCandidateFromAPI);
 };
 
-const pct = (v) => Math.max(0, Math.min(100, Math.round(Number(v) || 0)));
+// null (shown as "—") for anything that isn't a number: a missing score is not 0%
+const pct = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Math.max(0, Math.min(100, Math.round(Number(v)))));
 const strings = (v) => (Array.isArray(v) ? v.filter(Boolean).map(String) : []);
 
 const transformCandidateFromAPI = (c) => ({
@@ -160,11 +161,11 @@ const transformCandidateFromAPI = (c) => ({
     status: normalizeStatus(c.status),
     applicationDate: c.application_date,
     // All scores are 0–100
-    jdMatchScore: c.jd_match_score == null ? null : pct(c.jd_match_score),
-    githubScore: c.github_score == null ? null : pct(c.github_score),
+    jdMatchScore: pct(c.jd_match_score),
+    githubScore: pct(c.github_score),
     // null = no source could be checked (shown as "—", not 0%)
-    verificationScore: c.verification_score == null ? null : pct(c.verification_score),
-    interviewScore: c.interview_score == null ? null : pct(c.interview_score),
+    verificationScore: pct(c.verification_score),
+    interviewScore: pct(c.interview_score),
     interviewedAt: c.interviewed_at || null,
     scoreDetails: c.score_details || {},
     filename: c.filename,

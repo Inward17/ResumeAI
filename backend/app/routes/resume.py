@@ -1145,8 +1145,8 @@ async def get_job_candidates(job_id: str, skip: int = 0, limit: int = 1000):
             # None (not 0) while a score is missing, so the UI shows "—" instead of 0%
             "jd_match_score": None if score_details.get("jd_match_score") is None
             else round(float(score_details["jd_match_score"]) * 10, 1),
-            # None (not 0) when GitHub wasn't verified, so the UI shows "not analysed"
-            "github_score": score_details.get("skills_match_score", 0)
+            # None (not 0) when GitHub wasn't verified or has no stored score, so the UI shows "not analysed"
+            "github_score": score_details.get("skills_match_score")
             if ((verification or {}).get("verificationStatus") or {}).get("github") == "verified" else None,
             # None when no source could be checked: "not verified" is not "0% credible"
             "verification_score": None if score_details.get("score_source") == "unverified"

@@ -271,7 +271,7 @@ const CandidateDossier = ({ candidate, job, prefs = DEFAULT_PREFERENCES, compact
   const projectReviews = useProjectReviews(job?.id, candidate.id);
 
   const verificationStatus = candidate.verificationStatus || {};
-  const skillMatches = [...(candidate.skillMatches || [])].sort((a, b) => (b.score || 0) - (a.score || 0));
+  const skillMatches = [...(candidate.skillMatches || [])].sort((a, b) => (b.score ?? -1) - (a.score ?? -1)); // unscored skills last
   const needsReview = candidate.verificationScore != null && candidate.verificationScore < prefs.verificationThreshold;
   const skills = candidate.skills || [];
   // Coding-platform and portfolio discrepancies show under their profile, everything else in one list
@@ -382,15 +382,18 @@ const CandidateDossier = ({ candidate, job, prefs = DEFAULT_PREFERENCES, compact
           ) : (
             <ul className="space-y-3">
               {skillMatches.map((m) => {
-                const score10 = Math.max(0, Math.min(10, Number(m.score) || 0));
+                // null = not scored: "—", not 0.0
+                const score10 = m.score == null || !Number.isFinite(Number(m.score)) ? null : Math.max(0, Math.min(10, Number(m.score)));
                 return (
                   <li key={m.skill}>
                     <div className="mb-1 flex justify-between gap-3 text-sm">
                       <span className="truncate text-ink-2">{m.skill}</span>
-                      <span className="shrink-0 font-medium tabular-nums text-ink">{score10.toFixed(1)}<span className="text-ink-3">/10</span></span>
+                      <span className="shrink-0 font-medium tabular-nums text-ink">
+                        {score10 == null ? <span className="text-ink-3">—</span> : <>{score10.toFixed(1)}<span className="text-ink-3">/10</span></>}
+                      </span>
                     </div>
                     <div className="h-1.5 overflow-hidden rounded-full bg-line">
-                      <div className={cn('h-full rounded-full', SKILL_BAR[scoreLevel(score10 * 10, 70)])} style={{ width: `${score10 * 10}%` }} />
+                      <div className={cn('h-full rounded-full', SKILL_BAR[scoreLevel(score10 == null ? null : score10 * 10, 70)])} style={{ width: `${(score10 ?? 0) * 10}%` }} />
                     </div>
                   </li>
                 );
