@@ -58,7 +58,7 @@ RESUME_WORKERS=0 uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2
 RESUME_WORKERS=8 python -m app.worker
 ```
 
-Uploaded files are still written to the local `RESUMES_DIR`. If the API and the workers run on **different machines**, give them a shared volume. Moving files to object storage (S3, GCS or GridFS) is the next step for fully stateless deploys.
+Uploaded files are stored in MongoDB until processed (`RESUMES_DIR` is only a local cache), so the API and the workers can run on different machines with nothing shared but the database.
 
 ---
 

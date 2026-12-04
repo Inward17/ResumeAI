@@ -34,7 +34,7 @@ async def check_fact(candidate_id: str, body: FactCheckRequest, user: AuthUser =
     message = body.message.strip()
     if not message:
         raise HTTPException(400, "Message cannot be empty")
-    rate_limit(user.uid, "ai")
+    await rate_limit(user.uid, "ai")
     await use_quota(await ensure_org(user), "ai_call", feature="fact_checker", user=user)
     if not body.message.strip():
         raise HTTPException(400, "Message cannot be empty")

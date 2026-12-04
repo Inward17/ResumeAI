@@ -4,6 +4,7 @@ rate limits) and 8 (upload handling).
 """
 import asyncio
 import os
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -81,17 +82,23 @@ class TestRateLimit:
         assert resp.status_code == 429
         assert "per minute" in resp.json()["detail"] and int(resp.headers["Retry-After"]) > 0
 
-    def test_window_slides(self, monkeypatch):
+    async def test_window_resets_each_minute(self, monkeypatch):
         from app.services import quota
         monkeypatch.setenv("RATE_LIMIT_PER_MINUTE", "1")
-        now = [1000.0]
-        monkeypatch.setattr(quota.time, "monotonic", lambda: now[0])
-        quota.rate_limit("u", "ai")
-        with pytest.raises(HTTPException):
-            quota.rate_limit("u", "ai")
-        quota.rate_limit("other-user", "ai")
-        now[0] += 60
-        quota.rate_limit("u", "ai")
+        now = [datetime(2026, 1, 1, 10, 0, 30, tzinfo=timezone.utc)]
+
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return now[0]
+        monkeypatch.setattr(quota, "datetime", Clock)
+        await quota.rate_limit("u", "ai")
+        with pytest.raises(HTTPException) as e:
+            await quota.rate_limit("u", "ai")
+        assert e.value.headers["Retry-After"] == "30"
+        await quota.rate_limit("other-user", "ai")
+        now[0] += timedelta(seconds=30)
+        await quota.rate_limit("u", "ai")
 
 
 # ── Upload validation ────────────────────────────────────────────────────

@@ -316,7 +316,7 @@ async def list_integrations(refresh: bool = False, user: AuthUser = Depends(get_
 async def test_integration(pid: str, user: AuthUser = Depends(get_current_user)):
     reject_api_key(user)
     await membership(user)
-    rate_limit(user.uid, "provider_test")
+    await rate_limit(user.uid, "provider_test")
     row = await check(_provider(pid), refresh=True)
     return {**row, "source": provider_keys.source(pid)}
 
@@ -325,7 +325,7 @@ async def test_integration(pid: str, user: AuthUser = Depends(get_current_user))
 async def save_provider_key(pid: str, body: ProviderKeyIn, user: AuthUser = Depends(get_current_user)):
     """Store the workspace's own key, only after the provider accepts it."""
     m = await require_manager(user)
-    rate_limit(user.uid, "provider_keys")
+    await rate_limit(user.uid, "provider_keys")
     _provider(pid)
     if not provider_keys.enabled():
         raise HTTPException(400, "Set PROVIDER_KEYS_SECRET on the server to allow workspace keys")
@@ -338,16 +338,14 @@ async def save_provider_key(pid: str, body: ProviderKeyIn, user: AuthUser = Depe
                   "added_by_name": user.name or user.email, "added_at": datetime.utcnow()}},
         upsert=True,
     )
-    provider_keys.forget(m["org_id"])
     return {"provider": pid, "source": "workspace", "last4": body.key[-4:]}
 
 
 @router.delete("/org/integrations/{pid}")
 async def remove_provider_key(pid: str, user: AuthUser = Depends(get_current_user)):
     m = await require_manager(user)
-    rate_limit(user.uid, "provider_keys")
+    await rate_limit(user.uid, "provider_keys")
     res = await db.provider_keys.delete_one({"org_id": m["org_id"], "provider": _provider(pid)})
     if not res.deleted_count:
         raise HTTPException(404, "This workspace has no key for that provider")
-    provider_keys.forget(m["org_id"])
     return {"removed": pid}

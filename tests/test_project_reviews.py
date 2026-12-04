@@ -3,6 +3,7 @@ screenshot handling, AI validation and AI-down path, endpoint access and runs, p
 
 All HTTP is mocked with httpx.MockTransport; fixtures are fictional.
 """
+import asyncio
 import base64
 import io
 import json
@@ -425,6 +426,27 @@ class TestEndpoints:
         await _setup(mock_db, owned_job_id, {"status": "running", "requested_at": old, "started_at": old, "projects": []})
         assert (await client.get(_url(owned_job_id))).json()["review"]["status"] == "failed"
         assert (await client.post(_url(owned_job_id))).status_code == 202
+
+    async def test_shutdown_marks_run_interrupted_and_it_can_restart(self, client, mock_db, owned_job_id, firecrawl):
+        # A redeploy stops this instance's runs: they are marked interrupted at once and
+        # can be started again without waiting for STALE or the cooldown
+        from app.routes import project_review_routes as prr
+        await _setup(mock_db, owned_job_id)
+        started = asyncio.Event()
+
+        async def hang(*a, **k):
+            started.set()
+            await asyncio.sleep(3600)
+        with patch.object(prr, "_review_one", hang):
+            assert (await client.post(_url(owned_job_id))).status_code == 202
+            await asyncio.wait_for(started.wait(), 5)
+            await prr.stop_reviews()
+        shown = (await client.get(_url(owned_job_id))).json()["review"]
+        assert shown["status"] == "failed" and "server restart" in shown["error"]
+        with patch.object(prr, "run_review", new=AsyncMock()):
+            assert (await client.post(_url(owned_job_id))).status_code == 202
+        state = (await mock_db.candidates.find_one({"candidate_id": CID}))["project_review"]
+        assert state["status"] == "running" and not state.get("interrupted")
 
     async def test_job_relevance_only_on_the_job_it_was_reviewed_for(self, client, mock_db, owned_job_id, firecrawl):
         done = {"status": "done", "job_id": "another-job", "requested_at": datetime.utcnow(),

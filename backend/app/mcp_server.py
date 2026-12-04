@@ -286,7 +286,7 @@ async def _authenticate(scope) -> AuthUser:
     if scheme.lower() != "bearer" or not token.startswith(API_KEY_PREFIX):
         raise _unauthorized("Send a workspace API key: Authorization: Bearer rai_...")
     user = await get_current_user(HTTPAuthorizationCredentials(scheme="Bearer", credentials=token))
-    rate_limit("key:" + hash_secret(token)[:16], "mcp")
+    await rate_limit("key:" + hash_secret(token)[:16], "mcp")
     return user
 
 

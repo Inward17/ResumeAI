@@ -243,7 +243,7 @@ async def _attach_auto(job_id: str, candidate_id: str, text: str, filename: str)
 async def prepare_upload(task: dict, path: str) -> dict:
     """Classify one uploaded document before it is parsed as a resume.
 
-    Returns {"kind": "cover_letter"} when the task is now a pending letter (file deleted),
+    Returns {"kind": "cover_letter"} when the task is now a pending letter (the caller deletes the file),
     else {"kind": "resume", "resume_text": str|None, "letter_text": str|None} where the
     texts are set only when a combined letter+resume PDF was split.
     Any failure here falls back to the normal resume path.
@@ -271,10 +271,6 @@ async def prepare_upload(task: dict, path: str) -> dict:
         "cover_letter_text": text.strip()[:MAX_LETTER_CHARS],
         "letter_names": letter_names(text), "letter_stem": filename_stem(filename),
     }})
-    try:
-        os.remove(path)  # the text is kept; the file isn't needed
-    except OSError:
-        pass
     return {"kind": "cover_letter"}
 
 

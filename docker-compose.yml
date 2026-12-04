@@ -43,7 +43,7 @@ services:
       RESUMES_DIR: /home/user/resumes
       RESUME_WORKERS: ${WORKER_RESUME_WORKERS:-8}
     volumes:
-      # Same volume as the API: the worker reads the files the API saved
+      # Local cache only: uploads are read from MongoDB, so this needn't be shared with the API
       - resumes:/home/user/resumes
     healthcheck:
       disable: true   # no HTTP server in this container

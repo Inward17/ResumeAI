@@ -70,7 +70,7 @@ async def save_template(body: sc.TemplateIn, job: dict = Depends(require_job_act
 @router.post("/{job_id}/scorecard/suggest")
 async def suggest_template(job: dict = Depends(require_job_action("job.edit")), user: AuthUser = Depends(get_current_user)):
     """AI draft of competencies and anchors from the job description. Not saved: the recruiter edits it first."""
-    rate_limit(user.uid, "ai")
+    await rate_limit(user.uid, "ai")
     await use_quota(await ensure_org(user), "ai_call", feature="scorecards", user=user)
     try:
         raw = await _call_groq(sc.SUGGEST_SYSTEM, sc.suggest_prompt(job), temperature=0.3)
@@ -205,7 +205,7 @@ async def evidence_summary(job_id: str, candidate_id: str, job: dict = Depends(r
 async def evidence_brief(job_id: str, candidate_id: str, job: dict = Depends(require_job_action("ai.run")),
                          user: AuthUser = Depends(get_current_user)):
     """AI summary of the submitted evidence notes only, citing the interviewer behind each point."""
-    rate_limit(user.uid, "ai")
+    await rate_limit(user.uid, "ai")
     template, cards = await _summary_inputs(job_id, candidate_id, job, user.uid)
     if not any(c["status"] == "submitted" for c in cards):
         raise HTTPException(409, "No submitted scorecards to summarise yet")

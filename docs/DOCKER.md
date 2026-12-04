@@ -22,7 +22,7 @@
 |---|---|---|
 | `PORT` (backend) | `8000` | The image defaults to 7860 for Hugging Face. |
 | `CORS_ORIGINS`, `APP_URL` | `http://localhost:3000` | Where the browser loads the app. Override them in your shell or the `--env-file` when you serve on another address. |
-| `RESUMES_DIR` (backend) | `/home/user/resumes` | The `resumes` volume. Overrides `RESUMES_DIR=resumes` copied from `.env.example`, which would put uploads outside the volume. |
+| `RESUMES_DIR` (backend) | `/home/user/resumes` | The `resumes` volume, a local cache of uploads (the copy that counts is in MongoDB). Overrides `RESUMES_DIR=resumes` copied from `.env.example`. |
 | `RESUME_WORKERS` (backend) | `${API_RESUME_WORKERS:-8}` | Resume-processing slots in the API process. Set `API_RESUME_WORKERS=0` with the worker profile (below). |
 | `VITE_API_URL` | `http://localhost:8000` | Unless your env file sets it. |
 
@@ -45,11 +45,11 @@ API_RESUME_WORKERS=0 docker compose --env-file frontend/.env --profile worker up
 ```
 
 - `backend` runs with `RESUME_WORKERS=0`: it saves uploads and queues them, nothing more.
-- `worker` runs `python -m app.worker` from the same image with `WORKER_RESUME_WORKERS` slots (default 8). It reads the same `backend/.env`, so it uses the same MongoDB, and mounts the same `resumes` volume, because it reads the files the API saved.
+- `worker` runs `python -m app.worker` from the same image with `WORKER_RESUME_WORKERS` slots (default 8). It reads the same `backend/.env`, so it uses the same MongoDB. Uploaded files are stored in MongoDB, so it needs no shared disk with the API.
 - The queue lives in MongoDB and claims tasks atomically, so you can run more workers (`docker compose --profile worker up --scale worker=2`). A task whose worker dies is re-queued after `TASK_STALE_SECONDS`.
 - Keep `API_RESUME_WORKERS=0` only while a worker runs; otherwise uploads stay queued.
 
-On another host the same applies: one shared `RESUMES_DIR` (a volume both containers mount) and the same `MONGO_URL`. Hosts that can't share a disk between services (most PaaS: Render, Railway, Hugging Face) can't split this way; keep the default single process there. Turn off the image's health check for a worker container (`healthcheck: disable: true`, `docker run --no-healthcheck`): it has no HTTP server.
+On another host the same applies: the same `MONGO_URL` is all the processes share, so this works on hosts without a shared disk (Render, Railway) too, and you can run several API instances behind a load balancer: rate limits and provider keys are read from MongoDB, not process memory. Turn off the image's health check for a worker container (`healthcheck: disable: true`, `docker run --no-healthcheck`): it has no HTTP server.
 
 ## Health check
 
@@ -72,7 +72,7 @@ There's no model-cache volume any more: a volume mounted over `/home/user/.cache
 
 ## Data
 
-- Uploaded resumes: `resumes` volume (shared with the worker).
+- Uploaded resumes: stored in MongoDB (`upload_files`) until processed, then deleted. The `resumes` volume is only a local cache; losing it loses nothing.
 
 `docker compose down` keeps the volumes; `docker compose down -v` deletes them.
 
