@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from app.auth import AuthUser, get_current_user, require_job_action, require_job_owner
 from app.database import db
 from app.org import ensure_org
+from app.services import blind
 from app.services.quota import rate_limit, refund_quota, use_quota
 from app.services.project_reviews import discovery, review, visit
 
@@ -84,14 +85,17 @@ async def get_project_reviews(job_id: str, candidate_id: str, job: dict = Depend
     projects = discovery.all_projects(candidate, verification)
     selected = {p["id"] for p in discovery.select(projects, job, max_projects())}
     state = candidate.get("project_review")
-    return {
-        "firecrawl_configured": visit.configured(),
-        "max_projects": max_projects(),
-        "max_pages": visit.max_pages(),
+    out = {
         "projects": [{**p, "selected": p["id"] in selected} for p in projects],
         "review": _public_state(state, job_id),
         "discrepancies": review.discrepancies((state or {}).get("projects")),
     }
+    # Blind screening: project links and screenshots can show who the candidate is
+    masker = await blind.masker(job_id, candidate_id)
+    if masker:
+        out = masker.redact(out, frozenset({"url"}))
+    return {"firecrawl_configured": visit.configured(), "max_projects": max_projects(),
+            "max_pages": visit.max_pages(), **out}
 
 
 @router.post("/{job_id}/candidates/{candidate_id}/project-reviews", status_code=202)

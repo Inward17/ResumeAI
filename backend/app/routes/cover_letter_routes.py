@@ -9,7 +9,7 @@ from starlette.datastructures import UploadFile
 from app.auth import AuthUser, get_current_user, require_job_action, require_job_owner
 from app.database import db
 from app.org import ensure_org
-from app.services import cover_letter_service as cl
+from app.services import blind, cover_letter_service as cl
 from app.services.quota import rate_limit, use_quota
 from app.utils.file_utils import read_file
 
@@ -18,6 +18,12 @@ MAX_JSON_BYTES = 1024 * 1024  # pasted letters are cut to MAX_LETTER_CHARS anywa
 
 router = APIRouter(prefix="/jobs", tags=["cover-letter"])
 PATH = "/{job_id}/candidates/{candidate_id}/cover-letter"
+
+
+async def _shown(job_id: str, candidate_id: str, letter):
+    """Blind screening: the letter as everyone may see it (the name, contacts and schools scrubbed)."""
+    masker = await blind.masker(job_id, candidate_id) if letter else None
+    return {"cover_letter": masker.redact(letter) if masker else letter}
 
 
 async def _require_application(job_id: str, candidate_id: str) -> dict:
@@ -71,7 +77,7 @@ async def _letter_from_request(request: Request) -> dict:
 @router.get(PATH, dependencies=[Depends(require_job_owner)])
 async def get_cover_letter(job_id: str, candidate_id: str):
     app = await _require_application(job_id, candidate_id)
-    return {"cover_letter": app.get("cover_letter")}
+    return await _shown(job_id, candidate_id, app.get("cover_letter"))
 
 
 @router.post(PATH, dependencies=[Depends(require_job_action("candidate.verify"))])
@@ -83,7 +89,7 @@ async def attach_cover_letter(job_id: str, candidate_id: str, request: Request,
     letter = await _letter_from_request(request)
     await use_quota(await ensure_org(user), "ai_call", feature="cover_letters", user=user)
     await cl.attach(job_id, candidate_id, letter)
-    return {"cover_letter": await cl.analyze_and_store(job_id, candidate_id)}
+    return await _shown(job_id, candidate_id, await cl.analyze_and_store(job_id, candidate_id))
 
 
 @router.post(PATH + "/analysis", dependencies=[Depends(require_job_action("ai.run"))])
@@ -93,7 +99,7 @@ async def retry_cover_letter_analysis(job_id: str, candidate_id: str, user: Auth
     if not app.get("cover_letter"):
         raise HTTPException(404, "No cover letter attached")
     await use_quota(await ensure_org(user), "ai_call", feature="cover_letters", user=user)
-    return {"cover_letter": await cl.analyze_and_store(job_id, candidate_id)}
+    return await _shown(job_id, candidate_id, await cl.analyze_and_store(job_id, candidate_id))
 
 
 @router.delete(PATH, dependencies=[Depends(require_job_action("candidate.verify"))])

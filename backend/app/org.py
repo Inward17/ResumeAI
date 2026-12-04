@@ -40,9 +40,12 @@ RESTRICTED_ROLES = ("hiring_manager", "interviewer")
 _VIEW = {"candidate.view", "interview.questions", "evaluation.write", "fact_check"}
 _RECRUITER = _VIEW | {"job.create", "job.edit", "job.delete", "job.assign_team", "candidate.upload",
                       "candidate.delete", "candidate.status", "candidate.verify", "ai.run"}
+# Blind screening: turn it on/off and reveal a masked candidate. Not recruiters or API keys,
+# who do the screening it protects.
+_MANAGER = _RECRUITER | {"blind.manage"}
 PERMISSIONS = {
-    "owner": _RECRUITER,
-    "admin": _RECRUITER,
+    "owner": _MANAGER,
+    "admin": _MANAGER,
     "member": _RECRUITER,
     "hiring_manager": _VIEW | {"candidate.status", "ai.run"},
     "interviewer": _VIEW,

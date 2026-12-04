@@ -19,7 +19,7 @@ from app.services.quota import rate_limit, use_quota
 from app.org import ensure_org, reject_api_key
 from app.services.skill_matching.pipeline import run_unified_skill_scoring
 from app.services.task_queue import task_queue, IN_PROGRESS_STATUSES, TERMINAL_STATUSES
-from app.services import cover_letter_service
+from app.services import blind, cover_letter_service
 from app.services import provider_keys
 from app.services.status_history import history_entry, set_status
 
@@ -1100,8 +1100,8 @@ async def get_job_candidates(job_id: str, skip: int = 0, limit: int = 1000):
         async for c in db.candidates.find(
             {"candidate_id": {"$in": candidate_ids}},
             {"candidate_id": 1, "parsed.personal_info": 1, "parsed.skills": 1, "parsed.education": 1,
-             "parsed.experience": 1, "filename": 1, "github_username": 1, "linkedin_url": 1,
-             "coding_profiles": 1, "portfolios": 1},
+             "parsed.experience": 1, "parsed.university": 1, "filename": 1, "github_username": 1,
+             "linkedin_url": 1, "coding_profiles": 1, "portfolios": 1},
         )
     }
     job_doc = await db.jobs.find_one({"_id": ObjectId(job_id)}, {"required_skills": 1})
@@ -1166,6 +1166,29 @@ async def get_job_candidates(job_id: str, skip: int = 0, limit: int = 1000):
             "portfolio_skill_evidence": portfolio_checks.skill_evidence(portfolios, required_skills),
             "skill_matches": skill_matches,  # NEW: Real skill matches
             "has_cover_letter": bool(app.get("cover_letter")),
+            "identity_hidden": False,
+            "identity_revealed": app.get("identity_revealed"),
         })
-    
-    return {"job_id": job_id, "candidates": result}
+
+    # Blind screening: masked here, so every caller of this list (UI, MCP) gets the masked view
+    is_blind = job_id in await blind.blind_job_ids([job_id])
+    if is_blind:
+        result = [blind.Masker(row["candidate_id"], candidates_by_id.get(row["candidate_id"]) or {}).row(row)
+                  if not blind.is_revealed(app) else row for app, row in zip(applications, result)]
+    return {"job_id": job_id, "blind_screening": is_blind, "candidates": result}
+
+
+@router.post("/{job_id}/candidates/{candidate_id}/reveal", dependencies=[Depends(require_job_action("blind.manage"))])
+async def reveal_identity(job_id: str, candidate_id: str, user: AuthUser = Depends(get_current_user)):
+    """Blind screening: show a masked candidate's identity to everyone on this job, recording who and when."""
+    reject_api_key(user)
+    record = {"by": user.uid, "by_name": user.name or user.email, "at": datetime.utcnow()}
+    app = await db.applications.find_one_and_update(
+        {"job_id": job_id, "candidate_id": candidate_id, "identity_revealed": None},
+        {"$set": {"identity_revealed": record}}, projection={"_id": 1})
+    if app:
+        return {"status": "revealed", "identity_revealed": record}
+    existing = await db.applications.find_one({"job_id": job_id, "candidate_id": candidate_id}, {"identity_revealed": 1})
+    if not existing:
+        raise HTTPException(404, "Candidate not found")
+    return {"status": "revealed", "identity_revealed": existing.get("identity_revealed")}

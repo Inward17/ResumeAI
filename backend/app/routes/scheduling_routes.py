@@ -28,7 +28,7 @@ from app.auth import AuthUser, get_current_user, require_job_action
 from app.database import db
 from app.org import APP_URL, RESTRICTED_ROLES, access, job_filter, oid, reject_api_key, require_action, send_email
 from app.routes.evaluation_routes import EARLY_STATUSES
-from app.services import integrations, provider_keys, scheduling
+from app.services import blind, integrations, provider_keys, scheduling
 from app.services.integrations import ProviderError
 from app.services.quota import rate_limit
 from app.services.scheduling import iso, local_time, naive, utc
@@ -219,6 +219,13 @@ def _out(iv: dict) -> dict:
     }
 
 
+async def _shown(docs: list) -> list:
+    """_out of each; blind screening: a link offered before the candidate reached Interview shows the pseudonym."""
+    hidden = await blind.masked_pairs((d["job_id"], d["candidate_id"]) for d in docs)
+    return [_out(d) | ({"candidate_name": blind.pseudonym(d["candidate_id"])}
+                       if (d["job_id"], d["candidate_id"]) in hidden else {}) for d in docs]
+
+
 def _where(iv: dict) -> str:
     if iv.get("join_url"):
         return f"Join: {iv['join_url']}"
@@ -393,7 +400,10 @@ async def create_link(job_id: str, candidate_id: str, body: LinkIn,
         return_document=ReturnDocument.AFTER)
     url = schedule_url(token)
     email = await _email_candidate(iv, "link", link=url)
-    return {"interview": _out(iv), "url": url, "email": email}
+    shown = (await _shown([iv]))[0]
+    if shown["candidate_name"] != iv.get("candidate_name"):  # masked: don't echo the address either
+        email = {**email, "to": None}
+    return {"interview": shown, "url": url, "email": email}
 
 
 @router.get("/interviews")
@@ -413,7 +423,7 @@ async def list_interviews(job_id: Optional[str] = None, mine: bool = False, user
         q = {"$and": [q, {"$or": [{"organizer_uid": user.uid}, {"interviewer_uids": user.uid}]}]}
     docs = await db.interviews.find(q).to_list(500)
     docs.sort(key=lambda d: d.get("start") or (d.get("offered_slots") or [d.get("created_at")])[0])
-    return {"interviews": [_out(d) for d in docs]}
+    return {"interviews": await _shown(docs)}
 
 
 @router.patch("/interviews/{interview_id}")

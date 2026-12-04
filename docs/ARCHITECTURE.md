@@ -57,15 +57,15 @@ Interview questions (`GET /api/jobs/{job}/candidates/{candidate}/interview-quest
 
 | Collection | One document per | Key fields |
 |---|---|---|
-| `jobs` | Job posting | `org_id`, `owner_uid`, `status` (Active/Draft/Closed), `required_skills`, `jd_embedding` |
+| `jobs` | Job posting | `org_id`, `owner_uid`, `status` (Active/Draft/Closed), `required_skills`, `jd_embedding`, `blind_screening` (true/false, null = workspace setting) |
 | `tasks` | Uploaded file | `job_id`, `status` (queued/processing/done/failed), `attempts`, heartbeat |
 | `candidates` | Parsed resume | `candidate_id`, `parsed.personal_info`, `parsed.skills/education/experience`, `github_username`, `linkedin_url` |
-| `applications` | Candidate × job | `status`, `status_history` (every change, newest 50), `score_details` (`jd_match_score` 0–10, `overall_score`, `skill_matches`), `interview_questions` |
+| `applications` | Candidate × job | `status`, `status_history` (every change, newest 50), `identity_revealed` (`by`, `by_name`, `at`: blind screening reveal), `score_details` (`jd_match_score` 0–10, `overall_score`, `skill_matches`), `interview_questions` |
 | `verification_data` | Candidate | `verificationStatus` (github / linkedin / webCheck), source details, discrepancies |
 | `evaluations` | Submitted interview | per-question covered points, total score |
 | `scorecards` | Job × candidate × interviewer | `status` (requested/draft/submitted), `ratings` (1–4 + evidence per competency), `recommendation`, `history`; the template is `jobs.scorecard` |
 | `users` | Person who signed in | `uid`, `email`, `org_id` (active workspace) |
-| `orgs`, `org_members` | Workspace, membership | `name`; `org_id` + `uid` + `role` |
+| `orgs`, `org_members` | Workspace, membership | `name`, `blind_screening`; `org_id` + `uid` + `role` |
 | `invites` | Invitation | `email`, `role`, `token`, `status`, `expires_at`, `email_sent` |
 | `api_keys` | Workspace key | `key_hash`, `prefix`, `created_by`, `last_used_at`, `revoked_at` |
 | `user_connections` | Person × workspace × provider (Google, Microsoft) | `email`, `scopes`, encrypted `access_token`/`refresh_token`, `expires_at`, `status` (active/expired) |

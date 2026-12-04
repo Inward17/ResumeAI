@@ -9,6 +9,7 @@ from app.services.quota import rate_limit, use_quota
 from bson import ObjectId
 
 from app.database import db
+from app.services import blind
 from app.services.interview_questions_service import generate_interview_questions
 
 router = APIRouter(prefix="/jobs", tags=["interview-questions"])
@@ -38,9 +39,12 @@ async def get_interview_questions(job_id: str, candidate_id: str, regenerate: bo
     letter = application.get("cover_letter") or {}
     letter_at = letter.get("analyzed_at") if letter.get("analysis_status") == "done" else None
     cached = application.get("interview_questions")
+    # Blind screening: questions shown masked, and generated without the name, school or contact details
+    masker = await blind.masker(job_id, candidate_id)
+    hide = masker.redact if masker else (lambda v: v)
     if cached and not regenerate:
         stale = application.get("interview_questions_cover_letter_at") != letter_at
-        return {"status": "success", "questions": cached, "cached": True, "stale": stale}
+        return {"status": "success", "questions": hide(cached), "cached": True, "stale": stale}
 
     # ── 2. Fetch context data ────────────────────────────────────────────
     # Job
@@ -70,7 +74,7 @@ async def get_interview_questions(job_id: str, candidate_id: str, regenerate: bo
     print(f"[InterviewQ] Generating questions for candidate={candidate_id}, job={job_id}...")
     questions = await generate_interview_questions(
         job=dict(job),
-        candidate=dict(candidate),
+        candidate=hide(dict(candidate)),
         verification=dict(verification) if verification else None,
         cover_letter=letter.get("analysis") if letter_at else None,
     )
@@ -82,6 +86,6 @@ async def get_interview_questions(job_id: str, candidate_id: str, regenerate: bo
             {"$set": {"interview_questions": questions, "interview_questions_cover_letter_at": letter_at}},
         )
         print(f"[InterviewQ] ✅ Cached {len(questions)} questions for {candidate_id}")
-        return {"status": "success", "questions": questions, "cached": False, "stale": False}
+        return {"status": "success", "questions": hide(questions), "cached": False, "stale": False}
     # No made-up fallback: the interviewer should know the AI part isn't working
     raise HTTPException(503, "The AI service is down, so interview questions can't be generated right now. Try again later.")

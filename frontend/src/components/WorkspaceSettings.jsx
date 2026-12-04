@@ -9,7 +9,7 @@ import {
 import { useToast } from '../hooks/use-toast';
 import { cn } from '../lib/utils';
 import {
-  getOrg, renameOrg, changeMemberRole, removeMember, inviteMember, revokeInvite,
+  getOrg, renameOrg, setBlindScreening, changeMemberRole, removeMember, inviteMember, revokeInvite,
   listApiKeys, createApiKey, revokeApiKey, getUsage,
   getAiUsage, getIntegrations, testIntegration, saveProviderKey, removeProviderKey,
 } from '../services/orgService';
@@ -114,6 +114,26 @@ export const TeamSettings = () => {
           </Field>
           {manager && <Button type="submit" variant="secondary" disabled={!name.trim() || name.trim() === org.name}>Save</Button>}
         </form>
+      </Card>
+
+      <Card>
+        <CardHeader title="Blind screening"
+          subtitle="Hide candidates' names, contact details, links, schools and graduation years until they reach Interview. Scores don't change." />
+        <div className="p-5 text-sm">
+          {manager ? (
+            <label className="flex cursor-pointer items-start gap-3">
+              <input type="checkbox" className="mt-0.5 h-4 w-4 accent-primary" checked={!!org.blind_screening}
+                onChange={(e) => run(() => setBlindScreening(e.target.checked),
+                  e.target.checked ? 'Blind screening is on' : 'Blind screening is off')()} />
+              <span>
+                <span className="block text-ink">Use blind screening for every job</span>
+                <span className="block text-ink-3">Each job can override this. Owners and admins can reveal a candidate early; the reveal is recorded.</span>
+              </span>
+            </label>
+          ) : (
+            <p className="text-ink-3">Blind screening is {org.blind_screening ? 'on' : 'off'} for this workspace. Owners and admins can change it.</p>
+          )}
+        </div>
       </Card>
 
       {manager && (

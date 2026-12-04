@@ -1,0 +1,190 @@
+"""
+Blind screening: hide who a candidate is while they are screened, so early decisions rest on
+skills and evidence rather than name, school or contact details.
+
+- On for a job when ``jobs.blind_screening`` is True, or when it is unset (None) and the
+  workspace's ``orgs.blind_screening`` is True. Owners and admins change both ("blind.manage").
+- While on, an application is masked until its identity is revealed: an owner/admin used
+  "Reveal identity" (``applications.identity_revealed = {by, by_name, at}``), or the
+  application is (or ever was) at Interview, Offer or Hired.
+- Masked responses swap the name for a stable pseudonym ("Candidate 7F3A"), drop email, phone,
+  profile handles and links, the resume file name, school names and education years, and scrub
+  the same identifiers from any text (discrepancies, cover letters, interview questions, fact
+  checker answers, project reviews). Everyone sees the masked view, owners included.
+- Scores are computed at upload and never read this module, so they are the same either way.
+"""
+import hashlib
+import re
+from typing import Iterable, Optional
+
+from bson import ObjectId
+
+from app.database import db
+from app.org import access, job_filter
+
+REVEAL_STATUSES = {"interview", "offer", "hired"}
+HIDDEN = "[hidden]"
+# Keys whose values identify the person; dropped (None) from masked payloads. Not "github"/"linkedin":
+# they are verification statuses elsewhere; the profile links under those keys are scrubbed as text.
+IDENTITY_KEYS = {
+    "email", "phone", "phone_number", "handle", "profile_url", "github_url", "linkedin_url", "filename", "original_filename", "location", "address", "avatar_url", "avatar", "picture",
+    "photo", "login", "username", "html_url", "blog", "twitter_username", "candidate_email", "screenshot",
+}
+NAME_KEYS = {"full_name", "candidate_name"}
+# Applications and candidates: what deciding and masking need
+CANDIDATE_FIELDS = {"candidate_id": 1, "parsed.personal_info": 1, "parsed.university": 1, "parsed.education": 1,
+                    "github_username": 1, "linkedin_url": 1, "coding_profiles": 1, "portfolios": 1}
+_YEAR = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
+
+
+def pseudonym(candidate_id: str) -> str:
+    """Stable per candidate. ponytail: 4 hex chars can collide in very large jobs; rows still differ by id."""
+    return "Candidate " + hashlib.sha256(str(candidate_id).encode()).hexdigest()[:4].upper()
+
+
+def is_revealed(app: dict) -> bool:
+    if app.get("identity_revealed"):
+        return True
+    statuses = [app.get("status")] + [e.get("status") for e in app.get("status_history") or [] if isinstance(e, dict)]
+    return any(str(s or "").strip().lower() in REVEAL_STATUSES for s in statuses)
+
+
+def _alternation(terms: Iterable[str]) -> Optional[str]:
+    terms = sorted({t.strip() for t in terms if isinstance(t, str) and len(t.strip()) >= 3}, key=len, reverse=True)
+    return r"(?<!\w)(?:" + "|".join(re.escape(t) for t in terms) + r")(?!\w)" if terms else None
+
+
+def _compile(terms, flags=0):
+    pattern = _alternation(terms)
+    return re.compile(pattern, flags) if pattern else None
+
+
+class Masker:
+    """Masks one candidate's identity in API payloads."""
+
+    def __init__(self, candidate_id: str, candidate: dict):
+        from app.routes.resume import _institution_from_education  # lazy: resume imports this module
+        self.pseudonym = pseudonym(candidate_id)
+        parsed = candidate.get("parsed") or {}
+        info = parsed.get("personal_info") or {}
+        name = (info.get("full_name") or "").strip()
+        email = (info.get("email") or "").strip()
+        education = [e for e in parsed.get("education") or [] if isinstance(e, str)]
+        self.schools = [u for u in parsed.get("university") or [] if isinstance(u, str)] + \
+            [s for s in (_institution_from_education(e) for e in education) if s]
+        handles = [h for d in (candidate.get("coding_profiles"), candidate.get("portfolios")) if isinstance(d, dict)
+                   for h in d.values() if isinstance(h, str)]
+        others = [email, email.split("@")[0], info.get("phone_number"), info.get("phone"), info.get("github"),
+                  info.get("linkedin"), candidate.get("github_username"), candidate.get("linkedin_url"),
+                  *handles, *self.schools]
+        self._name = _compile([name], re.I)
+        self._others = _compile([o for o in others if o], re.I)
+        # First/last names only as written (capitalised), so "Will" doesn't eat "will"
+        self._tokens = _compile([t for t in re.split(r"\s+", name) if t[:1].isupper()])
+
+    def text(self, s: str) -> str:
+        if self._name:
+            s = self._name.sub(self.pseudonym, s)
+        for rx in (self._others, self._tokens):
+            if rx:
+                s = rx.sub(HIDDEN, s)
+        return s
+
+    def redact(self, value, extra_keys: frozenset = frozenset()):
+        if isinstance(value, dict):
+            return {k: (self.pseudonym if k in NAME_KEYS and v else None if k in IDENTITY_KEYS or k in extra_keys
+                        else [self.education(e) if isinstance(e, str) else self.redact(e, extra_keys) for e in v]
+                        if k == "education" and isinstance(v, list)
+                        else self.redact(v, extra_keys)) for k, v in value.items()}
+        if isinstance(value, list):
+            return [self.redact(v, extra_keys) for v in value]
+        if isinstance(value, str):
+            return self.text(value)
+        return value
+
+    def education(self, line: str) -> str:
+        """Degree level and field only: school names and years removed."""
+        from app.routes.resume import _institution_from_education
+        parts = []
+        for part in re.split(r"\s*[,|]\s*", self.text(line)):
+            part = _YEAR.sub("", part)
+            part = re.sub(r"\(\s*[-–—to\s]*\)", "", part).strip(" -–—:()")
+            if part and HIDDEN not in part and not _institution_from_education(part):
+                parts.append(part)
+        return ", ".join(parts) or "Education details hidden"
+
+    def row(self, row: dict) -> dict:
+        """A candidate-list row (resume.get_job_candidates)."""
+        out = self.redact(row)
+        out["name"] = self.pseudonym
+        for p in out.get("portfolios") or []:
+            p["name"] = p["education"] = None
+        out["identity_hidden"] = True
+        return out
+
+
+async def blind_job_ids(job_ids: Iterable[str]) -> set:
+    """Which of these jobs have blind screening on."""
+    oids = []
+    for j in set(job_ids):
+        try:
+            oids.append(ObjectId(j))
+        except Exception:
+            continue
+    if not oids:
+        return set()
+    jobs = await db.jobs.find({"_id": {"$in": oids}}, {"blind_screening": 1, "org_id": 1}).to_list(None)
+    org_ids = []
+    for j in jobs:
+        if j.get("blind_screening") is None and j.get("org_id"):
+            try:
+                org_ids.append(ObjectId(j["org_id"]))
+            except Exception:
+                pass
+    on = {str(o["_id"]) async for o in db.orgs.find({"_id": {"$in": org_ids}, "blind_screening": True}, {"_id": 1})} \
+        if org_ids else set()
+    return {str(j["_id"]) for j in jobs
+            if j.get("blind_screening") is True or (j.get("blind_screening") is None and j.get("org_id") in on)}
+
+
+async def masked_pairs(pairs: Iterable[tuple]) -> set:
+    """(job_id, candidate_id) pairs whose identity is hidden right now."""
+    pairs = set(pairs)
+    blind = await blind_job_ids(j for j, _ in pairs)
+    pairs = {p for p in pairs if p[0] in blind}
+    if not pairs:
+        return set()
+    apps = db.applications.find(
+        {"job_id": {"$in": list({j for j, _ in pairs})}, "candidate_id": {"$in": list({c for _, c in pairs})}},
+        {"job_id": 1, "candidate_id": 1, "status": 1, "status_history.status": 1, "identity_revealed": 1})
+    return {(a["job_id"], a["candidate_id"]) async for a in apps
+            if (a["job_id"], a["candidate_id"]) in pairs and not is_revealed(a)}
+
+
+async def maskers(pairs: Iterable[tuple]) -> dict:
+    """{(job_id, candidate_id): Masker} for the masked ones."""
+    hidden = await masked_pairs(pairs)
+    if not hidden:
+        return {}
+    docs = {c["candidate_id"]: c async for c in db.candidates.find(
+        {"candidate_id": {"$in": list({c for _, c in hidden})}}, CANDIDATE_FIELDS)}
+    return {p: Masker(p[1], docs.get(p[1]) or {}) for p in hidden}
+
+
+async def masker(job_id: str, candidate_id: str) -> Optional[Masker]:
+    return (await maskers([(job_id, candidate_id)])).get((job_id, candidate_id))
+
+
+async def masker_for_candidate(candidate_id: str, user) -> Optional[Masker]:
+    """For routes without a job: masked only if every application the caller can see is masked
+    (an unmasked one shows the identity anyway)."""
+    oids = []
+    for j in await db.applications.distinct("job_id", {"candidate_id": candidate_id}):
+        try:
+            oids.append(ObjectId(j))
+        except Exception:
+            continue
+    visible = [str(j["_id"]) async for j in db.jobs.find({"_id": {"$in": oids}, **job_filter(await access(user))}, {"_id": 1})]
+    pairs = [(j, candidate_id) for j in visible]
+    found = await maskers(pairs)
+    return next(iter(found.values())) if pairs and len(found) == len(pairs) else None

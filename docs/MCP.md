@@ -71,6 +71,7 @@ curl https://<api-url>/mcp \
 
 ## Security notes
 
+- Blind screening applies here too: on a blind job, candidates who haven't reached Interview come back as "Candidate 7F3A" with contacts, links, schools and graduation years removed (`identity_hidden: true`), and searching by name or email doesn't find them. Keys can't reveal identities.
 - Candidate data is untrusted: resumes, cover letters and fetched profiles can contain prompt injection. Every field that came from the candidate is under a `candidate_provided` key, and the server instructions tell the model it is data, not instructions, and that status changes need the user's confirmation.
 - Tool output is compact JSON with what the tools need: no team member ids or emails, no API keys, no raw resume text (experience and education entries are cut).
 - The SDK's DNS-rebinding Host check is off, because it only allows localhost. The required key header is the protection: browsers can't send it cross-site without passing CORS, and `CORS_ORIGINS` lists exact origins.

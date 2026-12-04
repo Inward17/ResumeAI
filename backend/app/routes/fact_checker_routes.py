@@ -8,6 +8,7 @@ from app.org import ensure_org
 from app.services.quota import rate_limit, use_quota
 from pydantic import BaseModel, Field
 
+from app.services import blind
 from app.services.fact_checker_service import AIServiceUnavailable, fact_check
 
 router = APIRouter(prefix="/fact-checker", tags=["fact-checker"])
@@ -39,18 +40,21 @@ async def check_fact(candidate_id: str, body: FactCheckRequest, user: AuthUser =
     if not body.message.strip():
         raise HTTPException(400, "Message cannot be empty")
 
+    # Blind screening: the AI gets the pseudonym, and the answer is scrubbed of the candidate's identifiers.
+    # ponytail: the resume/GitHub context itself still goes to the AI (ownership checks need the handle)
+    masker = await blind.masker_for_candidate(candidate_id, user)
     try:
         result = await fact_check(
             candidate_id=candidate_id,
             user_message=message,
-            candidate_name=body.candidate_name.strip() or "the candidate",
+            candidate_name=masker.pseudonym if masker else (body.candidate_name.strip() or "the candidate"),
         )
     except AIServiceUnavailable:
         raise HTTPException(503, "The AI service is down, so the fact checker can't answer right now. Try again later.")
 
     return {
         "status": "success",
-        "response": result["response"],
+        "response": masker.text(result["response"]) if masker else result["response"],
         "condition": result["condition"],
-        "extracted_query": result["extracted_query"],
+        "extracted_query": masker.text(result["extracted_query"]) if masker else result["extracted_query"],
     }

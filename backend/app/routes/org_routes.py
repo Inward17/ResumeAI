@@ -29,6 +29,10 @@ class OrgUpdate(BaseModel):
     name: str = Field(min_length=1, max_length=80)
 
 
+class BlindScreeningUpdate(BaseModel):
+    enabled: bool
+
+
 # Every role but owner: there is one owner, set when the workspace is created
 AssignableRole = Literal["admin", "member", "hiring_manager", "interviewer"]
 
@@ -87,6 +91,8 @@ async def get_org(user: AuthUser = Depends(get_current_user)):
         "members": [{**x, "picture": pictures.get(x["uid"])} for x in members],
         "invites": invites,
         "email_delivery": email_delivery_configured(),
+        # Default for jobs without their own setting (app.services.blind)
+        "blind_screening": bool((org or {}).get("blind_screening")),
     }
 
 
@@ -95,6 +101,13 @@ async def rename_org(body: OrgUpdate, user: AuthUser = Depends(get_current_user)
     m = await require_manager(user)
     await db.orgs.update_one({"_id": ObjectId(m["org_id"])}, {"$set": {"name": body.name.strip()}})
     return {"name": body.name.strip()}
+
+
+@router.put("/org/blind-screening")
+async def set_blind_screening(body: BlindScreeningUpdate, user: AuthUser = Depends(get_current_user)):
+    m = await require_manager(user)
+    await db.orgs.update_one({"_id": ObjectId(m["org_id"])}, {"$set": {"blind_screening": body.enabled}})
+    return {"blind_screening": body.enabled}
 
 
 @router.patch("/org/members/{uid}")

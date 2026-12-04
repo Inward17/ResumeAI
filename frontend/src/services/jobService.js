@@ -31,6 +31,8 @@ const transformJobFromAPI = (job) => ({
     shortlisted: job.shortlisted || 0,
     postedAt: job.posted_at,
     teamUids: job.team_uids || [],
+    // Blind screening override: true/false, or null to follow the workspace setting
+    blindScreening: job.blind_screening ?? null,
 });
 
 /* ─────────────────────────────────────────────────────────────
@@ -135,6 +137,30 @@ export const setJobTeam = async (jobId, teamUids) => {
     return transformJobFromAPI(await response.json());
 };
 
+/** Blind screening for one job: true, false, or null for the workspace setting (owners/admins) */
+export const setJobBlindScreening = async (jobId, value) => {
+    const response = await apiFetch(`/api/jobs/${jobId}/blind-screening`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ blind_screening: value }),
+    });
+    if (!response.ok) {
+        const err = await response.json().catch(() => ({}));
+        throw new Error(err.detail || 'Failed to change blind screening');
+    }
+    return transformJobFromAPI(await response.json());
+};
+
+/** Show a masked candidate's identity to everyone on the job; the server records who and when */
+export const revealCandidateIdentity = async (jobId, candidateId) => {
+    const response = await apiFetch(`/api/v1/jobs/${jobId}/candidates/${candidateId}/reveal`, { method: 'POST' });
+    if (!response.ok) {
+        const err = await response.json().catch(() => ({}));
+        throw new Error(err.detail || 'Failed to reveal the identity');
+    }
+    return response.json();
+};
+
 /* ─────────────────────────────────────────────────────────────
  *  Candidate API calls
  *  These live under /api/v1/jobs (different prefix from jobs CRUD)
@@ -178,6 +204,9 @@ const transformCandidateFromAPI = (c) => ({
     githubUrl: c.github_url || null,
     linkedinUrl: c.linkedin_url || null,
     hasCoverLetter: !!c.has_cover_letter,
+    // Blind screening: the server already masked name, contacts, links and schools
+    identityHidden: !!c.identity_hidden,
+    identityRevealed: c.identity_revealed || null,
     codingProfiles: Array.isArray(c.coding_profiles) ? c.coding_profiles.map(transformCodingProfile) : [],
     portfolios: Array.isArray(c.portfolios) ? c.portfolios.map(transformPortfolio) : [],
     portfolioSkillEvidence: Array.isArray(c.portfolio_skill_evidence)
