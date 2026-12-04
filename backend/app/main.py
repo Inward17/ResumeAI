@@ -108,6 +108,8 @@ app.include_router(org_routes.router, prefix="/api", dependencies=authenticated)
 app.include_router(reports.router, prefix="/api", dependencies=authenticated)
 app.include_router(integration_routes.router, prefix="/api", dependencies=authenticated)
 app.include_router(scheduling_routes.router, prefix="/api", dependencies=authenticated)
+# MCP for AI assistants: workspace API keys only, checked inside the endpoint (app.mcp_server)
+app.add_route("/mcp", mcp_server.endpoint, include_in_schema=False)
 
 # The only routes without a bearer token: the OAuth provider's redirect back (authenticated by its
 # signed, single-use state) and the candidate's scheduling page (by its random, hashed, expiring link)
