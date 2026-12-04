@@ -4,6 +4,7 @@ import traceback
 import asyncio
 import uuid
 from bson import ObjectId
+from pymongo.errors import DuplicateKeyError
 from typing import List, Dict, Any
 from datetime import datetime
 from fastapi import APIRouter, Depends, File, UploadFile, HTTPException
@@ -15,8 +16,8 @@ from app.services.coding_profiles import detect_claims, extract_coding_profiles,
 from app.services import portfolios as portfolio_checks
 from app.services.project_reviews import from_resume as project_links_from_resume
 from app.utils.file_utils import read_file, content_matches_type
-from app.services.quota import rate_limit, use_quota
-from app.org import ensure_org, reject_api_key
+from app.services.quota import rate_limit, refund_quota, use_quota
+from app.org import ensure_org, reject_api_key, verification_settings
 from app.services.skill_matching.pipeline import run_unified_skill_scoring
 from app.services.task_queue import task_queue, IN_PROGRESS_STATUSES, TERMINAL_STATUSES
 from app.services import cover_letter_service
@@ -518,6 +519,85 @@ def _verification_entities(parsed: Dict[str, Any]) -> tuple[List[str], List[str]
     return list(dict.fromkeys(universities)), list(dict.fromkeys(companies))
 
 
+async def _verify_candidate(candidate: dict, previous: dict = None) -> dict | None:
+    """Run the external checks for a stored candidate; the verification doc as a dict, or None
+    when the resume gives nothing to check. ``previous``: reuse its sources that were checked fine."""
+    candidate_id = candidate["candidate_id"]
+    github_username = candidate.get("github_username")
+    linkedin_url = candidate.get("linkedin_url")
+    coding_profiles = candidate.get("coding_profiles") or {}
+    portfolios = candidate.get("portfolios") or {}
+    parsed = candidate.get("parsed", {})
+
+    # Build profile data for web search verification
+    # Use LinkedIn-like structure for compatibility with verifier.
+    # Search the institution/company names, not whole resume lines
+    # ("B.Tech in CS, IIT Delhi, 2021" used to be searched as "B.Tech in CS").
+    profile_data = None
+    if parsed:
+        universities, companies = _verification_entities(parsed)
+        if universities or companies:
+            profile_data = {
+                "publicIdentifier": candidate_id,
+                "educations": [{"schoolName": u} for u in universities],
+                "experiences": [{"companyName": c} for c in companies],
+            }
+
+    if not (github_username or linkedin_url or profile_data or coding_profiles or portfolios):
+        print(f"[VERIFY] No verification sources for {candidate_id} (no github/linkedin/profile)")
+        return None
+
+    print(f"[VERIFY] Running verification for {candidate_id}")
+    result = await unified_verification_service.run_unified_verification(
+        candidate_id=candidate_id,
+        github_username=github_username,
+        linkedin_url=linkedin_url,
+        profile_data=profile_data,
+        parsed_resume=parsed,
+        coding_profiles=coding_profiles,
+        coding_claims=candidate.get("coding_claims") or [],
+        portfolios=portfolios,
+        portfolio_claims=candidate.get("portfolio_claims") or [],
+        previous=previous,
+    )
+    print(f"[VERIFY] Verification complete for {candidate_id}")
+    if result is None:
+        return None
+    match_score = getattr(result, "matchScore", None)
+    await db.candidates.update_one(
+        {"candidate_id": candidate_id},
+        # None when no source could be checked
+        {"$set": {"verification_score": match_score.overallCredibility if match_score else None,
+                  "status": "verified"}}
+    )
+    try:
+        return result.to_mongo_dict()
+    except Exception:
+        return result.model_dump() if hasattr(result, 'model_dump') else None
+
+
+def _shortlisted(details: dict, threshold: int) -> bool:
+    """Shortlist mode: role match (0-10 stored) reaches the threshold (0-100) and no required skill is missing."""
+    role = details.get("jd_match_score")
+    return role is not None and role * 10 >= threshold and not details.get("missing_required_skills")
+
+
+async def _defer_verification(candidate_id: str, job_id: str) -> bool:
+    """In shortlist mode, save the application with the cheap scores and say whether to stop there.
+
+    True: verification waits for the threshold or a Verify click (credibility shows "Not checked yet").
+    """
+    try:
+        job = await db.jobs.find_one({"_id": ObjectId(job_id)}, {"org_id": 1})
+    except Exception:  # not an ObjectId: _create_application reports the missing job
+        job = None
+    settings = await verification_settings((job or {}).get("org_id"))
+    if settings["mode"] != "shortlist":
+        return False
+    details = await _create_application(candidate_id, job_id, not_checked=True)
+    return not _shortlisted(details, settings["threshold"])
+
+
 async def _run_unified_verification(candidate_id: str, job_id: str, task_id: str = None):
     """Background task to run unified verification after parsing"""
     if not task_id:
@@ -538,26 +618,14 @@ async def _run_unified_verification(candidate_id: str, job_id: str, task_id: str
                           "error": "The parsed candidate could not be found. Re-upload the resume to retry."}}
             )
             return
-        
-        github_username = candidate.get("github_username")
-        linkedin_url = candidate.get("linkedin_url")
-        coding_profiles = candidate.get("coding_profiles") or {}
-        portfolios = candidate.get("portfolios") or {}
-        parsed = candidate.get("parsed", {})
-        
-        # Build profile data for web search verification
-        # Use LinkedIn-like structure for compatibility with verifier.
-        # Search the institution/company names, not whole resume lines
-        # ("B.Tech in CS, IIT Delhi, 2021" used to be searched as "B.Tech in CS").
-        profile_data = None
-        if parsed:
-            universities, companies = _verification_entities(parsed)
-            if universities or companies:
-                profile_data = {
-                    "publicIdentifier": candidate_id,
-                    "educations": [{"schoolName": u} for u in universities],
-                    "experiences": [{"companyName": c} for c in companies],
-                }
+
+        if await _defer_verification(candidate_id, job_id):
+            await db.tasks.update_one(
+                {"task_id": task_id},
+                {"$set": {"status": "done", "completed_at": datetime.utcnow(),
+                          "result": {"verified": False, "reason": "Below the shortlist threshold: not checked yet"}}}
+            )
+            return
         
         # Update task status
         await db.tasks.update_one(
@@ -565,44 +633,9 @@ async def _run_unified_verification(candidate_id: str, job_id: str, task_id: str
             {"$set": {"status": "verifying", "verification_started_at": datetime.utcnow()}}
         )
         
-        # Run verification
-        if github_username or linkedin_url or profile_data or coding_profiles or portfolios:
-            print(f"[VERIFY] Running verification for {candidate_id}")
-            result = await unified_verification_service.run_unified_verification(
-                candidate_id=candidate_id,
-                github_username=github_username,
-                linkedin_url=linkedin_url,
-                profile_data=profile_data,
-                parsed_resume=parsed,
-                coding_profiles=coding_profiles,
-                coding_claims=candidate.get("coding_claims") or [],
-                portfolios=portfolios,
-                portfolio_claims=candidate.get("portfolio_claims") or [],
-            )
-            print(f"[VERIFY] Verification complete for {candidate_id}")
-
-            # Convert result to dict for passing to _create_application
-            if result is not None:
-                match_score = getattr(result, "matchScore", None)
-                if match_score:
-                    await db.candidates.update_one(
-                        {"candidate_id": candidate_id},
-                        {"$set": {
-                            "verification_score": match_score.overallCredibility,
-                            "status": "verified"
-                        }}
-                    )
-                    print(f"[VERIFY] Candidate {candidate_id} updated: overallCredibility={match_score.overallCredibility}")
-                # Convert Pydantic model to dict for _create_application
-                try:
-                    verification_dict = result.to_mongo_dict()
-                except Exception:
-                    verification_dict = result.model_dump() if hasattr(result, 'model_dump') else None
-            
+        verification_dict = await _verify_candidate(candidate)
+        if verification_dict is not None:
             task_result = {"verified": True}
-        else:
-            # No verification sources available
-            print(f"[VERIFY] No verification sources for {candidate_id} (no github/linkedin/profile)")
 
     except Exception as e:
         print(f"[VERIFY] Verification failed for {candidate_id}: {e}")
@@ -648,10 +681,15 @@ class JobDeleted(Exception):
     """The job was deleted while its resume was being screened."""
 
 
-async def _create_application(candidate_id: str, job_id: str, verification_data: dict = None):
-    """Create application record linking candidate to job with scores.
+async def _create_application(candidate_id: str, job_id: str, verification_data: dict = None, *,
+                              not_checked: bool = False, existing_only: bool = False) -> dict | None:
+    """Create application record linking candidate to job with scores; returns its score_details.
 
     Raises JobDeleted, and leaves no application behind, when the job no longer exists.
+    not_checked: verification was deferred (shortlist mode); with no stored result,
+    credibility is "not checked yet" rather than "unverified".
+    existing_only: only rescore an application that exists (a Verify run must not
+    bring back a candidate removed meanwhile); returns None when there is none.
 
     Args:
         candidate_id: The candidate's unique ID
@@ -693,8 +731,9 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
         github_verification_score = github_data.get("score", 0) or github_data.get("score100", 0)
         github_v2_data = github_data.get("github_v2_data") or {}
 
-    match_score = verification.get("matchScore", {}) if verification else {}
+    match_score = (verification.get("matchScore") or {}) if verification else {}
     overall_credibility = match_score.get("overallCredibility", 0)
+    score_source = "verified" if match_score else ("not_checked" if not_checked and not verification else "unverified")
     
     print(
         f"[APP] Scores for {candidate_id}: "
@@ -732,15 +771,23 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
             skill_scores = fallback_results
             jd_match_score = round(sum(s["score"] for s in fallback_results) / len(all_skills), 2)
 
+    # Knockout check: required skills the resume shows no sign of
+    required = {s.lower() for s in required_skills if isinstance(s, str)}
+    missing_required = [m.get("skill") for m in skill_scores
+                        if str(m.get("skill", "")).lower() in required and not m.get("found")]
+
     # ── Step 5: Save the application ──────────────────────────────────
     score_details = {
         "overall_score": overall_credibility,
         "skills_match_score": github_verification_score,
         "experience_match_score": match_score.get("experienceMatch", 0),
         "verification_bonus": verification_bonus,
-        "score_source": "verified" if match_score else "unverified",
+        "score_source": score_source,
         "jd_match_score": jd_match_score,
         "skill_matches": skill_scores,
+        "missing_required_skills": missing_required,
+        # Sources the credibility was computed from
+        "sources_used": match_score.get("sourcesUsed") or [],
     }
     now = datetime.utcnow()
     # One atomic upsert, safe to retry: scores refresh, but the recruiter's
@@ -752,8 +799,10 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
             "$setOnInsert": {"application_date": now, "status": "Under Review", "recruiter_notes": "",
                              "status_history": [history_entry("Under Review", None, now)]},
         },
-        upsert=True,
+        upsert=not existing_only,
     )
+    if existing_only and not result.matched_count:
+        return None
     # The job may have been deleted while scoring ran, after its applications were
     # cleared: don't leave one pointing at it (it would 404 for good)
     if not await db.jobs.find_one({"_id": ObjectId(job_id)}, {"_id": 1}):
@@ -762,8 +811,9 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
     print(
         f"[APP] {'CREATED' if result.upserted_id else 'UPDATED'} application {candidate_id} → job {job_id} "
         f"| overall={overall_credibility} | github={github_verification_score}% "
-        f"| bonus={verification_bonus} | jd_match={'n/a' if jd_match_score is None else f'{jd_match_score:.2f}/10'} | source={'verified' if match_score else 'unverified'}"
+        f"| bonus={verification_bonus} | jd_match={'n/a' if jd_match_score is None else f'{jd_match_score:.2f}/10'} | source={score_source}"
     )
+    return score_details
 
 
 async def _parse_and_verify(filename: str, task_id: str, job_id: str, owner_uid: str | None = None,
@@ -789,19 +839,70 @@ async def _parse_and_verify(filename: str, task_id: str, job_id: str, owner_uid:
         await _run_unified_verification(real_candidate_id, job_id, task_id)
 
 
+async def _use_job_keys(job_id: str | None):
+    """AI and verification calls for a task use its workspace's provider keys."""
+    if provider_keys.enabled():
+        try:
+            job = await db.jobs.find_one({"_id": ObjectId(job_id)}, {"org_id": 1})
+        except Exception:
+            job = None
+        await provider_keys.use_org((job or {}).get("org_id"))
+
+
+def _verify_task_id(candidate_id: str) -> str:
+    # One task per candidate: tasks.task_id is unique, so at most one run is in flight
+    return f"verify:{candidate_id}"
+
+
+async def process_verify_task(task: dict):
+    """Queue handler for Verify / Retry on one candidate: re-runs the external checks
+    (only the sources that failed, unless a full run was asked for), then refreshes
+    the scores of every application the candidate still has."""
+    candidate_id = task["resolved_candidate_id"]
+    error = None
+    verification = None
+    candidate = await db.candidates.find_one({"candidate_id": candidate_id})
+    if not candidate:
+        error = "The candidate no longer exists."
+    else:
+        previous = None
+        if task.get("only_failed"):
+            previous = await db.verification_data.find_one({"candidateId": candidate_id})
+            # A result older than the resume on file belongs to an earlier upload: re-run everything
+            uploaded = candidate.get("uploaded_at")
+            if previous and uploaded and (previous.get("updatedAt") or datetime.min) < uploaded:
+                previous = None
+        await db.tasks.update_one({"task_id": task["task_id"]},
+                                  {"$set": {"status": "verifying", "verification_started_at": datetime.utcnow()}})
+        try:
+            verification = await _verify_candidate(candidate, previous)
+        except Exception as e:
+            print(f"[VERIFY] Verification failed for {candidate_id}: {e!r}")
+            traceback.print_exc()
+            error = f"Verification failed ({type(e).__name__}). Try again later."
+        for job_id in await db.applications.distinct("job_id", {"candidate_id": candidate_id}):
+            try:
+                await _create_application(candidate_id, job_id, verification_data=verification, existing_only=True)
+            except JobDeleted:
+                pass
+            except Exception as e:
+                traceback.print_exc()
+                error = error or f"Could not update this candidate's scores ({type(e).__name__})."
+    await db.tasks.update_one({"task_id": task["task_id"]}, {"$set": {
+        "status": "verification_failed" if error else "done", "completed_at": datetime.utcnow(), "error": error}})
+
+
 async def process_resume_task(task: dict):
     """Queue handler (see app.services.task_queue): runs one uploaded resume end to end.
 
     Cover letters in the upload are recognised first: they never become candidates,
     and are paired with a resume of the same job instead.
     """
-    # AI and verification calls for this task use its workspace's provider keys
-    if provider_keys.enabled():
-        try:
-            job = await db.jobs.find_one({"_id": ObjectId(task["job_id"])}, {"org_id": 1})
-        except Exception:
-            job = None
-        await provider_keys.use_org((job or {}).get("org_id"))
+    if task.get("type") == "verify":
+        await _use_job_keys(task.get("verify_job_id"))
+        await process_verify_task(task)
+        return
+    await _use_job_keys(task["job_id"])
     resolved = task.get("resolved_candidate_id")
     if resolved:
         # A retried task was already classified and parsed, and its file is gone.
@@ -1021,6 +1122,53 @@ async def delete_candidate(job_id: str, candidate_id: str, job: dict = Depends(r
     return {"status": "deleted", "candidate_purged": purged, "removed": removed}
 
 
+VERIFY_PATH = "/{job_id}/candidates/{candidate_id}/verify"
+
+
+@router.post(VERIFY_PATH, status_code=202)
+async def start_verification(job_id: str, candidate_id: str, full: bool = False,
+                             job: dict = Depends(require_job_action("candidate.verify")),
+                             user: AuthUser = Depends(get_current_user)):
+    """Verify (or retry verifying) one candidate without re-uploading, through the task queue.
+
+    Re-runs only the sources that couldn't be checked last time; ``full=true`` re-runs all.
+    One run per candidate at a time (409 otherwise); rate-limited; counts one verification run.
+    """
+    if not await db.applications.find_one({"job_id": job_id, "candidate_id": candidate_id}, {"_id": 1}):
+        raise HTTPException(404, "Candidate not found")
+    rate_limit(user.uid, "verify")
+    busy = HTTPException(409, "This candidate is already being checked. Wait for it to finish.")
+    if await db.tasks.find_one(_tasks_of(candidate_id, status={"$in": _IN_FLIGHT}), {"_id": 1}):
+        raise busy
+    org_id = job.get("org_id") or await ensure_org(user)
+    await use_quota(org_id, "verification", feature="verification", user=user)
+    task_id = _verify_task_id(candidate_id)
+    try:
+        # Atomic claim: a finished task is reset, a running one makes the insert hit the unique task_id
+        await db.tasks.update_one(
+            {"task_id": task_id, "status": {"$in": TERMINAL_STATUSES}},
+            {"$set": {"task_id": task_id, "type": "verify", "resolved_candidate_id": candidate_id,
+                      "verify_job_id": job_id, "only_failed": not full, "owner_uid": user.uid,
+                      "status": "queued", "attempts": 0, "created_at": datetime.utcnow(), "error": None},
+             "$unset": {"completed_at": "", "worker_id": ""}},
+            upsert=True,
+        )
+    except DuplicateKeyError:
+        await refund_quota(org_id, "verification", feature="verification")
+        raise busy
+    task_queue.notify()
+    return {"status": "queued", "only_failed": not full}
+
+
+@router.get(VERIFY_PATH, dependencies=[Depends(require_job_owner)])
+async def verification_progress(job_id: str, candidate_id: str):
+    """State of the candidate's latest Verify run: queued / processing / verifying / done / verification_failed, or None."""
+    if not await db.applications.find_one({"job_id": job_id, "candidate_id": candidate_id}, {"_id": 1}):
+        raise HTTPException(404, "Candidate not found")
+    task = await db.tasks.find_one({"task_id": _verify_task_id(candidate_id)}, {"status": 1, "error": 1})
+    return {"status": (task or {}).get("status"), "error": (task or {}).get("error")}
+
+
 async def _verification_by_candidate(collection, candidate_ids: List[str]) -> Dict[str, dict]:
     """Fetch verification docs for many candidates in one query (docs use either id field name)."""
     by_id: Dict[str, dict] = {}
@@ -1149,8 +1297,12 @@ async def get_job_candidates(job_id: str, skip: int = 0, limit: int = 1000):
             "github_score": score_details.get("skills_match_score", 0)
             if ((verification or {}).get("verificationStatus") or {}).get("github") == "verified" else None,
             # None when no source could be checked: "not verified" is not "0% credible"
-            "verification_score": None if score_details.get("score_source") == "unverified"
+            "verification_score": None if score_details.get("score_source") in ("unverified", "not_checked")
             else score_details.get("overall_score"),
+            # "not_checked": shortlist mode deferred the external checks (Verify runs them)
+            "verification_state": score_details.get("score_source"),
+            "sources_used": score_details.get("sources_used"),
+            "missing_required_skills": score_details.get("missing_required_skills") or [],
             "interview_score": (evaluations_by_id.get(candidate_id) or {}).get("total_score"),
             "interviewed_at": (evaluations_by_id.get(candidate_id) or {}).get("submitted_at"),
             "skills": _split_skills(parsed.get("skills")),

@@ -14,7 +14,7 @@ from app.auth import AuthUser, get_current_user
 from app.database import db
 from app.org import (
     PERMISSIONS, email_delivery_configured, hash_secret, job_filter, join_url, membership, new_api_key, oid,
-    reject_api_key, require_manager, send_invite_email,
+    reject_api_key, require_manager, send_invite_email, verification_settings,
 )
 from app.services import integrations, provider_keys
 from app.services.quota import QUOTAS, quota_limit, rate_limit, require_verified_email
@@ -40,6 +40,11 @@ class InviteCreate(BaseModel):
 
 class RoleUpdate(BaseModel):
     role: AssignableRole
+
+
+class VerificationSettingsIn(BaseModel):
+    mode: Literal["all", "shortlist"]
+    threshold: int = Field(default=60, ge=0, le=100)
 
 
 class ApiKeyCreate(BaseModel):
@@ -87,7 +92,17 @@ async def get_org(user: AuthUser = Depends(get_current_user)):
         "members": [{**x, "picture": pictures.get(x["uid"])} for x in members],
         "invites": invites,
         "email_delivery": email_delivery_configured(),
+        "verification": await verification_settings(m["org_id"]),
     }
+
+
+@router.put("/org/verification")
+async def update_verification_settings(body: VerificationSettingsIn, user: AuthUser = Depends(get_current_user)):
+    """When the external checks run: on every upload ("all") or only for shortlisted candidates."""
+    m = await require_manager(user)
+    settings = {"mode": body.mode, "threshold": body.threshold}
+    await db.orgs.update_one({"_id": ObjectId(m["org_id"])}, {"$set": {"verification": settings}})
+    return settings
 
 
 @router.patch("/org")

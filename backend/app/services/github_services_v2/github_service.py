@@ -104,6 +104,17 @@ async def _run_pipeline(
             analyzedAt=now_iso,
         )
 
+    if not all_repos and client.failure:
+        # GitHub was busy or down: "couldn't check", not "no repositories"
+        return GitHubVerificationResult(
+            success=False,
+            candidateId=candidate_id,
+            username=username,
+            error="GitHub could not be reached",
+            analyzedAt=now_iso,
+            sourceStatus=client.failure,
+        )
+
     if not all_repos:
         return GitHubVerificationResult(
             success=False,

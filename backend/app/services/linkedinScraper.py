@@ -18,6 +18,7 @@ from datetime import datetime
 import httpx
 
 from app.services.provider_keys import key_for
+from app.services.http_retry import SourceUnavailable, source_status, with_retry
 
 logger = logging.getLogger(__name__)
 
@@ -40,9 +41,9 @@ async def scrape_linkedin_profiles(urls: list) -> dict:
     """Look up LinkedIn profiles; Firecrawl first, Apify for any it couldn't resolve."""
     fc_key, apify = key_for("firecrawl"), _apify_client()
     if not fc_key and not apify:
-        raise Exception("LinkedIn lookup not configured (set FIRECRAWL_API_KEY or APIFY_TOKEN)")
+        raise SourceUnavailable("LinkedIn lookup is not configured", "unavailable")
 
-    results, missing = [], list(urls)
+    results, missing, errors = [], list(urls), []
     if fc_key:
         found = await asyncio.gather(*(_firecrawl_lookup(u, fc_key) for u in urls), return_exceptions=True)
         missing = []
@@ -52,15 +53,20 @@ async def scrape_linkedin_profiles(urls: list) -> dict:
             else:
                 if isinstance(item, Exception):
                     logger.warning("Firecrawl LinkedIn lookup failed for %s: %s", url, item)
+                    errors.append(item)
                 missing.append(url)
 
     if missing and apify:
         try:
+            # apify_client retries 429/5xx itself (exponential backoff)
             results.extend(await asyncio.to_thread(_run_apify, apify, missing))
         except Exception as e:
             if not results:
-                raise Exception(f"Scraping failed: {e}")
+                raise SourceUnavailable(f"Scraping failed: {e}", source_status(e))
             logger.warning("Apify fallback failed: %s", e)
+    elif not results and errors:
+        # Firecrawl failed and there is no fallback: the profile couldn't be checked (not "not found")
+        raise SourceUnavailable(f"LinkedIn lookup failed: {errors[0]}", source_status(errors[0]))
 
     return {"status": "success", "data": results}
 
@@ -68,8 +74,8 @@ async def scrape_linkedin_profiles(urls: list) -> dict:
 async def _firecrawl_lookup(url: str, key: str) -> dict | None:
     body = {"alexandria": {"provider": "fullenrich", "capability": "people/match", "options": {"linkedin_url": _canonical(url)}}}
     async with httpx.AsyncClient(timeout=FIRECRAWL_TIMEOUT) as http:
-        resp = await http.post(f"{FIRECRAWL_API_URL}/v2/scrape", json=body,
-                               headers={"Authorization": f"Bearer {key}"})
+        resp = await with_retry(lambda: http.post(f"{FIRECRAWL_API_URL}/v2/scrape", json=body,
+                                                  headers={"Authorization": f"Bearer {key}"}))
     resp.raise_for_status()
     payload = resp.json()
     calls = (payload.get("data") or {}).get("alexandria") or []

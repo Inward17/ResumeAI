@@ -714,7 +714,9 @@ class TestVerificationOrchestrationRegression:
         doc = await mock_db.verification_data.find_one({"candidateId": "cand-persist"})
         assert doc is not None
         assert "verificationStatus" in doc
-        assert "matchScore" in doc
+        assert "sources" in doc["verificationStatus"]
+        # The mocked web check gives nothing usable, so there is no credibility score (None, not 0)
+        assert "matchScore" not in doc
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -1225,7 +1227,7 @@ class TestMatchScoreCalculation:
         assert abs(result.overallCredibility - 80.0) < 1.0
 
     def test_zero_score_with_no_sources(self):
-        """No sources → overallCredibility must be 0."""
+        """No sources → no score (None), never 0."""
         svc = self._make_service()
         result = svc._calculate_match_scores(None, None, None)
-        assert result.overallCredibility == 0
+        assert result is None

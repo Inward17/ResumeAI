@@ -20,6 +20,8 @@ from app.database import db
 QUOTAS = {
     "resume_upload": ("QUOTA_RESUME_UPLOADS_PER_DAY", 500, "resume uploads"),
     "ai_call": ("QUOTA_AI_CALLS_PER_DAY", 300, "AI calls"),
+    # Verify / Retry on one candidate (verification at upload is covered by the upload quota)
+    "verification": ("QUOTA_VERIFICATIONS_PER_DAY", 300, "verification runs"),
 }
 
 

@@ -289,11 +289,12 @@ class TestCalculateMatchScores:
     def test_no_sources_score(self):
         service = self._make_service()
         result = service._calculate_match_scores(None, None, None)
-        assert result.overallCredibility == 0
+        # Nothing could be used: "not available", never 0% credible
+        assert result is None
 
     def test_failed_github_not_counted(self):
         service = self._make_service()
         github_data = GitHubDataModel(success=False, score=0)
         result = service._calculate_match_scores(github_data, None, None)
-        assert result.skillsMatch == 0
-        assert result.overallCredibility == 0
+        # A failed source is left out; with nothing else there is no score at all
+        assert result is None

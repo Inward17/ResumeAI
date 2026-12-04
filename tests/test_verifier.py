@@ -184,7 +184,8 @@ class TestVerifyEntity:
         assert result["confidence"] < 60
 
     @patch("app.services.verifier.search_web", new_callable=AsyncMock)
-    async def test_no_search_results(self, mock_search):
+    @patch("app.services.verifier.firecrawl_search", new_callable=AsyncMock, return_value=[])
+    async def test_no_search_results(self, _fc, mock_search):
         mock_search.return_value = []
         result = await verify_entity("Nonexistent Corp", "company")
         assert result["verified"] is False
@@ -344,10 +345,12 @@ class TestSearchService:
         assert result == []
 
     @patch("app.services.search.DDGS")
-    def test_search_sync_exception(self, mock_ddgs):
+    async def test_search_sync_exception(self, mock_ddgs):
         mock_ddgs.side_effect = Exception("Network error")
-        result = _search_sync("test", None)
-        assert result == []
+        # _search_sync raises; search_web turns it into [] (and verifier then tries Firecrawl)
+        with pytest.raises(Exception):
+            _search_sync("test", None)
+        assert await search_web("test", None) == []
 
     @patch("app.services.search._search_sync")
     async def test_search_web_async(self, mock_sync):
