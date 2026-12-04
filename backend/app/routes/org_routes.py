@@ -245,8 +245,8 @@ async def get_usage(refresh: bool = False, user: AuthUser = Depends(get_current_
     reject_api_key(user)
     m = await membership(user)
     month_start = datetime.utcnow().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    # Restricted roles count only the jobs they are assigned to
-    jobs = job_filter({**m, "uid": user.uid})
+    # Restricted roles count only the jobs they are assigned to; the sample job doesn't count
+    jobs = {**job_filter({**m, "uid": user.uid}), "is_sample": {"$ne": True}}
     job_ids = [str(j["_id"]) async for j in db.jobs.find(jobs, {"_id": 1})]
     workspace = {
         "jobs": len(job_ids),

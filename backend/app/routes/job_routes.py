@@ -74,6 +74,7 @@ class JobResponse(BaseModel):
     screened: int = 0
     shortlisted: int = 0
     team_uids: List[str] = []
+    is_sample: bool = False
 
 
 def job_helper(job: dict) -> dict:
@@ -98,6 +99,7 @@ def job_helper(job: dict) -> dict:
         "screened": job.get("screened", 0),
         "shortlisted": job.get("shortlisted", 0),
         "team_uids": job.get("team_uids") or [],
+        "is_sample": bool(job.get("is_sample")),
     }
 
 
@@ -230,7 +232,12 @@ async def delete_job(job_id: str, job: dict = Depends(require_job_action("job.de
 
     # Drop the job's pipeline and stop screening resumes still waiting in the queue.
     # Candidate records stay: the same person can be in other jobs' pipelines.
+    # The sample job's fictional candidates (is_sample) exist only for it, so they go too.
+    sample_ids = await db.applications.distinct("candidate_id", {"job_id": job_id, "is_sample": True}) if job.get("is_sample") else []
     await db.applications.delete_many({"job_id": job_id})
+    if sample_ids:
+        await db.candidates.delete_many({"candidate_id": {"$in": sample_ids}, "is_sample": True})
+        await db.verification_data.delete_many({"candidate_id": {"$in": sample_ids}, "is_sample": True})
     await db.evaluations.delete_many({"job_id": job_id})
     await db.scorecards.delete_many({"job_id": job_id})
     # Open scheduling links for the job stop working (already-booked interviews keep their calendar events)
