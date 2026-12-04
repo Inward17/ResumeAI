@@ -212,7 +212,7 @@ class TestVisit:
     async def test_not_configured(self, monkeypatch):
         monkeypatch.delenv("FIRECRAWL_API_KEY", raising=False)
         result = await visit.visit(SHOP, _firecrawl_handler())
-        assert result["site_status"] == "not_configured" and "not configured" in result["site_note"]
+        assert result["site_status"] == "not_configured" and "aren't set up" in result["site_note"]
         assert not visit.configured()
 
     async def test_credits_exhausted_is_an_error_not_down(self, firecrawl):
@@ -383,7 +383,7 @@ class TestEndpoints:
         await _setup(mock_db, owned_job_id)
         assert (await client.get(_url(owned_job_id))).json()["firecrawl_configured"] is False
         r = await client.post(_url(owned_job_id))
-        assert r.status_code == 503 and "Firecrawl not configured" in r.json()["detail"]
+        assert r.status_code == 503 and "aren't set up" in r.json()["detail"] and "Firecrawl" not in r.json()["detail"]
 
     async def test_start_then_refuse_concurrent_and_cooldown(self, client, mock_db, owned_job_id, firecrawl, no_run, test_user):
         await _setup(mock_db, owned_job_id)

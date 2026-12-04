@@ -156,7 +156,8 @@ class TestParseStep:
             await process_resume_task(task)
         doc = await mock_db.tasks.find_one({"task_id": "t1"})
         assert doc["status"] == "failed"
-        assert "RuntimeError" in doc["error"] and "internal-host" not in doc["error"]
+        assert "couldn't be processed" in doc["error"]
+        assert "RuntimeError" not in doc["error"] and "internal-host" not in doc["error"]
         assert not (tmp_path / task["filename"]).exists()
 
     async def test_extraction_timeout_fails_task(self, mock_db, tmp_path):
@@ -166,9 +167,10 @@ class TestParseStep:
         def slow_read(*_):
             import time
             time.sleep(0.5)
-            return "text"
+            from app.utils.file_utils import Extracted
+            return Extracted(["text"])
 
-        with patch("app.routes.resume.read_file", side_effect=slow_read), \
+        with patch("app.routes.resume.extract_document", side_effect=slow_read), \
              patch("app.routes.resume.TEXT_EXTRACT_TIMEOUT_SECONDS", 0.05), \
              patch("app.routes.resume.parse_resume", new=AsyncMock()) as parse:
             await process_resume_task(task)

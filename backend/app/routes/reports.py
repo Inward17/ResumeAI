@@ -207,11 +207,13 @@ def failure_reason(status: str, error: str | None) -> str:
         return "Verification failed"
     if "took too long" in e or "timeout" in e:
         return "Timed out reading the file"
-    if "stopped responding" in e or "interrupted" in e:
+    if "stopped responding" in e or "stopped several times" in e or "interrupted" in e:
         return "Processing interrupted"
-    if "no text could be read" in e:
+    if "looks scanned" in e:
+        return "Scanned PDF (no text)"
+    if "no text could be read" in e or "no readable text" in e:
         return "No readable text (scanned image?)"
-    if "could not parse" in e:
+    if "could not parse" in e or "couldn't be processed" in e:
         return "Could not parse the resume"
     if "could not save" in e:
         return "Could not save the candidate"
