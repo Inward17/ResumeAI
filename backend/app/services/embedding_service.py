@@ -7,6 +7,8 @@ import threading
 from typing import List, Optional
 from math import sqrt
 
+EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
+
 # Lazy-loaded singleton for efficiency
 _embedding_model = None
 _model_lock = threading.Lock()
@@ -20,9 +22,7 @@ def _get_model():
         with _model_lock:
             if _embedding_model is None:
                 from fastembed import TextEmbedding
-                _embedding_model = TextEmbedding(
-                    model_name="sentence-transformers/all-MiniLM-L6-v2"
-                )
+                _embedding_model = TextEmbedding(model_name=EMBEDDING_MODEL)
     return _embedding_model
 
 

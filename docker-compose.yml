@@ -6,6 +6,8 @@
 # frontend -> http://localhost:3000  (VITE_* build args from the --env-file)
 # Add `--profile local-db` to also start MongoDB and set
 # MONGO_URL=mongodb://mongo:27017 in backend/.env.
+# Add `--profile worker` with API_RESUME_WORKERS=0 to process resumes in a
+# separate container (see "API and worker split" in docs/DOCKER.md).
 
 services:
   backend:
@@ -20,17 +22,31 @@ services:
       APP_URL: ${APP_URL:-http://localhost:3000}
       # Must match the resumes volume below; overrides RESUMES_DIR=resumes from .env.example
       RESUMES_DIR: /home/user/resumes
+      # Resume-processing slots in the API process; 0 when the worker profile runs them
+      RESUME_WORKERS: ${API_RESUME_WORKERS:-8}
     ports:
       - "8000:8000"
     volumes:
       - resumes:/home/user/resumes
-      - hf-cache:/home/user/.cache/huggingface
+    # Health check: the image's HEALTHCHECK (GET /health on $PORT, 200 only when MongoDB answers)
+    restart: unless-stopped
+
+  # Optional: resume processing outside the API process (--profile worker, API_RESUME_WORKERS=0)
+  worker:
+    build: ./backend
+    profiles: ["worker"]
+    command: ["python", "-m", "app.worker"]
+    env_file:
+      - path: backend/.env
+        required: false
+    environment:
+      RESUMES_DIR: /home/user/resumes
+      RESUME_WORKERS: ${WORKER_RESUME_WORKERS:-8}
+    volumes:
+      # Same volume as the API: the worker reads the files the API saved
+      - resumes:/home/user/resumes
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/')"]
-      interval: 30s
-      timeout: 5s
-      start_period: 60s
-      retries: 3
+      disable: true   # no HTTP server in this container
     restart: unless-stopped
 
   frontend:
@@ -60,5 +76,4 @@ services:
 
 volumes:
   resumes:
-  hf-cache:
   mongo-data:

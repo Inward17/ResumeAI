@@ -1,9 +1,11 @@
+import asyncio
 import os
 import logging
 import sys
 from contextlib import asynccontextmanager
 from datetime import datetime
 from fastapi import Depends, FastAPI
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from dotenv import load_dotenv
 
@@ -27,13 +29,22 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 logger = logging.getLogger(__name__)
 
 
+# Set by hosting platforms: Hugging Face Spaces, Render, Railway, Fly.io, Cloud Run, Heroku
+DEPLOYMENT_ENV_VARS = ("SPACE_ID", "RENDER", "RAILWAY_ENVIRONMENT", "FLY_APP_NAME", "K_SERVICE", "DYNO")
+
+
 def check_auth_disabled_allowed():
     """Refuse to start with AUTH_DISABLED on a deployment.
 
-    Hugging Face Spaces set SPACE_ID, and the Docker image serves on port 7860;
-    either means this isn't a local development server.
+    A hosting platform's own variable, the Docker image's default port 7860, or
+    ENVIRONMENT/APP_ENV=production means this isn't a local development server.
     """
-    if AUTH_DISABLED and (os.getenv("SPACE_ID") or os.getenv("PORT") == "7860"):
+    deployed = (
+        any(os.getenv(name) for name in DEPLOYMENT_ENV_VARS)
+        or os.getenv("PORT") == "7860"
+        or "production" in (os.getenv("ENVIRONMENT", "").lower(), os.getenv("APP_ENV", "").lower())
+    )
+    if AUTH_DISABLED and deployed:
         raise RuntimeError("AUTH_DISABLED=true is for local development only; refusing to start on a deployment")
 
 
@@ -122,8 +133,23 @@ app.add_route("/mcp", mcp_server.endpoint, include_in_schema=False)
 
 @app.get("/")
 async def root():
-    """Health check endpoint"""
+    """Liveness: the process is serving requests (no database call)"""
     return {
         "service": "resumeai-backend",
         "time": datetime.utcnow().isoformat()
     }
+
+
+HEALTH_PING_TIMEOUT = 3  # seconds
+
+
+@app.get("/health", include_in_schema=False)
+async def health():
+    """Readiness: 200 when MongoDB answers a ping in time, 503 otherwise. No auth, no details."""
+    try:
+        ready = await asyncio.wait_for(ping_database(log_success=False), timeout=HEALTH_PING_TIMEOUT)
+    except Exception:  # timeout or driver error: not ready, never a 500
+        ready = False
+    if ready:
+        return {"status": "ok"}
+    return JSONResponse({"status": "unavailable"}, status_code=503)
