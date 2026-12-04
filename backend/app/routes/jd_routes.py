@@ -112,7 +112,7 @@ async def generate_description(body: GenerateDescriptionRequest, user: AuthUser 
     acc = await access(user)
     require_action(acc, "job.create")
     rate_limit(user.uid, "ai")
-    await use_quota(acc["org_id"], "ai_call", feature="jd_generation")
+    await use_quota(acc["org_id"], "ai_call", feature="jd_generation", user=user)
     try:
         raw = await _call_groq(SYSTEM, _build_prompt(body), temperature=0.5)
     except AIServiceUnavailable:
