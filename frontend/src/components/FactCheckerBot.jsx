@@ -1,8 +1,11 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useId } from 'react';
 import { Send, Bot, X, Loader2 } from 'lucide-react';
 import { factCheck } from '../services/jobService';
 import { cn } from '../lib/utils';
 import { IconButton } from './common';
+
+// Same limit as FactCheckRequest.message in backend/app/routes/fact_checker_routes.py
+const MAX_MESSAGE = 2000;
 
 const SUGGESTIONS = ['Is their most recent role verified?', 'Do their GitHub projects match the resume?', 'Which resume claims have no supporting evidence?'];
 
@@ -14,6 +17,7 @@ const FactCheckerBot = ({ candidateId, candidateName, onClose, showHeader = true
   const [isTyping, setIsTyping] = useState(false);
   const messagesEndRef = useRef(null);
   const inputRef = useRef(null);
+  const countId = useId();
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -23,19 +27,23 @@ const FactCheckerBot = ({ candidateId, candidateName, onClose, showHeader = true
 
   const send = async (text) => {
     const userMsg = text.trim();
-    if (!userMsg || isTyping) return;
+    if (!userMsg || userMsg.length > MAX_MESSAGE || isTyping) return;
     setMessages((prev) => [...prev, { role: 'user', text: userMsg }]);
-    setInputValue('');
     setIsTyping(true);
     try {
       const data = await factCheck(candidateId, userMsg, candidateName);
       setMessages((prev) => [...prev, { role: 'assistant', text: data.response, condition: data.condition }]);
+      // Clear the draft only once the check went through (and only if it wasn't edited meanwhile)
+      setInputValue((current) => (current.trim() === userMsg ? '' : current));
     } catch (err) {
       setMessages((prev) => [...prev, { role: 'assistant', error: true, text: err.message }]);
     } finally {
       setIsTyping(false);
     }
   };
+
+  const length = inputValue.trim().length;
+  const tooLong = length > MAX_MESSAGE;
 
   return (
     <div className="flex h-full w-full flex-1 flex-col bg-surface">
@@ -91,24 +99,33 @@ const FactCheckerBot = ({ candidateId, candidateName, onClose, showHeader = true
         <div ref={messagesEndRef} />
       </div>
 
-      <form className="flex shrink-0 items-center gap-2 border-t border-line p-3" onSubmit={(e) => { e.preventDefault(); send(inputValue); }}>
-        <input
-          ref={inputRef}
-          type="text"
-          value={inputValue}
-          onChange={(e) => setInputValue(e.target.value)}
-          placeholder="Ask about a claim…"
-          aria-label="Claim to verify"
-          className="h-10 flex-1 rounded-lg border border-line-strong bg-surface px-3 text-sm text-ink outline-none placeholder:text-ink-3 focus:border-primary focus:ring-2 focus:ring-primary/20"
-        />
-        <button
-          type="submit"
-          aria-label="Send"
-          disabled={!inputValue.trim() || isTyping}
-          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary text-white transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          <Send className="h-4 w-4" aria-hidden="true" />
-        </button>
+      <form className="shrink-0 border-t border-line p-3" onSubmit={(e) => { e.preventDefault(); send(inputValue); }}>
+        <div className="flex items-center gap-2">
+          <input
+            ref={inputRef}
+            type="text"
+            value={inputValue}
+            onChange={(e) => setInputValue(e.target.value)}
+            placeholder="Ask about a claim…"
+            aria-label="Claim to verify"
+            aria-invalid={tooLong}
+            aria-describedby={countId}
+            className="h-10 flex-1 rounded-lg border border-line-strong bg-surface px-3 text-sm text-ink outline-none placeholder:text-ink-3 focus:border-primary focus:ring-2 focus:ring-primary/20"
+          />
+          <button
+            type="submit"
+            aria-label="Send"
+            disabled={!inputValue.trim() || tooLong || isTyping}
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary text-white transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <Send className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+        <p id={countId} className={cn('mt-1.5 text-right text-xs', tooLong ? 'text-danger' : 'text-ink-3')}>
+          {tooLong
+            ? `${length.toLocaleString()} / ${MAX_MESSAGE.toLocaleString()} characters. Shorten your question to send it.`
+            : `${length.toLocaleString()} / ${MAX_MESSAGE.toLocaleString()}`}
+        </p>
       </form>
     </div>
   );
