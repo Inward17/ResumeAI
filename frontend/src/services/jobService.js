@@ -278,8 +278,8 @@ export const uploadResumes = async (jobId, files, onProgress) => {
 };
 
 /** Resume processing progress (GET /api/v1/jobs/:id/tasks) */
-export const getJobTasks = async (jobId) => {
-    const response = await apiFetch(`/api/v1/jobs/${jobId}/tasks`);
+export const getJobTasks = async (jobId, { signal } = {}) => {
+    const response = await apiFetch(`/api/v1/jobs/${jobId}/tasks`, { signal });
     if (!response.ok) throw new Error('Failed to fetch processing status');
     return response.json();
 };
@@ -496,8 +496,8 @@ const transformProject = (p) => ({
 });
 
 /** Discovered projects and the latest review (GET /api/v1/jobs/:jobId/candidates/:candidateId/project-reviews) */
-export const getProjectReviews = async (jobId, candidateId) => {
-    const response = await apiFetch(`/api/v1/jobs/${jobId}/candidates/${candidateId}/project-reviews`);
+export const getProjectReviews = async (jobId, candidateId, { signal } = {}) => {
+    const response = await apiFetch(`/api/v1/jobs/${jobId}/candidates/${candidateId}/project-reviews`, { signal });
     if (!response.ok) throw new Error('Could not load project reviews');
     const d = await response.json();
     return {

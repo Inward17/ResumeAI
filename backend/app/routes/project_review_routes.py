@@ -12,13 +12,14 @@ import os
 from datetime import datetime, timedelta
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 
 from app.auth import AuthUser, get_current_user, require_job_action, require_job_owner
 from app.database import db
 from app.org import ensure_org
 from app.services.quota import rate_limit, refund_quota, use_quota
 from app.services.project_reviews import discovery, review, visit
+from app.utils.http_cache import etag_json
 
 logger = logging.getLogger(__name__)
 
@@ -79,19 +80,20 @@ def _public_state(state: dict | None, job_id: str) -> dict | None:
 
 
 @router.get("/{job_id}/candidates/{candidate_id}/project-reviews")
-async def get_project_reviews(job_id: str, candidate_id: str, job: dict = Depends(require_job_owner)):
+async def get_project_reviews(job_id: str, candidate_id: str, request: Request, job: dict = Depends(require_job_owner)):
+    """Polled every few seconds while a review runs; unchanged polls get an empty 304."""
     candidate, verification = await _context(job_id, candidate_id)
     projects = discovery.all_projects(candidate, verification)
     selected = {p["id"] for p in discovery.select(projects, job, max_projects())}
     state = candidate.get("project_review")
-    return {
+    return etag_json(request, {
         "firecrawl_configured": visit.configured(),
         "max_projects": max_projects(),
         "max_pages": visit.max_pages(),
         "projects": [{**p, "selected": p["id"] in selected} for p in projects],
         "review": _public_state(state, job_id),
         "discrepancies": review.discrepancies((state or {}).get("projects")),
-    }
+    })
 
 
 @router.post("/{job_id}/candidates/{candidate_id}/project-reviews", status_code=202)

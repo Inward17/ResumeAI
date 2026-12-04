@@ -7,6 +7,7 @@ import { Button, Tag } from './common';
 import { getProjectReviews, startProjectReviews } from '../services/jobService';
 import { usePermissions } from '../lib/permissions';
 import { Skeleton, SkeletonRegion } from './ui/skeleton';
+import usePolling from '../hooks/usePolling';
 
 const STEP = { queued: 'Queued', visiting: 'Visiting the site…', reviewing: 'AI is reviewing…', done: 'Done', failed: 'Failed' };
 const SITE = {
@@ -32,25 +33,38 @@ export const useProjectReviews = (jobId, candidateId) => {
   // The dossier is reused across candidates: drop answers for one no longer shown
   const current = useRef('');
   current.current = `${jobId}/${candidateId}`;
+  const fetchReviews = useCallback(async (signal) => {
+    const key = `${jobId}/${candidateId}`;
+    const result = await getProjectReviews(jobId, candidateId, { signal });
+    if (current.current !== key) return null;
+    setData(result);
+    setError(null);
+    return result;
+  }, [jobId, candidateId]);
   const load = useCallback(async () => {
     const key = `${jobId}/${candidateId}`;
     try {
-      const result = await getProjectReviews(jobId, candidateId);
-      if (current.current !== key) return;
-      setData(result);
-      setError(null);
+      await fetchReviews();
     } catch (e) {
       if (current.current === key) setError(e.message);
     }
-  }, [jobId, candidateId]);
+  }, [jobId, candidateId, fetchReviews]);
 
   useEffect(() => { setData(null); setError(null); if (jobId && candidateId) load(); }, [jobId, candidateId, load]);
   const running = data?.review?.status === 'running';
-  useEffect(() => {
-    if (!running) return undefined;
-    const t = setInterval(load, 3000);
-    return () => clearInterval(t);
-  }, [running, load]);
+  // While a review runs: back off when nothing changed, stop once it is no longer running
+  const pollReview = useCallback(async (signal) => {
+    const key = `${jobId}/${candidateId}`;
+    let result;
+    try {
+      result = await fetchReviews(signal);
+    } catch (e) {
+      if (!signal.aborted && current.current === key) setError(e.message);
+      throw e; // the hook waits longer and tries again
+    }
+    return result?.review?.status === 'running' ? JSON.stringify(result.review) : null;
+  }, [jobId, candidateId, fetchReviews]);
+  usePolling(pollReview, { enabled: running, immediate: false });
   return { data, error, setError, load };
 };
 

@@ -69,6 +69,8 @@ _INDEXES = [
     ("tasks", [("task_id", ASCENDING)], {"unique": True}),
     ("tasks", [("status", ASCENDING), ("created_at", ASCENDING)], {}),
     ("tasks", [("job_id", ASCENDING), ("created_at", DESCENDING)], {}),
+    # Covers the per-status counts the progress poll runs (GET /jobs/{id}/tasks)
+    ("tasks", [("job_id", ASCENDING), ("status", ASCENDING)], {}),
     ("candidates", [("candidate_id", ASCENDING)], {"unique": True}),
     ("candidates", [("parsed.personal_info.full_name", ASCENDING), ("parsed.personal_info.phone_number", ASCENDING)], {}),
     ("applications", [("job_id", ASCENDING), ("candidate_id", ASCENDING)], {"unique": True}),

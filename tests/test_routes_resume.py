@@ -4,7 +4,7 @@ Tests for resume routes — upload, candidates, helper functions.
 import pytest
 from unittest.mock import patch, AsyncMock, MagicMock
 from io import BytesIO
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from tests.conftest import create_owned_job
 
@@ -129,6 +129,36 @@ class TestJobTasks:
         counts = resp.json()["counts"]
         assert counts == {"queued": 1, "processing": 2, "done": 3, "failed": 1, "total": 7}
         assert len(resp.json()["tasks"]) == 7
+
+    async def test_unchanged_poll_gets_304(self, client, mock_db, owned_job_id):
+        await mock_db.tasks.insert_one({"task_id": "t1", "job_id": owned_job_id, "status": "queued",
+                                        "original_filename": "r1.pdf", "created_at": datetime.utcnow()})
+        url = f"/api/v1/jobs/{owned_job_id}/tasks"
+        first = await client.get(url)
+        etag = first.headers["etag"]
+        assert first.status_code == 200 and etag.startswith('W/"')
+        assert "no-cache" in first.headers["cache-control"]
+
+        same = await client.get(url, headers={"If-None-Match": etag})
+        assert same.status_code == 304 and same.content == b"" and same.headers["etag"] == etag
+
+        await mock_db.tasks.update_one({"task_id": "t1"}, {"$set": {"status": "done"}})
+        changed = await client.get(url, headers={"If-None-Match": etag})
+        assert changed.status_code == 200 and changed.headers["etag"] != etag
+        assert changed.json()["counts"]["done"] == 1
+
+    async def test_waiting_letter_expiry_only_runs_when_one_waits(self, client, mock_db, owned_job_id):
+        from app.services import cover_letter_service as cl
+        url = f"/api/v1/jobs/{owned_job_id}/tasks"
+        with patch.object(cl, "expire_waiting_letters", AsyncMock()) as expire:
+            await client.get(url)
+            expire.assert_not_called()
+        old = datetime.utcnow() - timedelta(minutes=10)
+        await mock_db.tasks.insert_one({"task_id": "l1", "job_id": owned_job_id, "status": cl.PENDING,
+                                        "original_filename": "letter.txt", "created_at": old})
+        body = (await client.get(url)).json()
+        # Nothing in flight: the stranded letter is released and counted as unpaired
+        assert body["unpaired_cover_letters"] == 1 and body["counts"]["done"] == 1
 
 
 # ============================================================================
