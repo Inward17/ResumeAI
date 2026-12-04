@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowRight, CalendarPlus } from 'lucide-react';
+import { ArrowRight, CalendarPlus, Trash2 } from 'lucide-react';
 import Modal from './Modal';
 import { CANDIDATE_STATUSES } from '../lib/statuses';
 import { DEFAULT_PREFERENCES } from '../lib/preferences';
@@ -8,7 +8,7 @@ import CandidateDossier from './CandidateDossier';
 import { ScheduleDialog } from './Scheduling';
 import { usePermissions } from '../lib/permissions';
 
-const CandidateModal = ({ open, candidate, job, prefs = DEFAULT_PREFERENCES, onClose, onStatusUpdate, onTakeInterview, onScheduled }) => {
+const CandidateModal = ({ open, candidate, job, prefs = DEFAULT_PREFERENCES, onClose, onStatusUpdate, onTakeInterview, onScheduled, onRemove }) => {
   const [scheduling, setScheduling] = useState(false);
   const { can } = usePermissions();
   if (!candidate) return null;
@@ -30,6 +30,11 @@ const CandidateModal = ({ open, candidate, job, prefs = DEFAULT_PREFERENCES, onC
             </Select>
           </div>
           <div className="flex flex-wrap items-center gap-3">
+            {onRemove && can('candidate.delete') && (
+              <Button variant="danger-outline" onClick={() => onRemove(candidate)}>
+                <Trash2 aria-hidden="true" /> Remove candidate
+              </Button>
+            )}
             {job && can('candidate.status') && (
               <Button variant="secondary" onClick={() => setScheduling(true)}>
                 <CalendarPlus aria-hidden="true" /> Schedule interview

@@ -21,7 +21,7 @@ export const AuthContext = createContext(null);
 // Local testing only: skip sign-in and act as the backend's AUTH_DISABLED user.
 // import.meta.env.DEV is false in production builds, so this never ships.
 const AUTH_BYPASS = import.meta.env.DEV && import.meta.env.VITE_AUTH_DISABLED === 'true';
-const DEV_USER = { uid: 'dev-user', email: 'dev@localhost', displayName: 'Local Developer', photoURL: null };
+const DEV_USER = { uid: 'dev-user', email: 'dev@localhost', emailVerified: true, displayName: 'Local Developer', photoURL: null };
 
 export const AuthProvider = ({ children }) => {
     const [user, setUser] = useState(AUTH_BYPASS ? DEV_USER : null);
@@ -114,6 +114,28 @@ export const AuthProvider = ({ children }) => {
         }
     };
 
+    // Email/password accounts must verify their address before AI screening (backend returns 403)
+    const resendVerification = async () => {
+        try {
+            await sendEmailVerification(auth.currentUser);
+            return { success: true };
+        } catch (error) {
+            return { success: false, error: getErrorMessage(error.code) };
+        }
+    };
+
+    // After clicking the link: reload the profile and force a new ID token so the backend sees email_verified
+    const refreshVerification = async () => {
+        try {
+            await auth.currentUser.reload();
+            if (auth.currentUser.emailVerified) await auth.currentUser.getIdToken(true);
+            setProfileVersion(v => v + 1);
+            return { success: true, verified: auth.currentUser.emailVerified };
+        } catch (error) {
+            return { success: false, error: getErrorMessage(error.code) };
+        }
+    };
+
     // Helper function to get user-friendly error messages
     const getErrorMessage = (errorCode) => {
         switch (errorCode) {
@@ -152,7 +174,9 @@ export const AuthProvider = ({ children }) => {
         loginWithGoogle,
         logout,
         resetPassword,
-        updateDisplayName
+        updateDisplayName,
+        resendVerification,
+        refreshVerification
     };
 
     return (

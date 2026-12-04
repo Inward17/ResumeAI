@@ -121,7 +121,8 @@ TEST_USER_UID = "test-user"
 @pytest.fixture()
 def test_user():
     from app.auth import AuthUser
-    return AuthUser(uid=TEST_USER_UID, email="tester@example.com", name="Test User", provider="google.com")
+    return AuthUser(uid=TEST_USER_UID, email="tester@example.com", email_verified=True, name="Test User",
+                    provider="google.com")
 
 
 @pytest.fixture()

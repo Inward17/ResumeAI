@@ -9,6 +9,7 @@ import ConfigMissing from "./components/ConfigMissing";
 import Home from "./components/Home";
 import Sidebar from "./components/Sidebar";
 import TopNavbar from "./components/TopNavbar";
+import VerifyEmailBanner from "./components/auth/VerifyEmailBanner";
 import { Toaster } from "./components/ui/toaster";
 import { PageSkeleton } from "./components/ui/skeleton";
 
@@ -42,6 +43,7 @@ function AppLayout() {
       <Sidebar />
       <div className="relative order-first flex min-h-0 min-w-0 flex-1 flex-col md:order-none">
         <TopNavbar />
+        <VerifyEmailBanner />
         <main id="main" ref={mainRef} className="flex-1 overflow-y-auto">
           <div key={pathname} className="h-full animate-fade-in">
             <Suspense fallback={<PageSkeleton />}>

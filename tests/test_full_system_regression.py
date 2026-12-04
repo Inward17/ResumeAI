@@ -430,10 +430,11 @@ class TestSkillMatchingPipeline:
             required_skills=[],
             parsed={"skills": "Python"},
         )
-        assert result == {"skill_scores": [], "jd_match_score": 0.0}
+        # None = not available, never 0 (issue #93)
+        assert result == {"skill_scores": [], "jd_match_score": None}
 
-    async def test_pipeline_failure_returns_zeroed(self):
-        """Pipeline must return zeroed results on internal failure (never crash)."""
+    async def test_pipeline_failure_returns_no_score(self):
+        """Pipeline must return no score on internal failure (never crash)."""
         from app.services.skill_matching.pipeline import run_unified_skill_scoring
 
         with patch(
@@ -445,7 +446,7 @@ class TestSkillMatchingPipeline:
                 parsed={"skills": "Python"},
             )
             assert result["skill_scores"] == []
-            assert result["jd_match_score"] == 0.0
+            assert result["jd_match_score"] is None
 
 
 # ═══════════════════════════════════════════════════════════════════

@@ -3,6 +3,7 @@ Settings > AI and Integrations: per-workspace provider keys (app/services/provid
 per-feature AI usage and history (app/services/quota.py, GET /api/org/ai-usage).
 All provider HTTP calls go to an httpx.MockTransport.
 """
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -12,6 +13,8 @@ from fastapi import HTTPException
 
 PROVIDER_ENVS = ("GEMINI_API_KEY", "GROQ_API_KEY", "FIRECRAWL_API_KEY", "GITHUB_TOKEN", "APIFY_TOKEN", "COMPOSIO_API_KEY")
 WS_KEY = "ws-key-1234567890-abcd"
+# A signed-in person with a verified email (use_quota checks it)
+VERIFIED = SimpleNamespace(org_id=None, email_verified=True)
 
 
 @pytest.fixture(autouse=True)
@@ -193,10 +196,10 @@ class TestAiUsage:
     async def test_feature_counters_increment_and_roll_back_at_limit(self, mock_db, monkeypatch):
         from app.services.quota import use_quota
         monkeypatch.setenv("QUOTA_AI_CALLS_PER_DAY", "3")
-        await use_quota("o1", "ai_call", feature="fact_checker")
-        await use_quota("o1", "ai_call", 2, feature="project_reviews")
+        await use_quota("o1", "ai_call", feature="fact_checker", user=VERIFIED)
+        await use_quota("o1", "ai_call", 2, feature="project_reviews", user=VERIFIED)
         with pytest.raises(HTTPException):
-            await use_quota("o1", "ai_call", feature="fact_checker")
+            await use_quota("o1", "ai_call", feature="fact_checker", user=VERIFIED)
         doc = await mock_db.usage_quotas.find_one({"org_id": "o1"})
         assert doc["count"] == 3 and doc["features"] == {"fact_checker": 1, "project_reviews": 2}
 
@@ -204,9 +207,9 @@ class TestAiUsage:
         from app.services.quota import use_quota
         monkeypatch.setenv("QUOTA_AI_CALLS_PER_DAY", "50")
         org_id = await _org_id(client, mock_db)
-        await use_quota(org_id, "ai_call", feature="interview_questions")
-        await use_quota(org_id, "resume_upload", 4, feature="resume_parsing")
-        await use_quota("someone-else", "ai_call", feature="fact_checker")
+        await use_quota(org_id, "ai_call", feature="interview_questions", user=VERIFIED)
+        await use_quota(org_id, "resume_upload", 4, feature="resume_parsing", user=VERIFIED)
+        await use_quota("someone-else", "ai_call", feature="fact_checker", user=VERIFIED)
 
         data = (await client.get("/api/org/ai-usage")).json()
         assert data["today"]["ai_call"] == {"used": 1, "limit": 50, "label": "AI calls"}

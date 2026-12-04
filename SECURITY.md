@@ -16,8 +16,10 @@ Flag any change that breaks these rules. Severity guidance is in [AGENTS.md](AGE
 
 - Every API route requires `get_current_user`, applied to the routers in `backend/app/main.py`. A new router must be included the same way.
 - The only exceptions are the `public_router`s in `main.py`: the OAuth callback (`/api/integrations/oauth/callback/…`, authenticated by its HMAC-signed, expiring, single-use `state`) and the candidate's scheduling page (`/api/public/schedule/{token}`, by a random token stored only as a hash, expiring and single-use). Both are rate-limited per IP, and the scheduling page returns only the job title, workspace name, interviewer names and slot times. Anything added to a public router needs the same justification.
+- `GET /` (liveness) and `GET /health` (readiness: pings MongoDB) have no auth and return only a status word: no version, configuration or error details.
+- Per-IP rate limits use the address uvicorn reports. Only proxies listed in `FORWARDED_ALLOW_IPS` may set it through `X-Forwarded-For`; never set it to `*` (clients could then choose their IP). See docs/DEPLOYMENT.md.
 - ID tokens must keep being verified for signature, issuer, audience and expiry (`backend/app/auth.py`).
-- `AUTH_DISABLED` is for local development only. `VITE_AUTH_DISABLED` must stay gated on `import.meta.env.DEV`, so production bundles never contain the bypass.
+- `AUTH_DISABLED` is for local development only. `check_auth_disabled_allowed()` in `main.py` refuses it on hosting platforms (their environment variables), on port 7860 and with `ENVIRONMENT`/`APP_ENV=production`; extend that list for new hosts. `VITE_AUTH_DISABLED` must stay gated on `import.meta.env.DEV`, so production bundles never contain the bypass.
 
 ### Workspace isolation
 
@@ -33,13 +35,13 @@ Flag any change that breaks these rules. Severity guidance is in [AGENTS.md](AGE
 
   | Role (stored value) | Sees | May also |
   |---|---|---|
-  | Owner, Admin, Recruiter (`member`) | every job in the workspace | create, edit and delete jobs, set hiring teams, upload resumes, change status, re-verify, attach cover letters, run AI checks |
+  | Owner, Admin, Recruiter (`member`) | every job in the workspace | create, edit and delete jobs, set hiring teams, upload resumes, remove candidates, change status, re-verify, attach cover letters, run AI checks |
   | Hiring manager (`hiring_manager`) | jobs whose `team_uids` include them | change status, run AI checks (project reviews, cover letter analysis) |
   | Interviewer (`interviewer`) | jobs whose `team_uids` include them | nothing beyond viewing |
 
   Every role can view candidates, generate interview questions, submit evaluations and use the fact checker on the jobs it sees.
 - Job queries for listings must use `job_filter(access(user))`, so hiring managers and interviewers never see unassigned jobs, in lists or aggregates. Routes that change something use `require_job_action("<action>")`; an unassigned job is a 404, a job the role may see but not change is a 403.
-- Workspace API keys always act with Recruiter (`member`) rights, whatever the creator's current role; they stop working when the creator leaves.
+- Workspace API keys always act with Recruiter (`member`) rights, whatever the creator's current role; they stop working when the creator leaves. They can't remove candidates or schedule interviews.
 - The workspace owner can't be removed or demoted.
 - Invites must stay random, expiring, single-use and bound to the invited email address: accepting needs a signed-in account with that address.
 
@@ -67,6 +69,7 @@ Resumes, and everything fetched about a candidate (GitHub repositories, READMEs,
 
 - Don't log resume contents or contact details. Log candidate ids instead.
 - Deleting a job must also remove its applications and evaluations.
+- Removing a candidate from a job (`DELETE /api/v1/jobs/{job_id}/candidates/{candidate_id}`, `candidate.delete`) must remove everything stored for that application, and the candidate's resume and verification data once no job holds them. It is permanent, so workspace API keys can't call it, even though they otherwise act with Recruiter rights.
 - Candidate data sent to a new third-party service, or stored in new browser storage, needs a stated reason in the pull request.
 - Test data and fixtures must be fictional (`example.com` addresses).
 
