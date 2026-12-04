@@ -80,13 +80,15 @@ async def run_unified_skill_scoring(
     Returns:
         {
             "skill_scores":   List[Dict],  # per-skill results
-            "jd_match_score": float,       # 0–10
+            "jd_match_score": float | None,  # 0–10, None = not available
         }
 
-    This function is failure-safe: any internal exception returns zeroed
+    This function is failure-safe: any internal exception returns empty
     results so the application creation flow is never interrupted.
+    jd_match_score is None (not 0) when the job has no skills or scoring
+    could not run: "not available" is not "no match".
     """
-    _empty = {"skill_scores": [], "jd_match_score": 0.0}
+    _empty = {"skill_scores": [], "jd_match_score": None}
 
     # Score required + preferred skills once each, keeping order
     all_skills = list(dict.fromkeys((required_skills or []) + (preferred_skills or [])))
@@ -118,12 +120,11 @@ async def run_unified_skill_scoring(
         skill_scores = await score_all_skills(all_skills, section_embeddings, section_texts)
 
         # ── Step 4: aggregate ───────────────────────────────────────────────
-        if skill_scores:
-            jd_match_score = round(
-                sum(s["score"] for s in skill_scores) / len(skill_scores), 2
-            )
-        else:
-            jd_match_score = 0.0
+        if not skill_scores:
+            return _empty
+        jd_match_score = round(
+            sum(s["score"] for s in skill_scores) / len(skill_scores), 2
+        )
 
         logger.info(
             "skill_matching: scored %d skills → jd_match_score=%.2f",

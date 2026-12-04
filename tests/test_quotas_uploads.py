@@ -5,6 +5,7 @@ rate limits) and 8 (upload handling).
 import asyncio
 import os
 from io import BytesIO
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -14,6 +15,7 @@ from starlette.datastructures import UploadFile
 from tests.conftest import create_owned_job
 
 PDF = b"%PDF-1.4 resume"
+VERIFIED = SimpleNamespace(org_id=None, email_verified=True)
 
 
 def _pdfs(n):
@@ -25,16 +27,16 @@ class TestQuota:
     async def test_quota_allows_up_to_limit_then_429(self, mock_db, monkeypatch):
         from app.services.quota import use_quota
         monkeypatch.setenv("QUOTA_AI_CALLS_PER_DAY", "2")
-        await use_quota("org1", "ai_call")
-        await use_quota("org1", "ai_call")
+        await use_quota("org1", "ai_call", user=VERIFIED)
+        await use_quota("org1", "ai_call", user=VERIFIED)
         with pytest.raises(HTTPException) as exc:
-            await use_quota("org1", "ai_call")
+            await use_quota("org1", "ai_call", user=VERIFIED)
         assert exc.value.status_code == 429
         assert "300" not in exc.value.detail and "2 AI calls" in exc.value.detail
         assert "resets at 00:00 UTC" in exc.value.detail
         # The rejected call is not counted, and other workspaces are unaffected
         assert (await mock_db.usage_quotas.find_one({"org_id": "org1"}))["count"] == 2
-        await use_quota("org2", "ai_call")
+        await use_quota("org2", "ai_call", user=VERIFIED)
 
     async def test_upload_quota_counts_files(self, client, mock_db, owned_job_id, monkeypatch):
         monkeypatch.setenv("QUOTA_RESUME_UPLOADS_PER_DAY", "3")
@@ -52,6 +54,14 @@ class TestQuota:
             assert (await client.post("/api/fact-checker/c1", json={"message": "hi"})).status_code == 200
             resp = await client.post("/api/fact-checker/c1", json={"message": "hi"})
         assert resp.status_code == 429 and "AI calls" in resp.json()["detail"]
+
+    async def test_fact_checker_invalid_input_uses_no_quota(self, client, mock_db, owned_job_id, monkeypatch):
+        """Empty, whitespace-only, or oversized prompts must fail before charging AI quota."""
+        monkeypatch.setenv("QUOTA_AI_CALLS_PER_DAY", "1")
+        await mock_db.applications.insert_one({"job_id": owned_job_id, "candidate_id": "c1"})
+        assert (await client.post("/api/fact-checker/c1", json={"message": "   "})).status_code == 400
+        assert (await client.post("/api/fact-checker/c1", json={"message": "a" * 2001})).status_code == 422
+        assert await mock_db.usage_quotas.count_documents({}) == 0
 
     async def test_cached_interview_questions_use_no_quota(self, client, mock_db, owned_job_id, monkeypatch):
         monkeypatch.setenv("QUOTA_AI_CALLS_PER_DAY", "0")

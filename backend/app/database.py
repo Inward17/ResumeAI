@@ -45,11 +45,12 @@ async def get_db():
     return db
 
 
-async def ping_database() -> bool:
-    """Check connectivity at startup so a bad MONGO_URL is reported immediately."""
+async def ping_database(log_success: bool = True) -> bool:
+    """Check connectivity at startup so a bad MONGO_URL is reported immediately (also used by /health)."""
     try:
         await client.admin.command("ping")
-        logger.info("Connected to MongoDB database '%s'", DB_NAME)
+        if log_success:
+            logger.info("Connected to MongoDB database '%s'", DB_NAME)
         return True
     except PyMongoError as exc:
         logger.error("Could not connect to MongoDB (%s): %s", _redacted_url(MONGO_URL), exc)

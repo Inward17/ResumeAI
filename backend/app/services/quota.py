@@ -2,6 +2,9 @@
 Per-workspace daily quotas (MongoDB) and a per-user request rate limit (memory)
 for the routes that spend money on external APIs: resume uploads (Gemini) and
 AI calls (Groq interview questions and fact checks).
+
+Every route that spends a quota goes through ``use_quota``, so it is also where
+unverified email/password accounts are stopped (``require_verified_email``).
 """
 import os
 import time
@@ -29,11 +32,26 @@ def quota_limit(kind: str) -> int:
     return int(os.getenv(env, str(default)))
 
 
-async def use_quota(org_id: str, kind: str, amount: int = 1, feature: str = None):
+VERIFY_EMAIL_DETAIL = "Verify your email address before using AI screening features."
+
+
+def require_verified_email(user) -> None:
+    """403 for a person signed in with an unverified email address.
+
+    Workspace API keys (``user.org_id`` set) pass: only verified owners/admins can create them.
+    AUTH_DISABLED's dev user and Google sign-ins carry email_verified=True.
+    """
+    if user.org_id is None and not user.email_verified:
+        raise HTTPException(403, VERIFY_EMAIL_DETAIL)
+
+
+async def use_quota(org_id: str, kind: str, amount: int = 1, feature: str = None, *, user):
     """Count ``amount`` against the workspace's limit for today (UTC); 429 if it would go over.
 
+    ``user`` is the caller; an unverified email gets 403 before anything is counted.
     ``feature`` (e.g. "fact_checker") is also counted in the same daily doc, for usage by feature.
     """
+    require_verified_email(user)
     label = QUOTAS[kind][2]
     limit = quota_limit(kind)
     now = datetime.now(timezone.utc)
