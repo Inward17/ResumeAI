@@ -5,7 +5,7 @@ Uses Groq API, caches results in the applications collection.
 from fastapi import APIRouter, Depends, HTTPException
 from app.auth import AuthUser, get_current_user, require_job_action
 from app.org import ensure_org
-from app.services.quota import rate_limit, use_quota
+from app.services.quota import rate_limit, refund_quota, use_quota
 from bson import ObjectId
 
 from app.database import db
@@ -66,14 +66,19 @@ async def get_interview_questions(job_id: str, candidate_id: str, regenerate: bo
 
     # ── 3. Generate questions via Groq ───────────────────────────────────
     # Only uncached requests reach Groq, so only they count against the daily quota
-    await use_quota(await ensure_org(user), "ai_call", feature="interview_questions", user=user)
+    org_id = await ensure_org(user)
+    await use_quota(org_id, "ai_call", feature="interview_questions", user=user)
     print(f"[InterviewQ] Generating questions for candidate={candidate_id}, job={job_id}...")
-    questions = await generate_interview_questions(
-        job=dict(job),
-        candidate=dict(candidate),
-        verification=dict(verification) if verification else None,
-        cover_letter=letter.get("analysis") if letter_at else None,
-    )
+    try:
+        questions = await generate_interview_questions(
+            job=dict(job),
+            candidate=dict(candidate),
+            verification=dict(verification) if verification else None,
+            cover_letter=letter.get("analysis") if letter_at else None,
+        )
+    except Exception:
+        await refund_quota(org_id, "ai_call", feature="interview_questions")
+        raise
 
     if questions:
         # ── 4. Cache on the existing application (never create one) ──────
@@ -84,4 +89,5 @@ async def get_interview_questions(job_id: str, candidate_id: str, regenerate: bo
         print(f"[InterviewQ] ✅ Cached {len(questions)} questions for {candidate_id}")
         return {"status": "success", "questions": questions, "cached": False, "stale": False}
     # No made-up fallback: the interviewer should know the AI part isn't working
+    await refund_quota(org_id, "ai_call", feature="interview_questions")
     raise HTTPException(503, "The AI service is down, so interview questions can't be generated right now. Try again later.")

@@ -17,7 +17,7 @@ from app.routes.evaluation_routes import EARLY_STATUSES
 from app.services import scorecards as sc
 from app.services.cover_letter_service import _parse_json
 from app.services.fact_checker_service import AIServiceUnavailable, _call_groq
-from app.services.quota import rate_limit, use_quota
+from app.services.quota import rate_limit, refund_quota, use_quota
 
 router = APIRouter(prefix="/jobs", tags=["scorecards"])
 CARD = "/{job_id}/candidates/{candidate_id}/scorecards"
@@ -71,13 +71,16 @@ async def save_template(body: sc.TemplateIn, job: dict = Depends(require_job_act
 async def suggest_template(job: dict = Depends(require_job_action("job.edit")), user: AuthUser = Depends(get_current_user)):
     """AI draft of competencies and anchors from the job description. Not saved: the recruiter edits it first."""
     rate_limit(user.uid, "ai")
-    await use_quota(await ensure_org(user), "ai_call", feature="scorecards", user=user)
+    org_id = await ensure_org(user)
+    await use_quota(org_id, "ai_call", feature="scorecards", user=user)
     try:
         raw = await _call_groq(sc.SUGGEST_SYSTEM, sc.suggest_prompt(job), temperature=0.3)
         draft = sc.TemplateIn.model_validate(_parse_json(raw))
     except AIServiceUnavailable:
+        await refund_quota(org_id, "ai_call", feature="scorecards")
         raise HTTPException(503, AI_DOWN.format(what="a suggested scorecard"))
     except ValueError:  # bad JSON or a draft that fails TemplateIn (ValidationError is a ValueError)
+        await refund_quota(org_id, "ai_call", feature="scorecards")
         raise HTTPException(503, "The AI service returned an unusable draft. Try again, or write the scorecard yourself.")
     return {"competencies": [c.model_dump() for c in draft.competencies]}
 
@@ -209,14 +212,17 @@ async def evidence_brief(job_id: str, candidate_id: str, job: dict = Depends(req
     template, cards = await _summary_inputs(job_id, candidate_id, job, user.uid)
     if not any(c["status"] == "submitted" for c in cards):
         raise HTTPException(409, "No submitted scorecards to summarise yet")
-    await use_quota(await ensure_org(user), "ai_call", feature="scorecards", user=user)
+    org_id = await ensure_org(user)
+    await use_quota(org_id, "ai_call", feature="scorecards", user=user)
     prompt, labels = sc.brief_prompt(template, cards)
     try:
         brief = sc.check_brief(_parse_json(await _call_groq(sc.BRIEF_SYSTEM, prompt, temperature=0.2)), labels)
     except AIServiceUnavailable:
+        await refund_quota(org_id, "ai_call", feature="scorecards")
         raise HTTPException(503, AI_DOWN.format(what="the evidence brief"))
     except ValueError:
         brief = None
     if not brief:
+        await refund_quota(org_id, "ai_call", feature="scorecards")
         raise HTTPException(503, "The AI service returned an unusable brief. Try again later.")
     return {"brief": brief}
