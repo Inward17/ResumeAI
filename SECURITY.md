@@ -16,9 +16,10 @@ Flag any change that breaks these rules. Severity guidance is in [AGENTS.md](AGE
 
 - Every API route requires `get_current_user`, applied to the routers in `backend/app/main.py`. A new router must be included the same way.
 - The only exceptions are the `public_router`s in `main.py`: the OAuth callback (`/api/integrations/oauth/callback/…`, authenticated by its HMAC-signed, expiring, single-use `state`) and the candidate's scheduling page (`/api/public/schedule/{token}`, by a random token stored only as a hash, expiring and single-use). Both are rate-limited per IP, and the scheduling page returns only the job title, workspace name, interviewer names and slot times. Anything added to a public router needs the same justification.
+- `GET /` (liveness) and `GET /health` (readiness: pings MongoDB) have no auth and return only a status word: no version, configuration or error details.
+- Per-IP rate limits use the address uvicorn reports. Only proxies listed in `FORWARDED_ALLOW_IPS` may set it through `X-Forwarded-For`; never set it to `*` (clients could then choose their IP). See docs/DEPLOYMENT.md.
 - ID tokens must keep being verified for signature, issuer, audience and expiry (`backend/app/auth.py`).
-- Only verified email addresses may spend hosted quotas (resume uploads, AI calls, verification). Every route that spends one calls `use_quota(..., user=user)` (`backend/app/services/quota.py`), which returns 403 for a signed-in person whose token has `email_verified` false, before anything is counted or run. This also applies when the workspace uses its own provider keys. Workspace API keys pass the check, so creating one requires a verified address too. A new quota-spending route must go through `use_quota`.
-- `AUTH_DISABLED` is for local development only. `VITE_AUTH_DISABLED` must stay gated on `import.meta.env.DEV`, so production bundles never contain the bypass.
+- `AUTH_DISABLED` is for local development only. `check_auth_disabled_allowed()` in `main.py` refuses it on hosting platforms (their environment variables), on port 7860 and with `ENVIRONMENT`/`APP_ENV=production`; extend that list for new hosts. `VITE_AUTH_DISABLED` must stay gated on `import.meta.env.DEV`, so production bundles never contain the bypass.
 
 ### Workspace isolation
 

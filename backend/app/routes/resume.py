@@ -723,12 +723,14 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
     skill_scores = scoring_result["skill_scores"]
     jd_match_score = scoring_result["jd_match_score"]
 
-    # FALLBACK: If embedding pipeline returned 0, use fuzzy keyword matcher
+    # FALLBACK: if the embedding pipeline couldn't score (None) or scored 0, use the
+    # fuzzy keyword matcher. A job with no skills keeps None: "not available", never 0
     all_skills = required_skills + preferred_skills
-    if jd_match_score == 0.0 and len(all_skills) > 0:
+    if not jd_match_score and all_skills:
         fallback_results = compute_skill_matches(all_skills, parsed_resume)
-        skill_scores = fallback_results
-        jd_match_score = round(sum(s["score"] for s in fallback_results) / len(all_skills), 2) if fallback_results else 0.0
+        if fallback_results:
+            skill_scores = fallback_results
+            jd_match_score = round(sum(s["score"] for s in fallback_results) / len(all_skills), 2)
 
     # ── Step 5: Save the application ──────────────────────────────────
     score_details = {
@@ -760,7 +762,7 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
     print(
         f"[APP] {'CREATED' if result.upserted_id else 'UPDATED'} application {candidate_id} → job {job_id} "
         f"| overall={overall_credibility} | github={github_verification_score}% "
-        f"| bonus={verification_bonus} | jd_match={jd_match_score:.2f}/10 | source={'verified' if match_score else 'unverified'}"
+        f"| bonus={verification_bonus} | jd_match={'n/a' if jd_match_score is None else f'{jd_match_score:.2f}/10'} | source={'verified' if match_score else 'unverified'}"
     )
 
 
