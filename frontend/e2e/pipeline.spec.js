@@ -1,0 +1,117 @@
+import { test, expect } from './fixtures.js';
+
+const names = (page) => page.locator('table tbody tr td:nth-child(2) button').allInnerTexts();
+// The phone list is in the DOM too (hidden at desktop width): scope row controls to the table
+const table = (page) => page.locator('table');
+const ring = (page, label) => page.getByText(label, { exact: true }).locator('..');
+
+test.beforeEach(async ({ page }) => {
+  await page.goto('/jobs/job-1');
+  await expect(page.getByRole('row', { name: /Asha Example/ })).toBeVisible();
+});
+
+test('lists candidates with scores; missing scores show "—", never 0%', async ({ page }) => {
+  const ben = page.getByRole('row', { name: /Ben Example/ });
+  await expect(ben.getByRole('img', { name: 'Role match: not available' })).toBeVisible();
+  await expect(ben.getByRole('img', { name: 'Credibility: not available' })).toBeVisible();
+  await expect(ben).not.toContainText('0%');
+
+  const cara = page.getByRole('row', { name: /Cara Example/ });
+  await expect(cara.getByRole('img', { name: 'Role match: 82%' })).toBeVisible();
+  await expect(cara.getByLabel('Needs manual review')).toBeVisible(); // 40 < 60
+
+  // Averages leave Ben out: (45 + 82) / 2 and (71 + 40) / 2, not divided by 3
+  await expect(ring(page, 'Top match')).toContainText('82%');
+  await expect(ring(page, 'Avg match')).toContainText('64%');
+  await expect(ring(page, 'Avg credibility')).toContainText('56%');
+  await expect(page.getByText(/Strong matches/).locator('..')).toContainText('1');
+  await expect(page.getByText('Need manual review').locator('..')).toContainText('1');
+});
+
+test('sorts by role match (unscored last), credibility and name', async ({ page }) => {
+  expect(await names(page)).toEqual(['Cara Example', 'Asha Example', 'Ben Example']);
+  await page.getByRole('button', { name: 'Credibility' }).click();
+  expect(await names(page)).toEqual(['Asha Example', 'Cara Example', 'Ben Example']);
+  await page.getByRole('button', { name: 'Candidate' }).click();
+  expect(await names(page)).toEqual(['Asha Example', 'Ben Example', 'Cara Example']);
+});
+
+test('filters by status and search', async ({ page }) => {
+  const filter = page.getByRole('tablist', { name: 'Filter by status' });
+  await filter.getByRole('tab', { name: /Shortlisted/ }).click();
+  expect(await names(page)).toEqual(['Ben Example']);
+  await filter.getByRole('tab', { name: /All/ }).click();
+
+  await page.getByRole('searchbox', { name: 'Search name or email' }).fill('cara@');
+  expect(await names(page)).toEqual(['Cara Example']);
+  await page.getByRole('searchbox').fill('nobody');
+  await expect(page.getByText('No matching candidates')).toBeVisible();
+  await page.getByRole('button', { name: 'Clear filters' }).click();
+  expect(await names(page)).toHaveLength(3);
+});
+
+test('changes status from the table and sends it to the API', async ({ page, api }) => {
+  await table(page).getByLabel('Status for Asha Example').selectOption('Shortlisted');
+  await expect(page.getByText('Moved to Shortlisted').first()).toBeVisible();
+  expect(api.calls).toContainEqual(expect.objectContaining({
+    method: 'PUT', path: '/api/v1/jobs/job-1/candidates/c-asha/status', body: { status: 'Shortlisted' },
+  }));
+});
+
+test('candidate modal: opens, shows "—" for missing scores, changes status, closes with focus back', async ({ page, api }) => {
+  const opener = table(page).getByRole('button', { name: 'Ben Example', exact: true });
+  await opener.click();
+  const dialog = page.getByRole('dialog', { name: 'Ben Example' });
+  await expect(dialog).toBeVisible();
+  await expect(page).toHaveURL(/candidate=c-ben/);
+
+  // Rings and the unscored skill: "—", not 0% or 0.0/10
+  await expect(dialog.getByText('Role match', { exact: true }).locator('..')).toContainText('—');
+  await expect(dialog.getByText('Credibility', { exact: true }).locator('..')).toContainText('—');
+  await expect(dialog.getByText('GitHub', { exact: true }).first().locator('..')).toContainText('—');
+  const skill = dialog.getByRole('listitem').filter({ hasText: 'Python' });
+  await expect(skill).toContainText('—');
+  await expect(skill).not.toContainText('0.0');
+  await expect(dialog).not.toContainText(/\b0%/);
+
+  // Focus is inside the dialog
+  expect(await dialog.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await expect(page).not.toHaveURL(/candidate=/);
+  await expect(opener).toBeFocused();
+
+  // Status change from the modal footer
+  await opener.click();
+  await dialog.getByLabel('Status').selectOption('Interview');
+  await expect(table(page).getByLabel('Status for Ben Example')).toHaveValue('Interview');
+  expect(api.calls).toContainEqual(expect.objectContaining({ method: 'PUT', body: { status: 'Interview' } }));
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await expect(dialog).toBeHidden();
+});
+
+test('candidate modal shows a real skill score', async ({ page }) => {
+  await table(page).getByRole('button', { name: 'Asha Example', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Asha Example' });
+  await expect(dialog.getByRole('listitem').filter({ hasText: 'PostgreSQL' })).toContainText('4.0/10');
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await expect(dialog).toBeHidden();
+});
+
+test('removes a candidate after confirming', async ({ page, api }) => {
+  await table(page).getByRole('button', { name: 'Remove Ben Example' }).click();
+  const confirm = page.getByRole('alertdialog', { name: /Remove Ben Example from this job/ });
+  await expect(confirm).toBeVisible();
+  await confirm.getByRole('button', { name: 'Remove candidate' }).click();
+  await expect(confirm).toBeHidden();
+  await expect(page.getByRole('row', { name: /Ben Example/ })).toHaveCount(0);
+  expect(api.calls).toContainEqual(expect.objectContaining({ method: 'DELETE', path: '/api/v1/jobs/job-1/candidates/c-ben' }));
+});
+
+test('cancelling the remove confirmation keeps the candidate', async ({ page, api }) => {
+  await table(page).getByRole('button', { name: 'Remove Ben Example' }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.getByRole('row', { name: /Ben Example/ })).toBeVisible();
+  expect(api.calls.some((c) => c.method === 'DELETE')).toBe(false);
+});
