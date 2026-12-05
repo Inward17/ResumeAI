@@ -38,7 +38,7 @@ unified_verification                      in parallel (asyncio.gather):
 scoring                                   per-skill evidence scores + JD match + credibility
         │                                  → `applications` (one per job × candidate)
         ▼
-GET /api/v1/jobs/{job_id}/tasks          progress the pipeline page polls (ETag: unchanged polls get 304)
+GET /api/v1/jobs/{job_id}/tasks          progress the pipeline page polls (no-store; polling backs off while nothing changes)
 GET /api/v1/jobs/{job_id}/candidates     ranked list (3 queries regardless of size)
 ```
 

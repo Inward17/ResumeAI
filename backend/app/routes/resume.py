@@ -6,7 +6,9 @@ import uuid
 from bson import ObjectId
 from typing import List, Dict, Any
 from datetime import datetime
-from fastapi import APIRouter, Depends, File, UploadFile, HTTPException, Request
+from fastapi import APIRouter, Depends, File, UploadFile, HTTPException
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
 from app.auth import AuthUser, get_current_user, require_job_action, require_job_owner
 from app.database import db
 from app.services.parser import parse_resume
@@ -15,7 +17,6 @@ from app.services.coding_profiles import detect_claims, extract_coding_profiles,
 from app.services import portfolios as portfolio_checks
 from app.services.project_reviews import from_resume as project_links_from_resume
 from app.utils.file_utils import read_file, content_matches_type
-from app.utils.http_cache import etag_json
 from app.services.quota import rate_limit, use_quota
 from app.org import ensure_org, reject_api_key
 from app.services.skill_matching.pipeline import run_unified_skill_scoring
@@ -902,10 +903,10 @@ async def _task_status_counts(job_id: str) -> dict:
 
 
 @router.get("/{job_id}/tasks", dependencies=[Depends(require_job_owner)])
-async def get_job_tasks(job_id: str, request: Request, limit: int = 200):
+async def get_job_tasks(job_id: str, limit: int = 200):
     """Processing progress for uploaded resumes (the frontend polls this).
 
-    Unchanged polls get an empty 304 (see etag_json).
+    no-store: the task list holds resume file names, which often carry the candidate's name.
     """
     by_status = await _task_status_counts(job_id)
     if by_status.get(cover_letter_service.PENDING):
@@ -931,13 +932,13 @@ async def get_job_tasks(job_id: str, request: Request, limit: int = 200):
          "error": 1, "created_at": 1, "completed_at": 1},
     ).sort("created_at", -1).to_list(length=min(max(limit, 1), 1000))
 
-    return etag_json(request, {
+    return JSONResponse(jsonable_encoder({
         "job_id": job_id,
         "counts": {**counts, "total": sum(counts.values())},
         # Included in "done"; these letters need attaching by hand
         "unpaired_cover_letters": by_status.get(cover_letter_service.UNPAIRED, 0),
         "tasks": recent,
-    })
+    }), headers={"Cache-Control": "no-store"})
 
 
 @router.put("/{job_id}/candidates/{candidate_id}/status", dependencies=[Depends(require_job_action("candidate.status"))])

@@ -528,6 +528,13 @@ export const getProjectReviews = async (jobId, candidateId, { signal } = {}) => 
     };
 };
 
+/** Review status and a version that changes as projects move on; polled while a review runs */
+export const getProjectReviewStatus = async (jobId, candidateId, { signal } = {}) => {
+    const response = await apiFetch(`/api/v1/jobs/${jobId}/candidates/${candidateId}/project-reviews/status`, { signal });
+    if (!response.ok) throw new Error('Could not load project reviews');
+    return response.json();
+};
+
 /** Start a review, or with retry re-run only the AI step (POST .../project-reviews) */
 export const startProjectReviews = async (jobId, candidateId, { retry = false } = {}) => {
     const response = await apiFetch(

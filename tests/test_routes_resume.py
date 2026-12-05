@@ -130,22 +130,13 @@ class TestJobTasks:
         assert counts == {"queued": 1, "processing": 2, "done": 3, "failed": 1, "total": 7}
         assert len(resp.json()["tasks"]) == 7
 
-    async def test_unchanged_poll_gets_304(self, client, mock_db, owned_job_id):
+    async def test_progress_is_never_cached_by_the_browser(self, client, mock_db, owned_job_id):
+        # Resume file names often carry the candidate's name
         await mock_db.tasks.insert_one({"task_id": "t1", "job_id": owned_job_id, "status": "queued",
                                         "original_filename": "r1.pdf", "created_at": datetime.utcnow()})
-        url = f"/api/v1/jobs/{owned_job_id}/tasks"
-        first = await client.get(url)
-        etag = first.headers["etag"]
-        assert first.status_code == 200 and etag.startswith('W/"')
-        assert "no-cache" in first.headers["cache-control"]
-
-        same = await client.get(url, headers={"If-None-Match": etag})
-        assert same.status_code == 304 and same.content == b"" and same.headers["etag"] == etag
-
-        await mock_db.tasks.update_one({"task_id": "t1"}, {"$set": {"status": "done"}})
-        changed = await client.get(url, headers={"If-None-Match": etag})
-        assert changed.status_code == 200 and changed.headers["etag"] != etag
-        assert changed.json()["counts"]["done"] == 1
+        r = await client.get(f"/api/v1/jobs/{owned_job_id}/tasks")
+        assert r.status_code == 200 and r.headers["cache-control"] == "no-store" and "etag" not in r.headers
+        assert r.json()["counts"]["queued"] == 1
 
     async def test_waiting_letter_expiry_only_runs_when_one_waits(self, client, mock_db, owned_job_id):
         from app.services import cover_letter_service as cl

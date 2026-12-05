@@ -4,7 +4,7 @@ import {
 } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Button, Tag } from './common';
-import { getProjectReviews, startProjectReviews } from '../services/jobService';
+import { getProjectReviewStatus, getProjectReviews, startProjectReviews } from '../services/jobService';
 import { usePermissions } from '../lib/permissions';
 import { Skeleton, SkeletonRegion } from './ui/skeleton';
 import usePolling from '../hooks/usePolling';
@@ -32,6 +32,7 @@ export const useProjectReviews = (jobId, candidateId) => {
   const [error, setError] = useState(null);
   // The dossier is reused across candidates: drop answers for one no longer shown
   const current = useRef('');
+  const seen = useRef(null); // status version of the review on screen
   current.current = `${jobId}/${candidateId}`;
   const fetchReviews = useCallback(async (signal) => {
     const key = `${jobId}/${candidateId}`;
@@ -50,19 +51,24 @@ export const useProjectReviews = (jobId, candidateId) => {
     }
   }, [jobId, candidateId, fetchReviews]);
 
-  useEffect(() => { setData(null); setError(null); if (jobId && candidateId) load(); }, [jobId, candidateId, load]);
+  useEffect(() => { setData(null); setError(null); seen.current = null; if (jobId && candidateId) load(); }, [jobId, candidateId, load]);
   const running = data?.review?.status === 'running';
-  // While a review runs: back off when nothing changed, stop once it is no longer running
+  // While a review runs: poll the small status and fetch the full review (with screenshots) only
+  // when it changed; back off when nothing changed, stop once it is no longer running
   const pollReview = useCallback(async (signal) => {
     const key = `${jobId}/${candidateId}`;
-    let result;
     try {
-      result = await fetchReviews(signal);
+      const { status, version } = await getProjectReviewStatus(jobId, candidateId, { signal });
+      if (current.current !== key) return null;
+      if (version !== seen.current) {
+        await fetchReviews(signal);
+        seen.current = version;
+      }
+      return status === 'running' ? version : null;
     } catch (e) {
       if (!signal.aborted && current.current === key) setError(e.message);
       throw e; // the hook waits longer and tries again
     }
-    return result?.review?.status === 'running' ? JSON.stringify(result.review) : null;
   }, [jobId, candidateId, fetchReviews]);
   usePolling(pollReview, { enabled: running, immediate: false });
   return { data, error, setError, load };
