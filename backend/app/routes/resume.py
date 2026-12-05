@@ -22,8 +22,7 @@ from app.org import ensure_org, reject_api_key
 from app.services.skill_matching.pipeline import run_unified_skill_scoring
 from app.services.task_queue import task_queue, IN_PROGRESS_STATUSES, TERMINAL_STATUSES
 from app.services import cover_letter_service
-from app.services import provider_keys
-from app.services import erasure
+from app.services import erasure, provider_keys, retention
 from app.services.status_history import history_entry, set_status
 
 # Gemini concurrency, retries and rate-limit backoff are handled in
@@ -1033,14 +1032,27 @@ async def delete_candidate(job_id: str, candidate_id: str, job: dict = Depends(r
     scorecards from crossing the removal.
     """
     reject_api_key(user)  # irreversible erasure: a signed-in person, not an integration
+    return await remove_candidate(job_id, candidate_id, job.get("org_id"), by=user.uid)
+
+
+async def remove_candidate(job_id: str, candidate_id: str, org_id: str | None, expect: dict | None = None,
+                           by: str = "retention") -> dict:
+    """The removal behind DELETE .../candidates/{id}; retention policies (app.services.retention) use it too,
+    under the same removal lease.
+
+    ``expect``: extra conditions the application must still meet (retention's revision); 409 if it doesn't.
+    A resume file that can't be deleted yet is queued in ``file_cleanup`` and the removal still counts as done.
+    """
     await erasure.retry_file_cleanup()  # files an earlier removal couldn't delete
     pair = {"job_id": job_id, "candidate_id": candidate_id}
     if await db.tasks.find_one(_tasks_of(candidate_id, job_id=job_id, status={"$in": _IN_FLIGHT}), {"_id": 1}):
         raise HTTPException(409, "This resume is still being screened. Try again when it has finished.")
     # None when there is no application (a retry of a removal that stopped part-way)
-    token = await erasure.start_removal(job_id, candidate_id, user.uid)
+    token = await erasure.start_removal(job_id, candidate_id, by, expect=expect)
+    if expect and not token:  # retention acts only on the application it checked
+        raise HTTPException(409, erasure.CHANGED)
     try:
-        removed, purged, pending, kept = await _remove(job, job_id, candidate_id, pair, token)
+        removed, purged, pending, kept = await _remove(org_id, job_id, candidate_id, pair, token, expect)
     except BaseException:
         if token:
             await erasure.end_removal(job_id, candidate_id, token)
@@ -1050,7 +1062,8 @@ async def delete_candidate(job_id: str, candidate_id: str, job: dict = Depends(r
             "files_pending_cleanup": pending, "calendar_events_left": kept}
 
 
-async def _remove(job: dict, job_id: str, candidate_id: str, pair: dict, token: str | None) -> tuple:
+async def _remove(org_id: str | None, job_id: str, candidate_id: str, pair: dict, token: str | None,
+                  expect: dict | None) -> tuple:
     if token:  # fenced: stop if our lease expired and something else took the application over
         await erasure.renew_removal(job_id, candidate_id, token)
     if await _upcoming_interview(job_id, candidate_id):
@@ -1065,11 +1078,12 @@ async def _remove(job: dict, job_id: str, candidate_id: str, pair: dict, token: 
 
     # The application first: the candidate leaves the pipeline. Evaluation and scorecard
     # writes that checked for it earlier undo themselves (erasure.undo_if_removed).
-    # Only while the lease is still ours; once the application is gone nothing else can take it over
+    # Only while the lease is still ours (and, for retention, the application unchanged);
+    # once the application is gone nothing else can take it over
     removed = {"applications": (await db.applications.delete_one(
-        erasure.owned(job_id, candidate_id, token) if token else pair)).deleted_count}
+        {**(erasure.owned(job_id, candidate_id, token) if token else pair), **(expect or {})})).deleted_count}
     if token and not removed["applications"]:
-        raise HTTPException(409, erasure.LOST_LEASE)
+        raise HTTPException(409, erasure.CHANGED if expect else erasure.LOST_LEASE)
     removed["evaluations"] = (await db.evaluations.delete_many(pair)).deleted_count
     removed["scorecards"] = (await db.scorecards.delete_many(pair)).deleted_count
     # Past and cancelled interviews; upcoming ones were refused above. A cancelled one whose
@@ -1085,7 +1099,7 @@ async def _remove(job: dict, job_id: str, candidate_id: str, pair: dict, token: 
     candidate = await db.candidates.find_one({"candidate_id": candidate_id}, {"org_id": 1, "filename": 1})
     purged = bool(
         candidate
-        and (removed["applications"] or candidate.get("org_id") == job.get("org_id"))
+        and (removed["applications"] or candidate.get("org_id") == org_id)
         and not await db.applications.find_one({"candidate_id": candidate_id}, {"_id": 1})
         and not await db.tasks.find_one(_tasks_of(candidate_id, status={"$in": _IN_FLIGHT}), {"_id": 1})
     )
@@ -1188,8 +1202,9 @@ async def get_job_candidates(job_id: str, skip: int = 0, limit: int = 1000):
              "coding_profiles": 1, "portfolios": 1, "hidden_text": 1},
         )
     }
-    job_doc = await db.jobs.find_one({"_id": ObjectId(job_id)}, {"required_skills": 1})
+    job_doc = await db.jobs.find_one({"_id": ObjectId(job_id)}, {"required_skills": 1, "org_id": 1})
     required_skills = (job_doc or {}).get("required_skills") or []
+    policy = await retention.policy_for((job_doc or {}).get("org_id"))
 
     evaluations_by_id = {
         e["candidate_id"]: e
@@ -1250,6 +1265,9 @@ async def get_job_candidates(job_id: str, skip: int = 0, limit: int = 1000):
             "portfolio_skill_evidence": portfolio_checks.skill_evidence(portfolios, required_skills),
             "skill_matches": skill_matches,  # NEW: Real skill matches
             "has_cover_letter": bool(app.get("cover_letter")),
+            # {"action": "delete"|"anonymise", "due_at"} when the workspace retention policy applies
+            "retention": retention.due(app, policy),
+            "anonymized": bool(app.get("anonymized_at")),
             # Text in the resume file a reader can't see; it was left out of parsing and scoring
             "hidden_text": (candidate or {}).get("hidden_text"),
             # Why there are no scores (the hidden-text check couldn't run), else None
