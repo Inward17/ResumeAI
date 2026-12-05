@@ -1,5 +1,5 @@
 /** Organization, team invites, workspace API keys, AI usage, integrations and usage (backend: app/routes/org_routes.py) */
-import { apiFetch } from './api';
+import { apiFetch, errorDetail } from './api';
 
 export const call = async (path, options = {}) => {
     const response = await apiFetch(path, {
@@ -8,7 +8,7 @@ export const call = async (path, options = {}) => {
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
-        const detail = Array.isArray(data.detail) ? data.detail.map((d) => d.msg).join(', ') : data.detail;
+        const detail = errorDetail(data.detail);
         throw new Error(detail || `Request failed (${response.status})`);
     }
     return data;
@@ -44,3 +44,9 @@ export const getIntegrations = async (refresh = false) => camelize(await call(`/
 export const testIntegration = async (id) => camelize(await call(`/api/org/integrations/${id}/test`, send('POST')));
 export const saveProviderKey = async (id, key) => camelize(await call(`/api/org/integrations/${id}`, send('PUT', { key })));
 export const removeProviderKey = (id) => call(`/api/org/integrations/${id}`, send('DELETE'));
+
+// First-run checklist and the sample pipeline (backend: app/routes/onboarding_routes.py)
+export const getOnboarding = () => call('/api/onboarding');
+export const dismissOnboarding = () => call('/api/onboarding/dismiss', send('POST'));
+export const createSampleJob = () => call('/api/onboarding/sample', send('POST'));
+export const removeSampleJob = () => call('/api/onboarding/sample', send('DELETE'));

@@ -22,11 +22,10 @@
 |---|---|---|
 | `PORT` (backend) | `8000` | The image defaults to 7860 for Hugging Face. |
 | `CORS_ORIGINS`, `APP_URL` | `http://localhost:3000` | Where the browser loads the app. Override them in your shell or the `--env-file` when you serve on another address. |
-| `RESUMES_DIR` (backend) | `/home/user/resumes` | The `resumes` volume. Uploads are kept only in MongoDB; this holds files saved before that change, until processed. Overrides `RESUMES_DIR=resumes` copied from `.env.example`. |
-| `RESUME_WORKERS` (backend) | `${API_RESUME_WORKERS:-8}` | Resume-processing slots in the API process. Set `API_RESUME_WORKERS=0` with the worker profile (below). |
+| `RESUMES_DIR` (backend) | `/home/user/resumes` | The `resumes` volume. Overrides `RESUMES_DIR=resumes` copied from `.env.example`, which would put uploads outside the volume. |
 | `VITE_API_URL` | `http://localhost:8000` | Unless your env file sets it. |
 
-Everything else comes from `backend/.env` (loaded with `env_file`, never copied into an image: `.env` files are in both `.dockerignore` files).
+Everything else comes from `backend/.env`, including `RESUME_WORKERS` (resume-processing slots in the API process; 8 when unset) (loaded with `env_file`, never copied into an image: `.env` files are in both `.dockerignore` files).
 
 ## Local MongoDB (optional)
 
@@ -38,16 +37,21 @@ and set `MONGO_URL=mongodb://mongo:27017` in `backend/.env`. Data stays in the `
 
 ## API and worker split (optional)
 
-By default the API process also processes uploaded resumes (`RESUME_WORKERS=8` slots). Embedding and parsing are CPU-heavy, so on a busy server you can move them to their own container and keep the API responsive:
+By default the API process also processes uploaded resumes, with `RESUME_WORKERS` slots from `backend/.env` (8 when unset). Embedding and parsing are CPU-heavy, so on a busy server you can move them to their own container and keep the API responsive. Add the override file `docker-compose.worker.yml`:
 
 ```bash
-API_RESUME_WORKERS=0 docker compose --env-file frontend/.env --profile worker up --build
+docker compose -f docker-compose.yml -f docker-compose.worker.yml --env-file frontend/.env up --build
 ```
 
-- `backend` runs with `RESUME_WORKERS=0`: it saves uploads and queues them, nothing more.
-- `worker` runs `python -m app.worker` from the same image with `WORKER_RESUME_WORKERS` slots (default 8). It reads the same `backend/.env`, so it uses the same MongoDB. Uploaded files are stored in MongoDB, so it needs no shared disk with the API.
-- The queue lives in MongoDB and claims tasks atomically, so you can run more workers (`docker compose --profile worker up --scale worker=2`). A task whose worker dies is re-queued after `TASK_STALE_SECONDS`.
-- Keep `API_RESUME_WORKERS=0` only while a worker runs; otherwise uploads stay queued.
+- `backend` runs with `RESUME_WORKERS=0` (set by the override file, ahead of `backend/.env`): it saves uploads and queues them, nothing more.
+- `worker` runs `python -m app.worker` from the same image with `RESUME_WORKERS` slots from `backend/.env` (8 when unset; at least 1). It uses the same MongoDB and mounts the same `resumes` volume, because it reads the files the API saved.
+- Both changes are in the one override file, so the command above always starts a worker next to the API-only backend. Without the file, compose leaves `RESUME_WORKERS` to `backend/.env`.
+- The API does not check that a worker is running. If the worker is stopped, crash-looping (it exits at start when MongoDB is unreachable; `restart: unless-stopped` brings it back) or scaled to 0, uploads still succeed but stay `queued`: candidates don't appear and the upload progress doesn't move. Nothing is lost: a worker that starts later picks them up, except tasks queued longer than `TASK_MAX_QUEUE_AGE_HOURS` (24), which it marks failed ("please re-upload"). Check the worker with `docker compose ps worker` (should be `running`, not `restarting` or `exited`) and `docker compose logs worker` (a healthy one logs `Task queue started: worker=... concurrency=N`). The worker has no health check (see below), so `ps` shows only whether the process is up.
+- The queue lives in MongoDB and claims tasks atomically, so you can run more workers (add `--scale worker=2`). A task whose worker dies is re-queued after `TASK_STALE_SECONDS`.
+- Every compose command for this setup needs both `-f` flags (`down`, `logs`, `ps` too), or set `COMPOSE_FILE=docker-compose.yml:docker-compose.worker.yml` (`;` on Windows).
+- Before relying on it, smoke-test once: `docker compose ps` shows `backend` healthy (`/health` 200), then upload one resume and check the `worker` logs pick it up and the candidate appears.
+
+Upgrading from the `--profile worker` setup: that profile is gone, and so are `API_RESUME_WORKERS` and `WORKER_RESUME_WORKERS`; compose ignores them now. Use the override file instead.
 
 On another host the same applies: the same `MONGO_URL` is all the processes share, so this works on hosts without a shared disk (Render, Railway) too, and you can run several API instances behind a load balancer: rate limits and provider keys are read from MongoDB, not process memory. Turn off the image's health check for a worker container (`healthcheck: disable: true`, `docker run --no-healthcheck`): it has no HTTP server.
 

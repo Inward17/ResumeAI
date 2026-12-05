@@ -385,8 +385,9 @@ def pain_points(report: dict, stuck_rows: list, overdue_rows: list, stuck_days: 
 # ── Data access ─────────────────────────────────────────────────────────
 
 async def _visible_jobs_filter(user) -> dict:
-    """Jobs the caller may see in reports: the workspace's, only assigned ones for restricted roles."""
-    return job_filter(await access(user))
+    """Jobs the caller may see in reports: the workspace's, only assigned ones for restricted roles.
+    The sample job's fictional candidates are never counted."""
+    return {**job_filter(await access(user)), "is_sample": {"$ne": True}}
 
 
 def _date_range(start: Optional[date], end: Optional[date]) -> dict:

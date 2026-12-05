@@ -64,6 +64,21 @@ class TestQuota:
         assert (await client.post("/api/fact-checker/c1", json={"message": "a" * 2001})).status_code == 422
         assert await mock_db.usage_quotas.count_documents({}) == 0
 
+    async def test_fact_checker_too_long_422_shape(self, client, mock_db, owned_job_id):
+        """frontend/src/services/api.js errorDetail() reads loc + msg from this list."""
+        await mock_db.applications.insert_one({"job_id": owned_job_id, "candidate_id": "c1"})
+        resp = await client.post("/api/fact-checker/c1", json={"message": "a" * 2001})
+        assert resp.status_code == 422
+        detail = resp.json()["detail"]
+        assert isinstance(detail, list) and len(detail) == 1
+        assert detail[0]["loc"] == ["body", "message"]
+        assert detail[0]["type"] == "string_too_long"
+        assert "2000 characters" in detail[0]["msg"]
+        # Exactly at the limit is accepted
+        with patch("app.routes.fact_checker_routes.fact_check",
+                   AsyncMock(return_value={"response": "ok", "condition": "general_qa", "extracted_query": ""})):
+            assert (await client.post("/api/fact-checker/c1", json={"message": "a" * 2000})).status_code == 200
+
     async def test_cached_interview_questions_use_no_quota(self, client, mock_db, owned_job_id, monkeypatch):
         monkeypatch.setenv("QUOTA_AI_CALLS_PER_DAY", "0")
         await mock_db.applications.insert_one(
