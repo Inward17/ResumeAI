@@ -1,0 +1,28 @@
+# API and worker split: resume processing runs in its own container.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.worker.yml --env-file frontend/.env up --build
+#
+# Both parts live in this file so one can't be on without the other: the API
+# stops processing (RESUME_WORKERS=0) only when the worker below runs.
+# Guide: "API and worker split" in docs/DOCKER.md.
+
+services:
+  backend:
+    environment:
+      RESUME_WORKERS: "0"   # API only: save uploads and queue them
+
+  worker:
+    build: ./backend
+    command: ["python", "-m", "app.worker"]
+    env_file:
+      - path: backend/.env
+        required: false
+    environment:
+      RESUMES_DIR: /home/user/resumes
+    # RESUME_WORKERS (slots per worker) comes from backend/.env; 8 when unset
+    volumes:
+      # Same volume as the API: the worker reads the files the API saved
+      - resumes:/home/user/resumes
+    healthcheck:
+      disable: true   # no HTTP server in this container
+    restart: unless-stopped

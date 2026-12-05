@@ -9,6 +9,8 @@
 | Deploy frontend | Push to `main`, tests and build green | Publishes `frontend/dist` to **GitHub Pages** |
 | Deploy backend | Push to `main`, tests green, `HF_SPACE` set | Uploads `backend/` to a **Hugging Face Docker Space** and syncs its settings |
 
+`.github/workflows/keep-warm.yml` requests the backend's `GET /health` every 6 hours (and on **Run workflow**) so the Space doesn't sleep. It uses `API_URL`, or the URL derived from `HF_SPACE`, and is skipped when neither is set. It needs no secrets; a failed ping marks the run failed so you can see the backend is down.
+
 Live URLs once set up:
 
 - App: `https://<github-user>.github.io/<repo>/` (here: <https://inward17.github.io/ResumeAI/>)
@@ -65,7 +67,7 @@ Merge to `main` (or **Actions → CI/CD → Run workflow** on `main`). The first
 
 ## Notes
 
-- **Cold starts:** free Spaces sleep after about 48 hours without traffic. The first request afterwards takes a minute or two.
+- **Cold starts:** free Spaces sleep after about 48 hours without traffic, and the first request afterwards takes a minute or two. The keep-warm workflow above prevents this; scheduled workflows pause after 60 days without repository activity, so re-enable it under **Actions** if it stops.
 - **Uploaded resumes** are stored on the Space's disk, which is reset on every redeploy or restart. Finished candidates live in MongoDB and are unaffected; only files still queued at that moment are lost. Persistent storage (or object storage such as S3) removes this limit.
 - **Pull requests** run tests and the build but never deploy.
 - The backend image (`backend/Dockerfile`) runs on any container host: set `PORT` and the variables in `backend/.env.example`. See below.
