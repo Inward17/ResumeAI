@@ -31,6 +31,7 @@ from app.database import db
 from app.org import access, job_filter, membership, reject_api_key
 from app.routes.job_routes import SHORTLISTED_STATUSES
 from app.routes.resume import normalize_status
+from app.services import blind
 from app.services.quota import usage_today
 
 router = APIRouter(prefix="/reports", tags=["reports"])
@@ -421,9 +422,11 @@ async def _names(rows: list) -> dict:
             async for c in db.candidates.find({"candidate_id": {"$in": ids}}, {"candidate_id": 1, "parsed.personal_info.full_name": 1})}
 
 
-def _person_rows(rows: list, names: dict, titles: dict) -> list:
+def _person_rows(rows: list, names: dict, titles: dict, hidden: set = frozenset()) -> list:
+    """``hidden``: (job_id, candidate_id) pairs under blind screening, listed by pseudonym."""
     return [{"job_id": r["job_id"], "job_title": titles.get(r["job_id"], ""), "candidate_id": r["candidate_id"],
-             "name": names.get(r["candidate_id"], "Unknown"), "stage": r["status"], "days": r["days_in_stage"],
+             "name": blind.pseudonym(r["candidate_id"]) if (r["job_id"], r["candidate_id"]) in hidden
+             else names.get(r["candidate_id"], "Unknown"), "stage": r["status"], "days": r["days_in_stage"],
              "partial": r["partial"]} for r in rows[:MAX_LIST_ROWS]]
 
 
@@ -466,7 +469,9 @@ async def build_report(user, job_id: Optional[str], start: Optional[date], end: 
 
     stuck_rows = stuck(rows, stuck_days)
     overdue_rows = overdue_feedback(rows, evaluated, feedback_days)
-    names = await _names(stuck_rows[:MAX_LIST_ROWS] + overdue_rows[:MAX_LIST_ROWS])
+    listed = stuck_rows[:MAX_LIST_ROWS] + overdue_rows[:MAX_LIST_ROWS]
+    names = await _names(listed)
+    hidden = await blind.masked_pairs((r["job_id"], r["candidate_id"]) for r in listed)
     by_stage = Counter(r["status"] for r in stuck_rows)
 
     report = {
@@ -481,9 +486,9 @@ async def build_report(user, job_id: Optional[str], start: Optional[date], end: 
         "milestones": milestones(rows),
         "stuck": {"count": len(stuck_rows), "threshold_days": stuck_days,
                   "by_stage": {s: by_stage[s] for s in ACTIVE_STAGES},
-                  "candidates": _person_rows(stuck_rows, names, titles)},
+                  "candidates": _person_rows(stuck_rows, names, titles, hidden)},
         "overdue_feedback": {"count": len(overdue_rows), "days": feedback_days,
-                             "candidates": _person_rows(overdue_rows, names, titles)},
+                             "candidates": _person_rows(overdue_rows, names, titles, hidden)},
         "screening": screening(rows, verification_by_cid, task_counts, failures),
         "jobs": job_health(jobs, rows, stuck_rows, overdue_rows, now, last_applied_by_job),
         "ai_usage": await usage_today((await membership(user))["org_id"]),

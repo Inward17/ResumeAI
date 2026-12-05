@@ -21,6 +21,7 @@ from fastapi.responses import JSONResponse
 from app.auth import AuthUser, get_current_user, require_job_action, require_job_owner
 from app.database import db
 from app.org import ensure_org
+from app.services import blind
 from app.services.quota import rate_limit, refund_quota, use_quota
 from app.services.project_reviews import discovery, review, visit
 

@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 
 from app.auth import AuthUser, get_current_user, require_job_action, visible_job
 from app.database import db
-from app.org import access, job_filter, require_action
+from app.org import access, job_filter, reject_api_key, require_action
 from app.routes.resume import delete_task_files
 
 # Everyone who made it past screening, so hiring someone doesn't lower the shortlist rate
@@ -251,3 +251,12 @@ async def delete_job(job_id: str, job: dict = Depends(require_job_action("job.de
     await db.tasks.delete_many({"job_id": job_id})
 
     return {"message": "Job deleted successfully"}
+
+
+@router.put("/{job_id}/blind-screening", response_model=JobResponse)
+async def set_job_blind_screening(job_id: str, body: BlindUpdate, user: AuthUser = Depends(get_current_user),
+                                  job: dict = Depends(require_job_action("blind.manage"))):
+    """Owners and admins: turn blind screening on or off for this job, or (null) follow the workspace setting."""
+    reject_api_key(user)
+    await db.jobs.update_one({"_id": job["_id"]}, {"$set": {"blind_screening": body.blind_screening}})
+    return (await _with_candidate_counts([job_helper({**job, "blind_screening": body.blind_screening})]))[0]

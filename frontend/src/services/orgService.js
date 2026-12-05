@@ -18,6 +18,7 @@ export const send = (method, body) => ({ method, body: body ? JSON.stringify(bod
 
 export const getOrg = () => call('/api/org');
 export const renameOrg = (name) => call('/api/org', send('PATCH', { name }));
+export const setBlindScreening = (enabled) => call('/api/org/blind-screening', send('PUT', { enabled }));
 export const changeMemberRole = (uid, role) => call(`/api/org/members/${uid}`, send('PATCH', { role }));
 export const removeMember = (uid) => call(`/api/org/members/${uid}`, send('DELETE'));
 

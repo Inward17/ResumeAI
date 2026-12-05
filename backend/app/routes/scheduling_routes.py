@@ -28,7 +28,7 @@ from app.auth import AuthUser, get_current_user, require_job_action
 from app.database import db
 from app.org import APP_URL, RESTRICTED_ROLES, access, job_filter, oid, reject_api_key, require_action, send_email
 from app.routes.evaluation_routes import EARLY_STATUSES
-from app.services import integrations, provider_keys, scheduling
+from app.services import blind, integrations, provider_keys, scheduling
 from app.services.integrations import ProviderError
 from app.services.quota import rate_limit
 from app.services.scheduling import iso, local_time, naive, utc
@@ -219,6 +219,28 @@ def _out(iv: dict) -> dict:
     }
 
 
+async def _shown(docs: list) -> list:
+    """_out of each; blind screening: a link offered before the candidate reached Interview shows the pseudonym."""
+    hidden = await blind.masked_pairs((d["job_id"], d["candidate_id"]) for d in docs)
+    return [_out(d) | ({"candidate_name": blind.pseudonym(d["candidate_id"])}
+                       if (d["job_id"], d["candidate_id"]) in hidden else {}) for d in docs]
+
+
+async def _masked(iv: dict) -> bool:
+    return bool(await blind.masked_pairs([(iv["job_id"], iv["candidate_id"])]))
+
+
+async def _respond(iv: dict, **extra) -> dict:
+    """Response to the signed-in caller. Blind screening, while masked: the pseudonym, and for the
+    candidate email only whether it went (no address, no personalised text, no provider error)."""
+    if not await _masked(iv):
+        return {"interview": _out(iv), **extra}
+    if extra.get("email"):
+        extra["email"] = {"sent": extra["email"]["sent"], "via": extra["email"]["via"], "to": None,
+                          "subject": None, "body": None, "error": None, "identity_hidden": True}
+    return {"interview": _out(iv) | {"candidate_name": blind.pseudonym(iv["candidate_id"])}, **extra}
+
+
 def _where(iv: dict) -> str:
     if iv.get("join_url"):
         return f"Join: {iv['join_url']}"
@@ -272,7 +294,8 @@ async def _email_candidate(iv: dict, kind: str, tz: Optional[str] = None, link: 
 async def _notify_slack(iv: dict, what: str) -> dict:
     when = local_time(iv["start"], iv.get("timezone") or "UTC") if iv.get("start") else ""
     names = ", ".join(i.get("name") or i.get("email") for i in iv.get("interviewers", []))
-    text = f"Interview {what}: {iv.get('candidate_name')} for {iv.get('job_title')}, {when}. Interviewers: {names}."
+    who = blind.pseudonym(iv["candidate_id"]) if await _masked(iv) else iv.get("candidate_name")
+    text = f"Interview {what}: {who} for {iv.get('job_title')}, {when}. Interviewers: {names}."
     if iv.get("join_url") and what != "cancelled":
         text += f" Join: {iv['join_url']}"
     return await integrations.slack_notify(iv["org_id"], text, [i.get("email") for i in iv.get("interviewers", [])])
@@ -297,8 +320,8 @@ async def _book(iv: dict, start: datetime, by: Optional[str], tz: Optional[str] 
                                                  return_document=ReturnDocument.AFTER)
     # Same path as other status changes, so the move lands in the status history reports read
     _, moved = await set_status(iv["job_id"], iv["candidate_id"], "Interview", by, only_from=EARLY_STATUSES)
-    return {"interview": _out(iv), "email": await _email_candidate(iv, "scheduled", tz),
-            "slack": await _notify_slack(iv, "booked"), "candidate_status": "Interview" if moved else None}
+    return await _respond(iv, email=await _email_candidate(iv, "scheduled", tz),
+                          slack=await _notify_slack(iv, "booked"), candidate_status="Interview" if moved else None)
 
 
 async def _new_interview(job: dict, candidate_id: str, body: _Where, m: dict, user: AuthUser, status: str) -> dict:
@@ -392,8 +415,7 @@ async def create_link(job_id: str, candidate_id: str, body: LinkIn,
         {"$set": {"token_hash": _hash(token), "offered_slots": [naive(s) for s in slots], "token_expires_at": naive(expires)}},
         return_document=ReturnDocument.AFTER)
     url = schedule_url(token)
-    email = await _email_candidate(iv, "link", link=url)
-    return {"interview": _out(iv), "url": url, "email": email}
+    return await _respond(iv, url=url, email=await _email_candidate(iv, "link", link=url))
 
 
 @router.get("/interviews")
@@ -413,7 +435,7 @@ async def list_interviews(job_id: Optional[str] = None, mine: bool = False, user
         q = {"$and": [q, {"$or": [{"organizer_uid": user.uid}, {"interviewer_uids": user.uid}]}]}
     docs = await db.interviews.find(q).to_list(500)
     docs.sort(key=lambda d: d.get("start") or (d.get("offered_slots") or [d.get("created_at")])[0])
-    return {"interviews": [_out(d) for d in docs]}
+    return {"interviews": await _shown(docs)}
 
 
 @router.patch("/interviews/{interview_id}")
@@ -442,8 +464,7 @@ async def reschedule(interview_id: str, body: RescheduleIn, user: AuthUser = Dep
         {"$set": {"start": naive(start), "end": naive(end), "duration_minutes": duration},
          **_history("rescheduled", user.uid, previous_start=iv["start"])},
         return_document=ReturnDocument.AFTER)
-    return {"interview": _out(iv), "email": await _email_candidate(iv, "rescheduled"),
-            "slack": await _notify_slack(iv, "rescheduled")}
+    return await _respond(iv, email=await _email_candidate(iv, "rescheduled"), slack=await _notify_slack(iv, "rescheduled"))
 
 
 @router.post("/interviews/{interview_id}/cancel")
@@ -473,13 +494,13 @@ async def cancel(interview_id: str, user: AuthUser = Depends(get_current_user)):
         return_document=ReturnDocument.AFTER)
     if not iv:
         raise HTTPException(409, "The candidate is booking this interview right now. Refresh and try again.")
-    out = {"interview": _out(iv)}
+    out = {}
     if calendar:
         out["calendar"] = calendar
     if was_scheduled:
         out["email"] = await _email_candidate(iv, "cancelled")
         out["slack"] = await _notify_slack(iv, "cancelled")
-    return out
+    return await _respond(iv, **out)
 
 
 # ── Candidate's scheduling page (public) ────────────────────────────────

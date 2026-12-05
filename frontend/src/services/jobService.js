@@ -136,6 +136,30 @@ export const setJobTeam = async (jobId, teamUids) => {
     return transformJobFromAPI(await response.json());
 };
 
+/** Blind screening for one job: true, false, or null for the workspace setting (owners/admins) */
+export const setJobBlindScreening = async (jobId, value) => {
+    const response = await apiFetch(`/api/jobs/${jobId}/blind-screening`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ blind_screening: value }),
+    });
+    if (!response.ok) {
+        const err = await response.json().catch(() => ({}));
+        throw new Error(err.detail || 'Failed to change blind screening');
+    }
+    return transformJobFromAPI(await response.json());
+};
+
+/** Show a masked candidate's identity to everyone on the job; the server records who and when */
+export const revealCandidateIdentity = async (jobId, candidateId) => {
+    const response = await apiFetch(`/api/v1/jobs/${jobId}/candidates/${candidateId}/reveal`, { method: 'POST' });
+    if (!response.ok) {
+        const err = await response.json().catch(() => ({}));
+        throw new Error(err.detail || 'Failed to reveal the identity');
+    }
+    return response.json();
+};
+
 /* ─────────────────────────────────────────────────────────────
  *  Candidate API calls
  *  These live under /api/v1/jobs (different prefix from jobs CRUD)

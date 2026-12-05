@@ -8,6 +8,7 @@ import usePolling from '../hooks/usePolling';
 import CandidateModal from './CandidateModal';
 import { ConfirmDialog } from './Modal';
 import HiringTeam from './HiringTeam';
+import BlindScreening, { BlindScreeningBadge, useBlindScreening } from './BlindScreening';
 import { usePermissions } from '../lib/permissions';
 import { ScorecardTemplateCard } from './Scorecards';
 import { getScorecardCounts } from '../services/scorecardService';
@@ -106,6 +107,7 @@ const CandidatePipeline = () => {
 
   const selectedId = searchParams.get('candidate');
   const selectedCandidate = candidates.find((c) => c.id === selectedId) || null;
+  const blind = useBlindScreening(job);
 
   useEffect(() => {
     setDismissedFailures(readDismissed(jobId));
@@ -173,6 +175,8 @@ const CandidatePipeline = () => {
     try {
       await updateCandidateStatus(jobId, candidateId, status);
       toast({ title: `Moved to ${status}` });
+      // Blind screening reveals the identity at Interview: reload to get the unmasked row
+      if (candidates.find((c) => c.id === candidateId)?.identityHidden) fetchCandidates(true);
     } catch (err) {
       setCandidates((prev) => prev.map((c) => (c.id === candidateId ? { ...c, status: previous } : c)));
       toast({ title: 'Could not update status', description: err.message, variant: 'destructive' });
@@ -277,6 +281,7 @@ const CandidatePipeline = () => {
               {job.location && <span className="flex items-center gap-1.5"><MapPin className="h-3.5 w-3.5" aria-hidden="true" />{job.location}</span>}
               {job.employmentType && <span className="flex items-center gap-1.5"><Clock className="h-3.5 w-3.5" aria-hidden="true" />{job.employmentType}</span>}
               <span className="flex items-center gap-1.5"><Users className="h-3.5 w-3.5" aria-hidden="true" />{candidates.length} candidate{candidates.length === 1 ? '' : 's'}</span>
+              {blind.on && <BlindScreeningBadge />}
             </>
           )}
           action={canUpload && !showBigDropzone && (
@@ -396,7 +401,7 @@ const CandidatePipeline = () => {
                                   {c.name}
                                 </button>
                                 <p className="truncate text-xs text-ink-3">
-                                  {c.email || 'No email on resume'}{c.hasCoverLetter && ' · Cover letter'}
+                                  {c.identityHidden ? 'Identity hidden' : (c.email || 'No email on resume')}{c.hasCoverLetter && ' · Cover letter'}
                                   {scorecardCounts[c.id] && ` · Scorecards ${scorecardCounts[c.id].submitted}/${scorecardCounts[c.id].total}`}
                                 </p>
                               </div>
@@ -432,7 +437,7 @@ const CandidatePipeline = () => {
                             <div className="min-w-0">
                               <p className="truncate text-sm font-medium text-ink">{c.name}</p>
                               <p className="truncate text-xs text-ink-3">
-                                {c.email || 'No email on resume'}{c.hasCoverLetter && ' · Cover letter'}
+                                {c.identityHidden ? 'Identity hidden' : (c.email || 'No email on resume')}{c.hasCoverLetter && ' · Cover letter'}
                                 {scorecardCounts[c.id] && ` · Scorecards ${scorecardCounts[c.id].submitted}/${scorecardCounts[c.id].total}`}
                               </p>
                             </div>
@@ -481,6 +486,7 @@ const CandidatePipeline = () => {
               )}
 
               {job && <HiringTeam job={job} onChange={setJob} />}
+              {job && <BlindScreening job={job} onChange={(j) => { setJob(j); fetchCandidates(true); }} />}
 
               <Card>
                 <CardHeader title="About this role" />
@@ -522,6 +528,7 @@ const CandidatePipeline = () => {
         onStatusUpdate={canMove ? handleStatusUpdate : undefined}
         onTakeInterview={(c) => navigate(`/jobs/${jobId}/candidates/${c.id}/interview`)}
         onRemove={canDelete ? setRemoving : undefined}
+        onRevealed={() => fetchCandidates(true)}
       />
       <ConfirmDialog open={!!removing} onOpenChange={(o) => !o && setRemoving(null)}
         title={`Remove ${removing?.name || 'this candidate'} from this job?`}
