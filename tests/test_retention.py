@@ -140,6 +140,15 @@ class TestDeleteRun:
         assert await run_once(NOW, 3600) == {}
         assert await mock_db.applications.count_documents({}) == 1
 
+    async def test_removes_the_stored_upload_from_the_database(self, client, mock_db, owned_job_id):
+        from app.services.retention import run_once
+        org_id = await org_of(client, mock_db)
+        await set_policy(mock_db, org_id)
+        await add(mock_db, owned_job_id, "gone", org_id)
+        await mock_db.upload_files.insert_one({"_id": "gone_cv.pdf", "data": b"%PDF", "size": 4})
+        assert (await run_once(NOW, 3600))[org_id]["removed"] == 1
+        assert await mock_db.upload_files.count_documents({"_id": "gone_cv.pdf"}) == 0
+
 
 class TestAnonymise:
     async def test_strips_personal_data_keeps_stats(self, client, mock_db, owned_job_id, resumes_dir):
@@ -313,6 +322,44 @@ def export_url(job_id, cid):
 
 
 class TestExport:
+    async def test_refused_while_blind_screening_hides_the_identity(self, client, mock_db, owned_job_id):
+        org_id = await org_of(client, mock_db)
+        await add(mock_db, owned_job_id, "c1", org_id)
+        blind_job = await create_owned_job(mock_db, org_id=org_id)
+        await add(mock_db, blind_job, "c1", org_id)
+        await mock_db.jobs.update_one({"_id": ObjectId(blind_job)}, {"$set": {"blind_screening": True}})
+        for job_id in (owned_job_id, blind_job):
+            r = await client.get(export_url(job_id, "c1"))
+            assert r.status_code == 403 and "Reveal" in r.json()["detail"]
+        await mock_db.applications.update_one(
+            {"job_id": blind_job, "candidate_id": "c1"}, {"$set": {"identity_revealed": {"by": "u"}}}
+        )
+        assert (await client.get(export_url(owned_job_id, "c1"))).status_code == 200
+
+    async def test_recorded_in_the_audit_log(self, client, mock_db, owned_job_id):
+        from app.services.retention import run_once
+        org_id = await org_of(client, mock_db)
+        await set_policy(mock_db, org_id)
+        assert (await client.put("/api/org/retention", json={**POLICY, "months": 6})).status_code == 200
+        await add(mock_db, owned_job_id, "gone", org_id)
+        assert (await client.get(export_url(owned_job_id, "gone"))).status_code == 200
+        await set_policy(mock_db, org_id)
+        assert (await run_once(NOW, 3600))[org_id]["removed"] == 1
+        events = {e["action"]: e async for e in mock_db.audit_events.find({"org_id": org_id})}
+        assert events["retention.policy_changed"]["details"]["months"] == 6
+        assert events["candidate.exported"]["target"]["candidate_id"] == "gone"
+        removed = events["candidate.deleted"]
+        assert removed["actor"]["type"] == "system" and removed["details"]["reason"] == "retention"
+        assert "casey" not in str(removed).lower()  # ids only, no personal data
+
+        await set_policy(mock_db, org_id, action="anonymise")
+        await add(mock_db, owned_job_id, "kept", org_id)
+        assert (await run_once(NOW + timedelta(hours=1), 3600))[org_id]["anonymised"] == 1
+        anonymised = await mock_db.audit_events.find_one({"org_id": org_id, "action": "candidate.anonymised"})
+        assert anonymised["actor"]["type"] == "system" and anonymised["details"]["reason"] == "retention"
+        assert anonymised["target"] == {"job_id": owned_job_id, "candidate_id": "kept"}
+        assert "casey" not in str(anonymised).lower()
+
     async def test_contents(self, client, mock_db, owned_job_id, resumes_dir):
         org_id = await org_of(client, mock_db)
         await add(mock_db, owned_job_id, "c1", org_id, files_dir=resumes_dir)
@@ -350,3 +397,90 @@ class TestExport:
         assert (await client.get(export_url(owned_job_id, "foreign"))).status_code == 404  # not in this job
         _sign_in_as(AuthUser(uid="test-user", provider="api_key", org_id=org_id))
         assert (await client.get(export_url(owned_job_id, "c1"))).status_code == 403
+
+
+class TestRemovalGuard:
+    """Retention goes through the application's removal lease (app.services.erasure), like a manual removal."""
+
+    @pytest.mark.parametrize("action", ["delete", "anonymise"])
+    @pytest.mark.parametrize("holder", ["booking", "removal"])
+    async def test_skipped_while_the_application_is_busy(self, client, mock_db, owned_job_id, action, holder):
+        from app.services import erasure, retention
+        org_id = await org_of(client, mock_db)
+        await set_policy(mock_db, org_id, action=action)
+        await add(mock_db, owned_job_id, "c1", org_id)
+        await (erasure.start_booking(owned_job_id, "c1") if holder == "booking"
+               else erasure.start_removal(owned_job_id, "c1", "someone"))
+        assert (await retention.run_once(NOW, 3600))[org_id]["skipped"] == 1
+        app = await mock_db.applications.find_one({"candidate_id": "c1"})
+        assert app and app["cover_letter"] and "anonymize_pending" not in app
+        assert await mock_db.evaluations.count_documents({"questions": {"$exists": True}}) == 1
+
+    async def test_manual_removal_refused_while_anonymising(self, client, mock_db, owned_job_id, monkeypatch):
+        from app.services import retention
+        from tests.test_candidate_removal_races import _during
+        org_id = await org_of(client, mock_db)
+        await set_policy(mock_db, org_id, action="anonymise")
+        await add(mock_db, owned_job_id, "c1", org_id)
+        seen = _during(monkeypatch, retention, "scrub_records",
+                       lambda: client.delete(f"/api/v1/jobs/{owned_job_id}/candidates/c1"))
+        assert (await retention.run_once(NOW, 3600))[org_id]["anonymised"] == 1
+        assert seen[0].status_code == 409 and "already being removed" in seen[0].json()["detail"]
+        app = await mock_db.applications.find_one({"candidate_id": "c1"})
+        assert app["anonymized_at"] and "removing" not in app  # done, lease released
+        assert (await client.delete(f"/api/v1/jobs/{owned_job_id}/candidates/c1")).status_code == 200
+
+    async def test_evaluation_landing_during_anonymisation_is_stripped(self, client, mock_db, owned_job_id, monkeypatch):
+        """An evaluation that passed its check before anonymisation and writes after it keeps no answers."""
+        from app.services import erasure, retention
+        from tests.test_candidate_removal_races import _during
+        org_id = await org_of(client, mock_db)
+        await set_policy(mock_db, org_id, action="anonymise")
+        await add(mock_db, owned_job_id, "c1", org_id)
+        seen = _during(monkeypatch, erasure, "require_active", lambda: retention.run_once(NOW, 3600))
+        body = {"candidate_name": "Casey Example", "total_score": 50, "total_selected": 1, "total_possible": 2,
+                "questions": [{"question_id": 1, "question": "Q", "total_tags": 2, "selected_tags": ["a"], "score": 0.5}]}
+        resp = await client.post(f"/api/jobs/{owned_job_id}/candidates/c1/evaluation", json=body)
+        assert seen[0][org_id]["anonymised"] == 1
+        assert resp.status_code == 409 and "retention" in resp.json()["detail"]
+        ev = await mock_db.evaluations.find_one({"candidate_id": "c1"})
+        assert "questions" not in ev and "candidate_name" not in ev and ev["anonymized_at"]
+        # Later writes are refused up front
+        assert (await client.post(f"/api/jobs/{owned_job_id}/candidates/c1/evaluation", json=body)).status_code == 404
+
+    async def test_removal_with_a_stuck_file_counts_and_queues_it(self, client, mock_db, owned_job_id, resumes_dir, monkeypatch):
+        """Same as a manual removal: the records go, the file waits in file_cleanup."""
+        from app.services import erasure, retention
+        org_id = await org_of(client, mock_db)
+        await set_policy(mock_db, org_id)
+        await add(mock_db, owned_job_id, "c1", org_id, files_dir=resumes_dir)
+        stuck = os.path.abspath(os.path.join(resumes_dir, "c1_cv.pdf"))
+        real = erasure._unlink
+        monkeypatch.setattr(erasure, "_unlink", lambda p: False if p == stuck else real(p))
+        assert (await retention.run_once(NOW, 3600))[org_id]["removed"] == 1
+        assert await mock_db.candidates.count_documents({}) == 0 and await mock_db.applications.count_documents({}) == 0
+        assert [d["path"] for d in await mock_db.file_cleanup.find().to_list(None)] == [stuck]
+        monkeypatch.setattr(erasure, "_unlink", real)
+        assert await erasure.retry_file_cleanup() == 0 and not os.path.exists(stuck)
+
+    async def test_anonymising_keeps_calendar_tombstone_and_blocks_later_bookings(self, client, mock_db, owned_job_id):
+        from fastapi import HTTPException
+
+        from app.services import erasure, retention
+
+        org_id = await org_of(client, mock_db)
+        await set_policy(mock_db, org_id, action="anonymise")
+        await add(mock_db, owned_job_id, "c1", org_id)
+        pair = {"job_id": owned_job_id, "candidate_id": "c1"}
+        await mock_db.interviews.insert_one({
+            **pair, "org_id": org_id, "status": "cancelled", "provider_event_id": "event-1",
+            "candidate_name": "Casey Example", "history": [{"action": "cancelled", "calendar_event_deleted": False}],
+        })
+
+        assert (await retention.run_once(NOW, 3600))[org_id]["anonymised"] == 1
+        assert await mock_db.interviews.count_documents(pair) == 0
+        tombstone = await mock_db.calendar_tombstones.find_one({"org_id": org_id, "provider_event_id": "event-1"})
+        assert tombstone and "candidate_name" not in tombstone and "candidate_id" not in tombstone
+        with pytest.raises(HTTPException) as exc:
+            await erasure.start_booking(owned_job_id, "c1")
+        assert exc.value.status_code == 404

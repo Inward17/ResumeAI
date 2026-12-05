@@ -17,6 +17,10 @@ Writers that check first and upsert later (evaluations, scorecards) re-check aft
 undo the record only if they inserted it while a removal ran (``undo_if_removed``); an existing
 record they updated is left for the removal to delete, or to keep if the removal is refused.
 
+Retention (app.services.retention) removes and anonymises under the same removal lease, with
+``expect`` (the revision it checked) added to the fenced filters. Once anonymisation starts the
+application is no longer ``active``, so a write that lands on it is scrubbed again (``undo_if_removed``).
+
 Resume files that can't be deleted are kept in ``file_cleanup`` (absolute path only) and
 retried by every removal and by the task dispatcher's periodic sweep.
 """
@@ -45,8 +49,10 @@ def _free(field: str) -> dict:
 
 
 def active(job_id: str, candidate_id: str) -> dict:
-    """Filter for an application that exists and is not being removed (a removal lease left by a crash expires)."""
-    return {"job_id": job_id, "candidate_id": candidate_id, "$and": [_free("removing")]}
+    """Filter for an application that exists, is not being removed (a removal lease left by a crash expires)
+    and has not been anonymised by retention."""
+    return {"job_id": job_id, "candidate_id": candidate_id, "$and": [_free("removing")],
+            "anonymize_pending": None, "anonymized_at": None}
 
 
 async def require_active(job_id: str, candidate_id: str, projection: dict | None = None) -> dict:
@@ -59,27 +65,48 @@ async def require_active(job_id: str, candidate_id: str, projection: dict | None
 
 async def undo_if_removed(job_id: str, candidate_id: str, collection: str, result) -> None:
     """After an upsert (``result`` is its UpdateResult): if it inserted a record while a removal ran,
-    delete that record. An update to an existing record stays: a removal that goes ahead deletes it,
-    one that is refused must not lose it."""
-    if result.upserted_id is None or await db.applications.find_one(active(job_id, candidate_id), {"_id": 1}):
+    delete that record. If retention anonymised the application, scrub any updated personal data.
+    Other updates stay until the removal succeeds, so a refused removal preserves them."""
+    if await db.applications.find_one(active(job_id, candidate_id), {"_id": 1}):
         return
-    await db[collection].delete_one({"_id": result.upserted_id})
-    if await db.applications.find_one({"job_id": job_id, "candidate_id": candidate_id}, {"_id": 1}):
+    if result.upserted_id is not None:
+        await db[collection].delete_one({"_id": result.upserted_id})
+    app = await db.applications.find_one({"job_id": job_id, "candidate_id": candidate_id},
+                                         {"anonymize_pending": 1, "anonymized_at": 1})
+    if app and (app.get("anonymize_pending") or app.get("anonymized_at")):
+        # Anonymised (or being anonymised) by retention: an update to an existing record can't
+        # stay either, so strip it again
+        from app.services import retention
+        await retention.scrub_records(job_id, candidate_id)
+        raise HTTPException(409, "This candidate's personal data was removed under the workspace's retention "
+                                 "policy, so this wasn't saved.")
+    if result.upserted_id is None:
+        return
+    if app:
         raise HTTPException(409, "This candidate is being removed right now, so this wasn't saved.")
     raise HTTPException(404, "Candidate not found")
 
 
-async def start_removal(job_id: str, candidate_id: str, by: str) -> str | None:
-    """Take the removal lease. Returns its token, None if there is no application; 409 while busy."""
+CHANGED = "This candidate changed since the retention check."
+
+
+async def start_removal(job_id: str, candidate_id: str, by: str, expect: dict | None = None) -> str | None:
+    """Take the removal lease. Returns its token, None if there is no application; 409 while busy.
+
+    ``expect``: conditions the application must still meet (retention's revision); 409 if it doesn't."""
     lease = {"at": datetime.utcnow(), "by": by, "token": secrets.token_hex(8)}
     got = await db.applications.find_one_and_update(
-        {"job_id": job_id, "candidate_id": candidate_id, "$and": [_free("removing"), _free("booking")]},
+        {"job_id": job_id, "candidate_id": candidate_id,
+         "$and": [_free("removing"), _free("booking"), expect or {}]},
         {"$set": {"removing": lease}}, projection={"_id": 1})
     if got:
         return lease["token"]
     app = await db.applications.find_one({"job_id": job_id, "candidate_id": candidate_id}, {"removing": 1})
     if not app:
         return None
+    if expect and not await db.applications.find_one({"job_id": job_id, "candidate_id": candidate_id, "$and": [expect]},
+                                                     {"_id": 1}):
+        raise HTTPException(409, CHANGED)
     if app.get("removing"):
         raise HTTPException(409, "This candidate is already being removed.")
     raise HTTPException(409, "An interview for this candidate is being booked right now. Try again in a moment.")
@@ -111,10 +138,10 @@ async def end_removal(job_id: str, candidate_id: str, token: str) -> None:
 
 
 async def start_booking(job_id: str, candidate_id: str) -> str:
-    """Take the booking lease; 404 if the candidate is gone or being removed, 409 if another booking runs."""
+    """Take the booking lease; 404 if the application is inactive, 409 if another booking runs."""
     token = secrets.token_hex(8)
     got = await db.applications.find_one_and_update(
-        {"job_id": job_id, "candidate_id": candidate_id, "$and": [_free("removing"), _free("booking")]},
+        {**active(job_id, candidate_id), "$and": [_free("removing"), _free("booking")]},
         {"$set": {"booking": {"at": datetime.utcnow(), "token": token}}}, projection={"_id": 1})
     if got:
         return token

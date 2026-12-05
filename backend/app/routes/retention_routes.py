@@ -23,7 +23,7 @@ from fastapi.responses import Response
 from app.auth import AuthUser, get_current_user, require_job_action
 from app.database import db
 from app.org import access, job_filter, membership, reject_api_key, require_manager
-from app.services import blind, retention, upload_store
+from app.services import audit, blind, retention, upload_store
 from app.services.retention import RetentionPolicy
 
 router = APIRouter(tags=["data protection"])
@@ -42,6 +42,7 @@ async def get_retention(user: AuthUser = Depends(get_current_user)):
 async def save_retention(body: RetentionPolicy, user: AuthUser = Depends(get_current_user)):
     m = await require_manager(user)
     await db.orgs.update_one({"_id": ObjectId(m["org_id"])}, {"$set": {"retention": body.model_dump()}})
+    await audit.record(user, "retention.policy_changed", m["org_id"], details=body.model_dump())
     return {"policy": body.model_dump()}
 
 
@@ -113,6 +114,8 @@ async def export_candidate(job_id: str, candidate_id: str, job: dict = Depends(r
             except upload_store.UploadMissing:
                 continue
         content = await asyncio.to_thread(_zip, data, files)
+    await audit.record(user, "candidate.exported", job.get("org_id"),
+                       target={"job_id": job_id, "candidate_id": candidate_id})
     safe = re.sub(r"[^A-Za-z0-9_-]", "", candidate_id)[:64] or "candidate"
     return Response(content, media_type="application/zip", headers={
         "Content-Disposition": f'attachment; filename="candidate-{safe}.zip"', "Cache-Control": "no-store"})

@@ -1236,21 +1236,21 @@ async def remove_candidate(job_id: str, candidate_id: str, org_id: str | None, e
     if await db.tasks.find_one(_tasks_of(candidate_id, job_id=job_id, status={"$in": _IN_FLIGHT}), {"_id": 1}):
         raise HTTPException(409, "This resume is still being screened. Try again when it has finished.")
     # None when there is no application (a retry of a removal that stopped part-way)
-    token = await erasure.start_removal(job_id, candidate_id, actor.uid if actor else "retention")
+    token = await erasure.start_removal(job_id, candidate_id, actor.uid if actor else "retention", expect=expect)
+    if expect and not token:
+        raise HTTPException(409, erasure.CHANGED)
     try:
-        if expect and (not token or not await db.applications.find_one({"$and": [
-            erasure.owned(job_id, candidate_id, token), expect,
-        ]}, {"_id": 1})):
-            raise HTTPException(409, "This candidate changed since the retention check.")
         removed, purged, pending, kept = await _remove(org_id, job_id, candidate_id, pair, token, expect)
     except BaseException:
         if token:
             await erasure.end_removal(job_id, candidate_id, token)
         raise
     print(f"[DELETE] Candidate {candidate_id} removed from job {job_id} (purged={purged}, files pending={pending}): {removed}")
+    details = {"candidate_purged": purged and not pending, "removed": removed}
+    if actor is None:
+        details["reason"] = "retention"
     await audit.record(actor or "system", "candidate.deleted", org_id,
-                       target={"job_id": job_id, "candidate_id": candidate_id},
-                       details={"candidate_purged": purged and not pending, "removed": removed})
+                       target={"job_id": job_id, "candidate_id": candidate_id}, details=details)
     return {"status": "deleted", "candidate_purged": purged and not pending, "removed": removed,
             "files_pending_cleanup": pending, "calendar_events_left": kept}
 
@@ -1276,7 +1276,7 @@ async def _remove(org_id: str | None, job_id: str, candidate_id: str, pair: dict
     removed = {"applications": (await db.applications.delete_one(query)).deleted_count}
     if not removed["applications"]:
         if expect:
-            raise HTTPException(409, "This candidate changed since the retention check.")
+            raise HTTPException(409, erasure.CHANGED)
         if token:
             raise HTTPException(409, erasure.LOST_LEASE)
     removed["evaluations"] = (await db.evaluations.delete_many(pair)).deleted_count
