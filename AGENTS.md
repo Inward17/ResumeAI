@@ -12,12 +12,14 @@ Instructions for coding and review agents working on ResumeAI: an AI resume-scre
 | `frontend/src/components/` | Pages and shared UI (`common.jsx`) |
 | `frontend/src/services/` | API calls; snake_case to camelCase conversion happens here |
 | `tests/` | Backend tests (run from the repository root) |
+| `frontend/e2e/` | Playwright end-to-end tests against the dev server with sign-in bypassed and a fake API |
 
 ## Commands
 
 ```bash
 pytest                          # from the repository root; external services are mocked
-cd frontend && yarn build       # the frontend has no test suite or linter, so the build is the check
+cd frontend && yarn build       # no linter: the build is the compile check
+cd frontend && yarn test:e2e    # Playwright, backend mocked in the browser (e2e/mock-api.js); first run: npx playwright install chromium
 ```
 
 Both run in CI on every pull request. Pushes to `main` deploy the frontend to GitHub Pages and the backend to Hugging Face.

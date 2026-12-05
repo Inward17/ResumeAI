@@ -1,0 +1,47 @@
+import { test, expect, expectNoHorizontalScroll } from './fixtures.js';
+
+test('homepage loads and links signed-in users to the dashboard', async ({ page, api }) => {
+  await page.goto('/');
+  await expect(page.getByRole('heading', { level: 1 })).toContainText('Screen resumes with');
+  await page.getByRole('link', { name: 'Open dashboard' }).first().click();
+  await expect(page).toHaveURL(/\/dashboard$/);
+  await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
+  expect(api.unhandled).toEqual([]);
+});
+
+test('sign-in bypass goes straight to the app, and /login redirects there', async ({ page }) => {
+  await page.goto('/login');
+  await expect(page).toHaveURL(/\/dashboard$/);
+  await expect(page.getByText('Backend Engineer').first()).toBeVisible();
+});
+
+test('every settings tab renders', async ({ page }) => {
+  await page.goto('/settings');
+  const nav = page.getByRole('navigation', { name: 'Settings sections' });
+  const tabs = [
+    ['General', 'Strong role match'],
+    ['Team', 'Local Developer'],
+    ['AI', "Today's usage"],
+    ['Integrations', 'Google Calendar'],
+    ['API keys', 'MCP'],
+    ['Plan & usage', 'Current plan'],
+  ];
+  for (const [tab, content] of tabs) {
+    await nav.getByRole('button', { name: tab, exact: true }).click();
+    await expect(nav.getByRole('button', { name: tab, exact: true })).toHaveAttribute('aria-current', 'page');
+    await expect(page.getByRole('main').getByText(content).first()).toBeVisible();
+  }
+});
+
+test.describe('375px phone layout', () => {
+  test.use({ viewport: { width: 375, height: 812 } });
+
+  for (const path of ['/', '/dashboard', '/jobs', '/jobs/job-1', '/interviews', '/reports', '/settings']) {
+    test(`no horizontal scroll on ${path}`, async ({ page }) => {
+      await page.goto(path);
+      await page.waitForLoadState('networkidle');
+      await expect(page.locator('[aria-busy="true"]')).toHaveCount(0);
+      await expectNoHorizontalScroll(page);
+    });
+  }
+});
