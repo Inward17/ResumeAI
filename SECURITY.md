@@ -72,6 +72,8 @@ Resumes, and everything fetched about a candidate (GitHub repositories, READMEs,
 - Don't log resume contents or contact details. Log candidate ids instead.
 - Deleting a job must also remove its applications and evaluations.
 - Removing a candidate from a job (`DELETE /api/v1/jobs/{job_id}/candidates/{candidate_id}`, `candidate.delete`) must remove everything stored for that application, and the candidate's resume and verification data once no job holds them. It is permanent, so workspace API keys can't call it, even though they otherwise act with Recruiter rights.
+- Retention policies (`orgs.retention`, owner/admin only, off by default) delete or anonymise candidates some months after a final status, with the same refusals as a manual removal. Anonymising must leave nothing that identifies the person (name, contacts, links, resume text or file, cover letter, interview notes, raw verification data); only status, dates, history and scores stay for reports.
+- The candidate data export (`GET /api/v1/jobs/{job_id}/candidates/{candidate_id}/export`, `candidate.export`: owners, admins, recruiters) returns only this workspace's records and never secrets such as scheduling-link hashes. It is a bulk copy of personal data, so workspace API keys can't call it.
 - Candidate data sent to a new third-party service, or stored in new browser storage, needs a stated reason in the pull request.
 - Test data and fixtures must be fictional (`example.com` addresses).
 
