@@ -1,0 +1,13 @@
+# Telemetry for the separate worker container (docker-compose.worker.yml).
+# Use together with docker-compose.observability.yml, see its header.
+
+services:
+  worker:
+    environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://lgtm:4318
+      OTEL_SERVICE_NAME: resumeai-worker
+      DEPLOYMENT_ENVIRONMENT: local
+      OTEL_METRIC_EXPORT_INTERVAL: "15000"
+      OTEL_LOGS_EXPORTER: otlp
+    depends_on:
+      - lgtm

@@ -6,7 +6,19 @@ from fastapi import APIRouter, Depends
 from app.auth import AuthUser, get_current_user, require_candidate_access
 from pydantic import BaseModel
 
+from app.services import blind
+
 router = APIRouter(prefix="/verification", tags=["unified-verification"])
+
+
+async def _shown(candidate_id: str, user: AuthUser, result: dict) -> dict:
+    """Blind screening: only statuses, scores and scrubbed discrepancies; the raw GitHub, LinkedIn,
+    web and profile data name the person in too many places to scrub."""
+    masker = await blind.masker_for_candidate(candidate_id, user)
+    if not masker:
+        return result
+    keep = ("candidateId", "createdAt", "updatedAt", "verificationStatus", "matchScore")
+    return {**masker.redact({k: result.get(k) for k in keep}), "candidateId": candidate_id, "identity_hidden": True}
 
 
 class VerificationStatusRequest(BaseModel):
@@ -40,15 +52,11 @@ async def get_verification_status(request: VerificationStatusRequest, user: Auth
     
     # Remove MongoDB _id from response
     result.pop("_id", None)
-    
-    return {
-        "status": "found",
-        "data": result
-    }
+    return {"status": "found", "data": await _shown(request.candidate_id, user, result)}
 
 
 @router.get("/verification-status/{candidate_id}", dependencies=[Depends(require_candidate_access)])
-async def get_verification_status_get(candidate_id: str):
+async def get_verification_status_get(candidate_id: str, user: AuthUser = Depends(get_current_user)):
     """GET endpoint for verification status (for easy testing)"""
     from app.database import db
     
@@ -64,8 +72,4 @@ async def get_verification_status_get(candidate_id: str):
         }
     
     result.pop("_id", None)
-    
-    return {
-        "status": "found",
-        "data": result
-    }
+    return {"status": "found", "data": await _shown(candidate_id, user, result)}
