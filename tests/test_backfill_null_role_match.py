@@ -1,7 +1,10 @@
 """Backfill for issue #93: unscored role matches stored as 0 become None; real zeros stay."""
+import argparse
+
+import pytest
 from bson import ObjectId
 
-from scripts.backfill_null_role_match import backfill
+from scripts.backfill_null_role_match import _positive_int, backfill
 
 ZERO_SKILLS = [{"skill": "Python", "score": 0, "found": False, "match_location": "not_found"}]
 
@@ -55,3 +58,71 @@ async def test_logs_ids_not_candidate_data(mock_db):
     lines = []
     await backfill(mock_db, apply=True, log=lines.append)
     assert "Jane Example" not in "\n".join(lines) and "unscored_a" in "\n".join(lines)
+
+
+class _Recorder:
+    """Wraps db.applications: records reads/writes in order; can re-score a row just before a write."""
+
+    def __init__(self, db, rescore=None):
+        self._db, self.events, self._rescore = db, [], rescore
+        self.applications = self
+
+    def __getattr__(self, name):
+        if name in ("find", "update_many"):
+            return object.__getattribute__(self, "_" + name)
+        if name == "count_documents":
+            return self._db.applications.count_documents
+        return getattr(self._db, name)
+
+    def _find(self, *args, **kwargs):
+        cursor = self._db.applications.find(*args, **kwargs)
+        rec = self
+
+        class _Cursor:
+            def batch_size(self, n):
+                cursor.batch_size(n)
+                return self
+
+            async def __aiter__(self):
+                async for doc in cursor:
+                    rec.events.append("read")
+                    yield doc
+
+        return _Cursor()
+
+    async def _update_many(self, filt, update):
+        self.events.append("write")
+        if self._rescore:
+            await self._db.applications.update_one(
+                {"_id": self._rescore}, {"$set": {"score_details.skill_matches": ZERO_SKILLS}})
+            self._rescore = None
+        return await self._db.applications.update_many(filt, update)
+
+
+async def test_streams_scan_writes_before_reading_everything(mock_db):
+    await _setup(mock_db)
+    rec = _Recorder(mock_db)
+    result = await backfill(rec, apply=True, batch_size=2, log=lambda _: None)
+    assert result["updated"] == 4
+    # 4 matches, batch 2: the first write comes after 2 reads, not after all 4
+    assert rec.events == ["read", "read", "write", "read", "read", "write"]
+
+
+async def test_reports_attempted_vs_updated_when_row_changed_since_read(mock_db):
+    await _setup(mock_db)
+    lines = []
+    rec = _Recorder(mock_db, rescore="unscored_a")
+    result = await backfill(rec, apply=True, log=lines.append)
+    assert result["matched"] == 4 and result["updated"] == 3
+    text = "\n".join(lines)
+    assert "attempted 4, updated 3, skipped 1" in text
+    assert "attempted ids:" in text and "Done: 3 of 4" in text
+    assert (await _scores(mock_db))["unscored_a"] == 0.0
+
+
+async def test_rejects_non_positive_batch_size(mock_db):
+    for bad in (0, -1):
+        with pytest.raises(ValueError):
+            await backfill(mock_db, batch_size=bad)
+        with pytest.raises(argparse.ArgumentTypeError):
+            _positive_int(str(bad))
