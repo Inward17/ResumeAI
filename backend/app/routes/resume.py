@@ -1182,7 +1182,7 @@ async def get_job_candidates(job_id: str, skip: int = 0, limit: int = 1000):
 async def reveal_identity(job_id: str, candidate_id: str, user: AuthUser = Depends(get_current_user)):
     """Blind screening: show a masked candidate's identity to everyone on this job, recording who and when."""
     reject_api_key(user)
-    record = {"by": user.uid, "by_name": user.name or user.email, "at": datetime.utcnow()}
+    record = {"by": user.uid, "by_name": user.name or user.email, "at": datetime.utcnow(), "reason": "Reveal identity"}
     app = await db.applications.find_one_and_update(
         {"job_id": job_id, "candidate_id": candidate_id, "identity_revealed": None},
         {"$set": {"identity_revealed": record}}, projection={"_id": 1})

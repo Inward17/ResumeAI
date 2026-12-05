@@ -12,6 +12,8 @@ from datetime import datetime
 from app.database import db
 
 HISTORY_LIMIT = 50
+# Blind screening (services/blind.py): the first move to one of these records the identity reveal
+REVEAL_STATUSES = {"interview", "offer", "hired"}
 
 
 def history_entry(status: str, by: str | None, at: datetime | None = None) -> dict:
@@ -37,6 +39,10 @@ async def set_status(job_id: str, candidate_id: str, status: str, by: str | None
         projection={"status": 1, "updated_at": 1, "application_date": 1, "status_history": 1},
     )
     if before:
+        if status.strip().lower() in REVEAL_STATUSES:
+            await db.applications.update_one(
+                {"_id": before["_id"], "identity_revealed": None},
+                {"$set": {"identity_revealed": {"by": by, "at": now, "reason": f"Moved to {status}"}}})
         if not before.get("status_history") and before.get("status"):
             # Predates status tracking: keep the stage it had reached, marked legacy so
             # reports still know the earlier history is missing

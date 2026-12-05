@@ -4,9 +4,12 @@ skills and evidence rather than name, school or contact details.
 
 - On for a job when ``jobs.blind_screening`` is True, or when it is unset (None) and the
   workspace's ``orgs.blind_screening`` is True. Owners and admins change both ("blind.manage").
-- While on, an application is masked until its identity is revealed: an owner/admin used
-  "Reveal identity" (``applications.identity_revealed = {by, by_name, at}``), or the
-  application is (or ever was) at Interview, Offer or Hired.
+- While on, an application is masked until ``applications.identity_revealed = {by, at, reason}``
+  is recorded. Only two things record it, each with who and when: an owner/admin's
+  "Reveal identity" (``blind.manage``), or the first move to Interview, Offer or Hired by
+  someone allowed to change the stage (``candidate.status``; status_history.set_status records
+  it). Moving to Interview is the reveal milestone on purpose: interviews need the person's
+  name and email (calendar invites). Status history alone never reveals.
 - Masked responses swap the name for a stable pseudonym ("Candidate 7F3A"), drop email, phone,
   profile handles and links, the resume file name, school names and education years, and scrub
   the same identifiers from any text (discrepancies, cover letters, interview questions, fact
@@ -22,7 +25,6 @@ from bson import ObjectId
 from app.database import db
 from app.org import access, job_filter
 
-REVEAL_STATUSES = {"interview", "offer", "hired"}
 HIDDEN = "[hidden]"
 # Keys whose values identify the person; dropped (None) from masked payloads. Not "github"/"linkedin":
 # they are verification statuses elsewhere; the profile links under those keys are scrubbed as text.
@@ -43,10 +45,8 @@ def pseudonym(candidate_id: str) -> str:
 
 
 def is_revealed(app: dict) -> bool:
-    if app.get("identity_revealed"):
-        return True
-    statuses = [app.get("status")] + [e.get("status") for e in app.get("status_history") or [] if isinstance(e, dict)]
-    return any(str(s or "").strip().lower() in REVEAL_STATUSES for s in statuses)
+    """Only the recorded reveal counts (see module docstring)."""
+    return bool(app.get("identity_revealed"))
 
 
 def _alternation(terms: Iterable[str]) -> Optional[str]:
@@ -156,7 +156,7 @@ async def masked_pairs(pairs: Iterable[tuple]) -> set:
         return set()
     apps = db.applications.find(
         {"job_id": {"$in": list({j for j, _ in pairs})}, "candidate_id": {"$in": list({c for _, c in pairs})}},
-        {"job_id": 1, "candidate_id": 1, "status": 1, "status_history.status": 1, "identity_revealed": 1})
+        {"job_id": 1, "candidate_id": 1, "identity_revealed": 1})
     return {(a["job_id"], a["candidate_id"]) async for a in apps
             if (a["job_id"], a["candidate_id"]) in pairs and not is_revealed(a)}
 

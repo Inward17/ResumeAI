@@ -1,6 +1,6 @@
 """
 Blind screening (app/services/blind.py): identity masked server-side in every candidate surface
-until an owner/admin reveals it or the candidate reaches Interview; scores unchanged.
+until a reveal is recorded (owner/admin "Reveal identity", or the first move to Interview); scores unchanged.
 """
 from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, patch
@@ -115,10 +115,20 @@ class TestCandidateList:
         path = f"/api/v1/jobs/{job_id}/candidates/cand-1/status"
         assert (await client.put(path, json={"status": "Shortlisted"})).status_code == 200
         assert (await _row(client, job_id))[1]["identity_hidden"] is True
+        _sign_in_as(_user("rec"))  # a recruiter may move the stage, and the move is the recorded reveal
         assert (await client.put(path, json={"status": "Interview"})).status_code == 200
-        assert (await _row(client, job_id))[1]["name"] == NAME
+        _, row = await _row(client, job_id)
+        assert row["name"] == NAME
+        assert row["identity_revealed"]["by"] == "rec" and row["identity_revealed"]["reason"] == "Moved to Interview"
         assert (await client.put(path, json={"status": "Rejected"})).status_code == 200
         assert (await _row(client, job_id))[1]["name"] == NAME  # once revealed, stays revealed
+
+    async def test_status_history_alone_does_not_reveal(self, client, mock_db):
+        """PR #122 review: only a recorded reveal counts, not stage history written some other way."""
+        _, job_id = await _setup(client, mock_db, status="Interview")
+        await mock_db.applications.update_one({}, {"$push": {"status_history": {"status": "Hired", "at": datetime.utcnow()}}})
+        _, row = await _row(client, job_id)
+        assert row["identity_hidden"] is True and not leaks(row)
 
 
 class TestRevealAndSettings:
