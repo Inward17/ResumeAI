@@ -34,7 +34,7 @@ module.exports = {
         danger: { DEFAULT: token('danger'), soft: token('danger-soft') },
         info: { DEFAULT: token('info'), soft: token('info-soft') },
         // HireCert landing page: set per section by .hc-a / .hc-b (src/index.css)
-        hc: { bg: token('hc-bg'), fg: token('hc-fg'), muted: token('hc-muted'), accent: token('hc-accent'), link: token('hc-link') },
+        hc: { bg: token('hc-bg'), fg: token('hc-fg'), muted: token('hc-muted'), accent: token('hc-accent'), link: token('hc-link'), card: token('hc-card'), warn: token('hc-warn') },
       },
       boxShadow: {
         card: '0 1px 2px rgb(0 0 0 / 0.04)',

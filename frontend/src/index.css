@@ -99,12 +99,14 @@
   .hc-a {
     --hc-bg: 239 237 234; --hc-fg: 4 8 10; --hc-muted: 90 89 83;
     --hc-accent: 22 101 52; --hc-link: 29 78 216;
+    --hc-card: 248 247 244; --hc-warn: 154 52 18;
   }
   .hc-b, .dark .hc-a {
     --hc-bg: 4 8 10; --hc-fg: 239 237 234; --hc-muted: 154 152 147;
     --hc-accent: 34 197 94; --hc-link: 96 165 250;
+    --hc-card: 13 19 22; --hc-warn: 251 146 60;
   }
-  .dark .hc-b { --hc-bg: 13 19 22; }
+  .dark .hc-b { --hc-bg: 13 19 22; --hc-card: 22 30 34; }
   .hc-a, .hc-b { background-color: rgb(var(--hc-bg)); color: rgb(var(--hc-fg)); }
   .hc-a :focus-visible, .hc-b :focus-visible {
     box-shadow: none; outline: 2px solid rgb(var(--hc-accent)); outline-offset: 3px;
@@ -113,6 +115,83 @@
   /* Scroll-read paragraph: Home.jsx sets --p (0..1) while it scrolls past; word --i lights at --p*--n.
      Without JS or with reduced motion --p stays 1, so every word is fully visible. */
   .hc-words > span { opacity: clamp(0.18, calc(var(--p, 1) * var(--n) - var(--i)), 1); }
+
+  /* Paper grain (static, under the content) */
+  .hc-grain { position: relative; isolation: isolate; }
+  .hc-grain::before {
+    content: ''; position: absolute; inset: 0; z-index: -1; pointer-events: none;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 .55 -.2'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+    opacity: 0.35;
+  }
+  .dark .hc-grain::before { display: none; }
+
+  /* Buttons: a fill sweeps in from the left on hover/focus */
+  .hc-btn { position: relative; isolation: isolate; overflow: hidden; }
+  .hc-btn::before {
+    content: ''; position: absolute; inset: 0; z-index: -1; background: var(--sweep);
+    transform: scaleX(0); transform-origin: right; transition: transform 0.45s cubic-bezier(0.7, 0, 0.2, 1);
+  }
+  .hc-btn:hover::before, .hc-btn:focus-visible::before { transform: scaleX(1); transform-origin: left; }
+
+  /* Headline lines: each line slides up out of its own mask */
+  .hc-mask { display: block; overflow: hidden; padding: 0 0.12em 0.08em 0; margin-bottom: -0.08em; }
+  .hc-mask > span { display: block; }
+
+  /* Hero image: blend its own background into the section */
+  .hc-hero-img {
+    mix-blend-mode: multiply;
+    -webkit-mask-image: radial-gradient(closest-side, #000 72%, transparent); mask-image: radial-gradient(closest-side, #000 72%, transparent);
+  }
+  .dark .hc-hero-img { mix-blend-mode: normal; }
+  .hc-glow { pointer-events: none; border-radius: 9999px; background: radial-gradient(closest-side, rgb(34 197 94 / 0.4), transparent); mix-blend-mode: multiply; }
+  .dark .hc-glow { mix-blend-mode: screen; }
+  .hc-par { transform: translate3d(calc(var(--mx, 0) * var(--d, 0) * 1px), calc(var(--my, 0) * var(--d, 0) * 1px), 0); transition: transform 0.7s cubic-bezier(0.2, 0.7, 0.2, 1); }
+  .hc-par-y { transform: translate3d(0, calc(var(--sy, 0) * var(--s, 0) * 1px), 0); }
+  /* Scan line: a gradient whose bottom edge is the line, moved through the clip box */
+  .hc-scan { pointer-events: none; overflow: hidden; }
+  .hc-scan::before {
+    content: ''; position: absolute; inset: 0; transform: translateY(-101%);
+    background: linear-gradient(to bottom, transparent 70%, rgb(34 197 94 / 0.16) 97%, rgb(34 197 94 / 0.9) 99.4%, transparent);
+  }
+
+  .hc-marquee { display: flex; width: max-content; }
+
+  /* Score rings and bars (Mockups.jsx) show their final value unless an ancestor plays them */
+  .hc-bar { transform-origin: left; }
+
+  /* Sticky "How it works" stage: mockups stacked, the active one shown */
+  .hc-stage > * { grid-area: 1 / 1; transition: opacity 0.45s ease, transform 0.7s cubic-bezier(0.16, 1, 0.3, 1); }
+  .hc-stage > :not([data-active]) { opacity: 0; transform: translateY(28px) scale(0.97); pointer-events: none; }
+
+  /* Bento cards: lift, travelling border, cursor spotlight (dark cards) */
+  .hc-card { position: relative; isolation: isolate; overflow: hidden; transition: transform 0.5s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.5s; }
+  .hc-edge {
+    position: absolute; inset: 0; padding: 1px; pointer-events: none; opacity: 0; transition: opacity 0.4s; overflow: hidden;
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor;
+    mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  }
+  .hc-edge::before {
+    content: ''; position: absolute; left: 50%; top: 50%; width: 250%; aspect-ratio: 1; transform: translate(-50%, -50%);
+    background: conic-gradient(transparent 0 70%, rgb(var(--hc-accent)) 88%, transparent);
+  }
+  .hc-card:hover .hc-edge, .hc-card:focus-within .hc-edge { opacity: 1; }
+  .hc-spot {
+    position: absolute; left: 0; top: 0; z-index: -1; width: 420px; height: 420px; margin: -210px 0 0 -210px; pointer-events: none;
+    border-radius: 9999px; background: radial-gradient(closest-side, rgb(var(--hc-accent) / 0.16), transparent);
+    transform: translate(var(--x, -999px), var(--y, -999px)); opacity: 0; transition: opacity 0.3s;
+  }
+  .hc-card:hover .hc-spot { opacity: 1; }
+
+  /* Fairness: a fill wipes across the outlined word; with --p unset (reduced motion) it is full */
+  .hc-outline { color: transparent; -webkit-text-stroke: 1px rgb(var(--hc-fg) / 0.35); }
+  .hc-wipe { overflow: hidden; transform: translateX(calc((var(--p, 1) - 1) * 100%)); }
+  .hc-wipe > * { transform: translateX(calc((1 - var(--p, 1)) * 100%)); }
+  .hc-fade-img {
+    -webkit-mask-image: linear-gradient(to left, #000 15%, transparent 85%), linear-gradient(to bottom, #000 50%, transparent);
+    -webkit-mask-composite: source-in;
+    mask-image: linear-gradient(to left, #000 15%, transparent 85%), linear-gradient(to bottom, #000 50%, transparent);
+    mask-composite: intersect;
+  }
 }
 
 @keyframes loader-slide {
@@ -155,6 +234,44 @@
   .ill-check { stroke-dasharray: 1; animation: draw 350ms ease-out both; animation-delay: calc(900ms + var(--i, 0) * 150ms); }
   .ill-pop { transform-box: fill-box; transform-origin: center; animation: pop 300ms ease-out both; animation-delay: calc(850ms + var(--i, 0) * 150ms); }
   .ill-scan { animation: scan 4s ease-in-out infinite; }
+
+  /* HireCert landing (Home.jsx); whole hero entrance finishes in about 1.1 s */
+  .hc-mask > span { animation: hc-rise 0.8s cubic-bezier(0.16, 1, 0.3, 1) backwards; animation-delay: calc(60ms + var(--i, 0) * 90ms); }
+  .hc-img-in { animation: hc-img 1s cubic-bezier(0.16, 1, 0.3, 1) 0.1s backwards; }
+  .hc-chip-in { animation: hc-up 0.7s cubic-bezier(0.16, 1, 0.3, 1) 0.45s backwards; }
+  .hc-glow { animation: hc-breathe 4s ease-in-out infinite alternate; }
+  .hc-scan::before { animation: hc-scan 3.6s cubic-bezier(0.45, 0, 0.55, 1) 1.1s infinite; }
+  .hc-marquee { animation: hc-marquee 50s linear infinite; }
+  .hc-marquee:hover { animation-play-state: paused; }
+  .hc-paused .hc-glow, .hc-paused .hc-scan::before, .hc-paused .hc-marquee { animation-play-state: paused; }
+
+  .hc-stagger[data-reveal='in'] > * { animation: hc-up 0.9s cubic-bezier(0.16, 1, 0.3, 1) backwards; animation-delay: calc(var(--i, 0) * 120ms); }
+  :is([data-reveal='in'], [data-active], .hc-now) .hc-ring { animation: hc-ring 1.3s cubic-bezier(0.16, 1, 0.3, 1) 0.35s backwards; }
+  :is([data-reveal='in'], [data-active]) .hc-bar { animation: hc-bar 1.1s cubic-bezier(0.16, 1, 0.3, 1) 0.3s backwards; }
+  :is([data-reveal='in'], [data-active]) .hc-pop { animation: hc-up 0.6s cubic-bezier(0.16, 1, 0.3, 1) backwards; animation-delay: calc(200ms + var(--i, 0) * 80ms); }
+  [data-reveal='in'] .hc-mask > span { animation-delay: calc(var(--i, 0) * 110ms); }
+  [data-reveal='wait'] .hc-mask > span { animation: none; transform: translateY(105%); }
+
+  @media (hover: hover) {
+    .hc-card:hover { transform: translateY(-4px); box-shadow: 0 24px 48px -28px rgb(0 0 0 / 0.45); }
+    .hc-card:hover .hc-edge::before { animation: hc-spin 3.5s linear infinite; }
+  }
+}
+
+@keyframes hc-rise { from { transform: translateY(105%); } }
+@keyframes hc-up { from { opacity: 0; transform: translateY(40px); } }
+@keyframes hc-img { from { opacity: 0; transform: scale(1.04); } }
+@keyframes hc-breathe { from { opacity: 0.55; transform: scale(0.9); } }
+@keyframes hc-scan { 0% { transform: translateY(-101%); opacity: 0; } 12%, 85% { opacity: 1; } 100% { transform: translateY(0); opacity: 0; } }
+@keyframes hc-marquee { to { transform: translateX(-50%); } }
+@keyframes hc-ring { from { stroke-dashoffset: 100; } }
+@keyframes hc-bar { from { transform: scaleX(0); } }
+@keyframes hc-spin { from { transform: translate(-50%, -50%) rotate(0); } to { transform: translate(-50%, -50%) rotate(1turn); } }
+
+@media (prefers-reduced-motion: reduce) {
+  /* Marquee becomes a static wrapped list */
+  .hc-marquee { width: auto; flex-wrap: wrap; }
+  .hc-marquee-dup { display: none; }
 }
 
 @layer utilities {
