@@ -9,7 +9,7 @@ import { DEFAULT_PREFERENCES, loadPreferences, savePreferences } from '../lib/pr
 import { Card, CardHeader, PageContainer, PageHeader, Button } from './common';
 import ActivitySettings from './ActivitySettings';
 import { usePermissions } from '../lib/permissions';
-import { TeamSettings, AiSettings, IntegrationsSettings, ApiKeysSettings, UsageSettings } from './WorkspaceSettings';
+import { TeamSettings, AiSettings, IntegrationsSettings, ApiKeysSettings, UsageSettings, RetentionSettings } from './WorkspaceSettings';
 
 const THRESHOLDS = [
   {
@@ -119,6 +119,7 @@ const SECTIONS = [
   { id: 'integrations', label: 'Integrations', description: 'Your calendar and email, Slack, and the services ResumeAI runs on with their live limits and this workspace’s own keys.', Component: IntegrationsSettings },
   { id: 'api-keys', label: 'API keys', description: 'Keys for calling the ResumeAI API.', Component: ApiKeysSettings },
   { id: 'usage', label: 'Plan & usage', description: 'Plan and workspace counts.', Component: UsageSettings },
+  { id: 'retention', label: 'Data retention', description: 'How long candidate data is kept after a final decision.', Component: RetentionSettings },
   { id: 'activity', label: 'Activity', description: 'Who did what in this workspace: candidate views, decisions, jobs, members and settings. Owners and admins only.', Component: ActivitySettings, permission: 'audit.view' },
 ];
 

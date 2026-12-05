@@ -122,6 +122,21 @@ export const deleteCandidate = async (jobId, candidateId) => {
     return response.json();
 };
 
+/** Download everything stored about a candidate as a zip (subject access request) */
+export const exportCandidate = async (jobId, candidateId) => {
+    const response = await apiFetch(`/api/v1/jobs/${jobId}/candidates/${candidateId}/export`);
+    if (!response.ok) {
+        const err = await response.json().catch(() => ({}));
+        throw new Error(err.detail || 'Failed to export candidate data');
+    }
+    const url = URL.createObjectURL(await response.blob());
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `candidate-${candidateId}.zip`;
+    a.click();
+    URL.revokeObjectURL(url);
+};
+
 /** Set the job's hiring team (PUT /api/jobs/:id/team) */
 export const setJobTeam = async (jobId, teamUids) => {
     const response = await apiFetch(`/api/jobs/${jobId}/team`, {
@@ -180,6 +195,9 @@ const transformCandidateFromAPI = (c) => ({
     githubUrl: c.github_url || null,
     linkedinUrl: c.linkedin_url || null,
     hasCoverLetter: !!c.has_cover_letter,
+    // { action: 'delete' | 'anonymise', dueAt } when the workspace retention policy applies
+    retention: c.retention ? { action: c.retention.action, dueAt: c.retention.due_at } : null,
+    anonymized: !!c.anonymized,
     // Resume text a reader can't see (invisible, white or tiny); left out of parsing and scoring
     hiddenText: c.hidden_text && Number(c.hidden_text.chars) > 0
         ? { chars: Number(c.hidden_text.chars), excerpt: String(c.hidden_text.excerpt || '') }

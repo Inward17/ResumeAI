@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowRight, CalendarPlus, Trash2 } from 'lucide-react';
+import { ArrowRight, CalendarPlus, Download, Trash2 } from 'lucide-react';
 import Modal from './Modal';
 import { CANDIDATE_STATUSES } from '../lib/statuses';
 import { DEFAULT_PREFERENCES } from '../lib/preferences';
@@ -7,11 +7,26 @@ import { Button, Select } from './common';
 import CandidateDossier from './CandidateDossier';
 import { ScheduleDialog } from './Scheduling';
 import { usePermissions } from '../lib/permissions';
+import { exportCandidate } from '../services/jobService';
+import { useToast } from '../hooks/use-toast';
 
 const CandidateModal = ({ open, candidate, job, prefs = DEFAULT_PREFERENCES, onClose, onStatusUpdate, onTakeInterview, onScheduled, onRemove }) => {
   const [scheduling, setScheduling] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const { can } = usePermissions();
+  const { toast } = useToast();
   if (!candidate) return null;
+
+  const download = async () => {
+    setExporting(true);
+    try {
+      await exportCandidate(job.id, candidate.id);
+    } catch (err) {
+      toast({ title: 'Could not export', description: err.message, variant: 'destructive' });
+    } finally {
+      setExporting(false);
+    }
+  };
 
   return (
     <Modal
@@ -30,6 +45,11 @@ const CandidateModal = ({ open, candidate, job, prefs = DEFAULT_PREFERENCES, onC
             </Select>
           </div>
           <div className="flex flex-wrap items-center gap-3">
+            {job && can('candidate.export') && (
+              <Button variant="ghost" onClick={download} disabled={exporting}>
+                <Download aria-hidden="true" /> {exporting ? 'Exporting…' : 'Export data'}
+              </Button>
+            )}
             {onRemove && can('candidate.delete') && (
               <Button variant="danger-outline" onClick={() => onRemove(candidate)}>
                 <Trash2 aria-hidden="true" /> Remove candidate
