@@ -4,7 +4,7 @@
  */
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  RefreshCw, Mail, Phone, Briefcase, GraduationCap, AlertTriangle, CheckCircle2, CircleDashed, XCircle, Globe, Code2, Palette, Users, ChevronDown,
+  RefreshCw, Mail, Phone, Briefcase, GraduationCap, AlertTriangle, CalendarClock, CheckCircle2, CircleDashed, XCircle, Globe, Code2, Palette, Users, ChevronDown,
 } from 'lucide-react';
 import { DEFAULT_PREFERENCES } from '../lib/preferences';
 import { Github, Linkedin } from './BrandIcons';
