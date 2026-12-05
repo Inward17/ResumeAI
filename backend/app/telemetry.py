@@ -43,6 +43,13 @@ enabled = False
 tracer: trace.Tracer = trace.NoOpTracer()
 
 
+# Bucket bounds in seconds. Without them the SDK uses its millisecond defaults (0, 5, 10, 25, ...),
+# which put every database command and most AI calls in the first bucket.
+DB_BUCKETS = [0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10]
+AI_BUCKETS = [0.25, 0.5, 1, 2, 4, 8, 15, 30, 60, 120]
+TASK_BUCKETS = [1, 2.5, 5, 10, 20, 30, 60, 120, 300, 600, 1200]
+
+
 class _Metrics:
     """Every custom instrument. Request count/latency by route and status, and outgoing HTTP
     latency by host, come from the FastAPI and httpx instrumentations (http.server.request.duration,
@@ -50,13 +57,15 @@ class _Metrics:
 
     def __init__(self, meter: metrics.Meter):
         self.task_duration = meter.create_histogram(
-            "resumeai.task.duration", unit="s", description="Resume task run time, by outcome")
+            "resumeai.task.duration", unit="s", description="Resume task run time, by outcome",
+            explicit_bucket_boundaries_advisory=TASK_BUCKETS)
         self.task_failures = meter.create_counter(
             "resumeai.task.failures", description="Resume tasks that ended failed, by reason")
         self.ai_calls = meter.create_counter(
             "resumeai.ai.calls", description="AI provider calls, by provider and outcome")
         self.ai_duration = meter.create_histogram(
-            "resumeai.ai.duration", unit="s", description="AI provider call time, by provider and outcome")
+            "resumeai.ai.duration", unit="s", description="AI provider call time, by provider and outcome",
+            explicit_bucket_boundaries_advisory=AI_BUCKETS)
         self.ai_tokens = meter.create_counter(
             "resumeai.ai.tokens", description="Tokens reported by the AI provider, by provider and type")
         self.verification = meter.create_counter(
@@ -74,7 +83,8 @@ class _Metrics:
             "resumeai.mcp.tool_calls", description="MCP tool calls, by tool and outcome")
         self.db_duration = meter.create_histogram(
             "resumeai.db.operation.duration", unit="s",
-            description="MongoDB command time, by command and outcome")
+            description="MongoDB command time, by command and outcome",
+            explicit_bucket_boundaries_advisory=DB_BUCKETS)
 
 
 m = _Metrics(metrics.NoOpMeter("resumeai"))

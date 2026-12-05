@@ -317,6 +317,8 @@ class TestSignals:
         [s] = spans(otel, "mongodb.find")
         assert s.attributes["db.collection.name"] == "candidates"
         assert len(points(otel, "resumeai.db.operation.duration")) == 2
+        # Second-based buckets, not the SDK's millisecond defaults (0, 5, 10, ...)
+        assert points(otel, "resumeai.db.operation.duration")[0].explicit_bounds[0] == 0.001
         assert_no_pii(otel)
 
     def test_logs_get_trace_ids(self, otel):
