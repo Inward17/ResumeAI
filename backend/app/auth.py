@@ -216,11 +216,25 @@ async def require_job_owner(job_id: str, user: AuthUser = Depends(get_current_us
     return (await visible_job(job_id, user))[0]
 
 
+# Actions that upload, look people up or call the AI: never on the sample job (app/routes/onboarding_routes.py),
+# whose candidates are fictional and which must hold no real data.
+SAMPLE_REFUSED_ACTIONS = {"candidate.upload", "candidate.verify", "ai.run"}
+SAMPLE_REFUSED = ("This is the sample job: its candidates are fictional, so it takes no uploads, verification or AI "
+                  "requests. Create a job of your own for real resumes.")
+
+
+def refuse_sample(sample: bool) -> None:
+    if sample:
+        raise HTTPException(status_code=409, detail=SAMPLE_REFUSED)
+
+
 def require_job_action(action: str):
     """Dependency factory: the caller may see the job and their role allows ``action`` (app.org.PERMISSIONS)."""
     async def dependency(job_id: str, user: AuthUser = Depends(get_current_user)) -> dict:
         job, acc = await visible_job(job_id, user)
         require_action(acc, action)
+        if action in SAMPLE_REFUSED_ACTIONS:
+            refuse_sample(job.get("is_sample"))
         return job
     return dependency
 

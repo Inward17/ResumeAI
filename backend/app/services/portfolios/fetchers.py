@@ -44,6 +44,9 @@ class NotFound(Exception):
     pass
 
 
+WEB_CHECKS_NOT_SET_UP = "Website checks aren't set up yet"
+
+
 class NotConfigured(Exception):
     pass
 
@@ -51,10 +54,10 @@ class NotConfigured(Exception):
 def _firecrawl_settings() -> tuple:
     """(api key, api url, timeout seconds); read per call so the switch takes effect without a restart."""
     if os.getenv("PORTFOLIO_CHECKS_ENABLED", "true").strip().lower() in ("0", "false", "no", "off"):
-        raise NotConfigured("Portfolio checks are switched off (PORTFOLIO_CHECKS_ENABLED)")
+        raise NotConfigured("Portfolio checks are switched off")
     key = key_for("firecrawl")
     if not key:
-        raise NotConfigured("Firecrawl not configured")
+        raise NotConfigured(WEB_CHECKS_NOT_SET_UP)
     return key, os.getenv("FIRECRAWL_API_URL", "https://api.firecrawl.dev"), float(os.getenv("FIRECRAWL_TIMEOUT_SECONDS", "60"))
 
 

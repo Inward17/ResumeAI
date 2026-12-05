@@ -1,0 +1,36 @@
+# Pings the backend every 6 hours so the free Hugging Face Space doesn't go to sleep
+# (it sleeps after ~48 hours without traffic and then takes minutes to wake).
+# Uses the same repository variables as CI/CD: API_URL, else the URL derived from HF_SPACE.
+# Does nothing when neither is set. No secrets, no checkout. See docs/DEPLOYMENT.md.
+name: Keep backend warm
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  ping:
+    name: Ping /health
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: vars.API_URL != '' || vars.HF_SPACE != ''
+    steps:
+      - name: Request the health endpoint
+        env:
+          API_URL: ${{ vars.API_URL }}
+          HF_SPACE: ${{ vars.HF_SPACE }}
+        run: |
+          if [ -z "$API_URL" ]; then
+            API_URL="https://$(echo "$HF_SPACE" | tr '[:upper:]/_.' '[:lower:]---').hf.space"
+          fi
+          # A sleeping Space answers slowly while it wakes: retry, but give up within a few minutes
+          if curl --fail --silent --show-error --max-time 60 --retry 3 --retry-delay 20 --retry-all-errors \
+               -o /dev/null -w "HTTP %{http_code} in %{time_total}s\n" "${API_URL%/}/health"; then
+            echo "Backend is up"
+          else
+            echo "::warning::Backend health check failed at ${API_URL%/}/health"
+            exit 1
+          fi

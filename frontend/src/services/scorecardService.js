@@ -2,7 +2,7 @@
  * Interview scorecards (backend: app/routes/scorecard_routes.py).
  * Interviewer notes and AI text are plain text: render them as text only.
  */
-import { apiFetch } from './api';
+import { apiFetch, errorDetail } from './api';
 
 const call = async (path, options = {}, fallback = 'Request failed') => {
     const response = await apiFetch(path, {
@@ -11,7 +11,7 @@ const call = async (path, options = {}, fallback = 'Request failed') => {
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
-        const detail = Array.isArray(data.detail) ? data.detail.map((d) => d.msg).join(', ') : data.detail;
+        const detail = errorDetail(data.detail);
         const err = new Error(detail || fallback);
         err.status = response.status;
         throw err;

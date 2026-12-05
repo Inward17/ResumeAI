@@ -396,7 +396,7 @@ def _service(mock_db):
 
 FETCHED = [{"platform": "stackoverflow", "handle": "123456", "profile_url": "https://stackoverflow.com/users/123456",
             "status": "found", "name": "Ada Lovelace", "reputation": 4200, "top_tags": ["python"], "issues": []},
-           {"platform": "behance", "handle": "ada", "status": "not_configured", "note": "Firecrawl not configured",
+           {"platform": "behance", "handle": "ada", "status": "not_configured", "note": "Website checks aren't set up yet",
             "issues": []}]
 
 

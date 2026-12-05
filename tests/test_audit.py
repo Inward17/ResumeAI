@@ -124,6 +124,14 @@ class TestRecord:
         csv = (await client.get("/api/org/activity/export.csv")).text
         assert "rec@example.com" in csv and "hm@example.com" not in csv
 
+    async def test_sample_pipeline_add_and_remove_are_recorded(self, client, mock_db):
+        job_id = (await client.post("/api/onboarding/sample")).json()["job_id"]
+        assert (await client.post("/api/onboarding/sample")).json()["created"] is False  # existing: not recorded again
+        assert (await client.delete("/api/onboarding/sample")).status_code == 200
+        events = await _events(mock_db)
+        assert [(e["action"], e["target"]["job_id"]) for e in events if e["action"].startswith("job.")]             == [("job.created", job_id), ("job.deleted", job_id)]
+        assert events[0]["details"]["sample"] is True and events[-1]["actor"]["uid"] == TEST_USER_UID
+
     async def test_candidate_removal_is_recorded(self, client, mock_db):
         _, job_id = await _workspace(client, mock_db)
         assert (await client.delete(f"/api/v1/jobs/{job_id}/candidates/c1")).status_code == 200

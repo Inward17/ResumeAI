@@ -232,16 +232,15 @@ class TestReadFile:
         result = read_file("resume.pdf", b"fake-pdf-bytes")
         assert result == "PDF resume content"
 
-    @patch("app.utils.file_utils.docx")
-    def test_docx_file(self, mock_docx):
-        mock_para1 = MagicMock()
-        mock_para1.text = "Line 1"
-        mock_para2 = MagicMock()
-        mock_para2.text = "Line 2"
-        mock_doc = MagicMock()
-        mock_doc.paragraphs = [mock_para1, mock_para2]
-        mock_docx.Document.return_value = mock_doc
-        result = read_file("resume.docx", b"fake-docx-bytes")
+    def test_docx_file(self):
+        import io
+        import docx
+        doc = docx.Document()
+        doc.add_paragraph("Line 1")
+        doc.add_paragraph("Line 2")
+        buf = io.BytesIO()
+        doc.save(buf)
+        result = read_file("resume.docx", buf.getvalue())
         assert "Line 1" in result
         assert "Line 2" in result
 
