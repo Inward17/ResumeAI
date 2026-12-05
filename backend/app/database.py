@@ -81,6 +81,9 @@ _INDEXES = [
     ("jobs", [("owner_uid", ASCENDING), ("posted_at", DESCENDING)], {}),
     ("users", [("uid", ASCENDING)], {"unique": True}),
     ("jobs", [("org_id", ASCENDING), ("posted_at", DESCENDING)], {}),
+    # One "Try a sample pipeline" job per workspace (app/routes/onboarding_routes.py)
+    ("jobs", [("org_id", ASCENDING)], {"unique": True, "partialFilterExpression": {"is_sample": True},
+                                       "name": "one_sample_job_per_org"}),
     ("org_members", [("org_id", ASCENDING), ("uid", ASCENDING)], {"unique": True}),
     ("org_members", [("uid", ASCENDING)], {}),
     ("invites", [("token", ASCENDING)], {"unique": True}),

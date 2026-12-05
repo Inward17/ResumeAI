@@ -31,6 +31,7 @@ const transformJobFromAPI = (job) => ({
     shortlisted: job.shortlisted || 0,
     postedAt: job.posted_at,
     teamUids: job.team_uids || [],
+    isSample: !!job.is_sample,
 });
 
 /* ─────────────────────────────────────────────────────────────

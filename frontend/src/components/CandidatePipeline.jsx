@@ -22,6 +22,7 @@ import {
   Segmented, SearchInput, Tag, Skeleton, StatusSelect, IconButton,
 } from './common';
 import { SkeletonRegion, RowsSkeleton } from './ui/skeleton';
+import { SampleBanner } from './OnboardingChecklist';
 
 const ACCEPTED_TYPES = '.pdf,.docx,.doc,.txt';
 
@@ -73,12 +74,13 @@ const CandidatePipeline = () => {
   const { toast } = useToast();
   const prefs = useMemo(loadPreferences, []);
   const { can } = usePermissions();
-  const canUpload = can('candidate.upload');
   const canMove = can('candidate.status');
   const canDelete = can('candidate.delete');
   const [removing, setRemoving] = useState(null); // candidate waiting for the remove confirmation
 
   const [job, setJob] = useState(null);
+  // The sample job takes no uploads (the API refuses them too)
+  const canUpload = can('candidate.upload') && !job?.isSample;
   const [jobError, setJobError] = useState(null);
   const [candidates, setCandidates] = useState([]);
   const [scorecardCounts, setScorecardCounts] = useState({}); // { [candidateId]: { submitted, total } }
@@ -284,6 +286,8 @@ const CandidatePipeline = () => {
             </Button>
           )}
         />
+
+        {job?.isSample && <SampleBanner />}
 
         {/* Upload / screening progress */}
         {(uploading || activeTasks > 0 || newFailures > 0 || newUnpaired > 0) && (
