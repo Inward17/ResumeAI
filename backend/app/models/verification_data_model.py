@@ -1,7 +1,7 @@
 """
 Verification Data Model - Pydantic models for MongoDB verification_data collection
 """
-from typing import Optional, List
+from typing import Dict, Optional, List
 from datetime import datetime
 from pydantic import BaseModel, Field
 
@@ -188,6 +188,8 @@ class VerificationStatusModel(BaseModel):
     codingProfiles: str = "pending"  # verified/unverified/not_found/pending
     portfolios: str = "pending"  # verified/unverified/not_found/not_configured/pending
     discrepancies: List[Discrepancy] = Field(default_factory=list)
+    # Whether each check could run: ok / failed / rate_limited / unavailable / skipped
+    sources: Dict[str, str] = Field(default_factory=dict)
 
 
 class MatchScoreModel(BaseModel):
@@ -195,6 +197,8 @@ class MatchScoreModel(BaseModel):
     skillsMatch: float = 0
     linkedinMatch: float = 0  # how well LinkedIn agrees with the resume (0-100)
     overallCredibility: float = 0
+    # Sources the credibility was computed from (failed or unavailable ones are left out)
+    sourcesUsed: List[str] = Field(default_factory=list)
 
 
 # --- Main Verification Data Model ---

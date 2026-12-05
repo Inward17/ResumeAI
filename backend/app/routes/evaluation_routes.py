@@ -4,6 +4,7 @@ Evaluation Routes — Store interview evaluation scores in the evaluations colle
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException
 from app.auth import AuthUser, get_current_user, require_job_action, require_job_owner
+from app.services import audit, erasure
 from app.services.status_history import set_status
 from pydantic import BaseModel
 from typing import List, Dict
@@ -14,9 +15,8 @@ router = APIRouter(prefix="/jobs", tags=["evaluations"])
 
 
 async def _require_application(job_id: str, candidate_id: str) -> None:
-    """404 unless the candidate applied to this job (the job's workspace is checked by require_job_owner)."""
-    if not await db.applications.find_one({"job_id": job_id, "candidate_id": candidate_id}, {"_id": 1}):
-        raise HTTPException(404, "Candidate not found")
+    """404 unless the candidate applied to this job and isn't being removed (the job's workspace is checked by require_job_owner)."""
+    await erasure.require_active(job_id, candidate_id)
 
 # Statuses (old spellings included) that move to "Interview" once an evaluation is submitted
 EARLY_STATUSES = ["Under Review", "Shortlisted", "New", "Reviewing", "Pending Review", "new", "shortlisted", None]
@@ -60,14 +60,18 @@ async def submit_evaluation(job_id: str, candidate_id: str, evaluation: Evaluati
     }
 
     # Upsert: one evaluation per candidate+job pair
-    await db.evaluations.update_one(
+    result = await db.evaluations.update_one(
         {"job_id": job_id, "candidate_id": candidate_id},
         {"$set": doc},
         upsert=True,
     )
+    # A removal that started after the check above must not leave this behind
+    await erasure.undo_if_removed(job_id, candidate_id, "evaluations", result)
 
+    await audit.record(user, "evaluation.submitted", target={"job_id": job_id, "candidate_id": candidate_id},
+                       details={"total_score": evaluation.total_score})
     # An interviewed candidate is at the Interview stage; later stages are left alone
-    _, moved = await set_status(job_id, candidate_id, "Interview", user.uid, only_from=EARLY_STATUSES)
+    _, moved = await set_status(job_id, candidate_id, "Interview", user, source="system", only_from=EARLY_STATUSES)
 
     print(f"[Evaluation] ✅ Stored evaluation for {candidate_id} → job {job_id}: {evaluation.total_score:.1f}%")
 

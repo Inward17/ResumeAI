@@ -8,7 +8,7 @@ from rapidfuzz import fuzz
 import tldextract
 from itertools import permutations
 
-from app.services.search import search_web
+from app.services.search import search_web, firecrawl_search
 
 
 # ============================================================================
@@ -273,6 +273,19 @@ async def verify_entity(name: str, field_type: str) -> dict:
             break
     
     if not results:
+        # DuckDuckGo often answers datacenter IPs with nothing: ask Firecrawl once
+        results = await firecrawl_search(name, field_type)
+        if results is None:
+            # No search engine answered: couldn't check, which is not "not found"
+            return {
+                "verified": False,
+                "confidence": 0,
+                "match_type": "unavailable",
+                "top_result": None,
+                "unavailable": True,
+            }
+
+    if not results:
         return {
             "verified": False,
             "confidence": 0,
@@ -367,9 +380,15 @@ async def verify_profile(profile: dict) -> dict:
         for i in range(len(exp_results))
     ]
     
+    # Organisations no search engine could look up are left out of the scores
+    checked_edu = [e for e in verified_edu if not e.get("unavailable")]
+    checked_exp = [e for e in verified_exp if not e.get("unavailable")]
+    if (verified_edu or verified_exp) and not (checked_edu or checked_exp):
+        return {"error": "Web search is unavailable (no search engine answered)", "source_status": "unavailable"}
+
     # Compute scores
-    edu_score = compute_score(verified_edu, "education")
-    exp_score = compute_score(verified_exp, "experience")
+    edu_score = compute_score(checked_edu, "education")
+    exp_score = compute_score(checked_exp, "experience")
     
     return {
         "profile_url": profile.get("publicIdentifier", "N/A"),

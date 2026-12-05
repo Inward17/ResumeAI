@@ -3,6 +3,7 @@ import random
 import asyncio
 import langextract as lx
 from app.utils.prompts import PARSER_PROMPT, EXAMPLES
+from app import telemetry
 from app.services.provider_keys import key_for
 import os
 
@@ -79,6 +80,7 @@ def parse_projects(extractions):
     return projects
 
 
+@telemetry.ai_call("gemini", "gemini-2.5-flash")
 async def _extract_with_retries(text: str):
     """Call langextract with bounded concurrency, retrying rate limits / transient errors."""
     GEMINI_API_KEY = key_for("gemini")

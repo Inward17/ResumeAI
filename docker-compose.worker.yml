@@ -21,7 +21,7 @@ services:
       RESUMES_DIR: /home/user/resumes
     # RESUME_WORKERS (slots per worker) comes from backend/.env; 8 when unset
     volumes:
-      # Same volume as the API: the worker reads the files the API saved
+      # Uploads are read from MongoDB; this volume only holds files saved before that change
       - resumes:/home/user/resumes
     healthcheck:
       disable: true   # no HTTP server in this container

@@ -7,6 +7,8 @@ from pymongo import ASCENDING, DESCENDING
 from pymongo.errors import PyMongoError
 from dotenv import load_dotenv
 
+from app.telemetry import mongo_listener
+
 load_dotenv()
 
 logger = logging.getLogger(__name__)
@@ -27,6 +29,8 @@ def _client_options(url: str) -> dict:
         "connectTimeoutMS": int(os.getenv("MONGO_CONNECT_TIMEOUT_MS", "10000")),
         "retryWrites": True,
         "appname": "resumeai-backend",
+        # Command timings and spans while OpenTelemetry is on (a no-op otherwise)
+        "event_listeners": [mongo_listener],
     }
     lowered = url.lower()
     # Hosted clusters use TLS; ship a CA bundle so it works on machines
@@ -92,12 +96,18 @@ _INDEXES = [
     ("api_keys", [("org_id", ASCENDING)], {}),
     ("usage_quotas", [("expires_at", ASCENDING)], {"expireAfterSeconds": 0}),
     ("oauth_states", [("expires_at", ASCENDING)], {"expireAfterSeconds": 0}),
+    ("rate_limits", [("expires_at", ASCENDING)], {"expireAfterSeconds": 0}),
+    ("upload_files", [("expires_at", ASCENDING)], {"expireAfterSeconds": 0}),
+    ("provider_keys", [("org_id", ASCENDING), ("provider", ASCENDING)], {"unique": True}),
     ("user_connections", [("uid", ASCENDING), ("org_id", ASCENDING), ("provider", ASCENDING)], {"unique": True}),
     ("user_connections", [("org_id", ASCENDING)], {}),
     ("slack_connections", [("org_id", ASCENDING)], {"unique": True}),
     ("interviews", [("org_id", ASCENDING), ("start", ASCENDING)], {}),
     ("interviews", [("token_hash", ASCENDING)], {"unique": True, "sparse": True}),
     ("scorecards", [("job_id", ASCENDING), ("candidate_id", ASCENDING), ("author_uid", ASCENDING)], {"unique": True}),
+    # Activity page; the TTL index on `at` is set by app.services.audit.ensure_retention
+    ("audit_events", [("org_id", ASCENDING), ("at", DESCENDING)], {}),
+    ("audit_events", [("org_id", ASCENDING), ("target.candidate_id", ASCENDING), ("at", DESCENDING)], {}),
 ]
 
 

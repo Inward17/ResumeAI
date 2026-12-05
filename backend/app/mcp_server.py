@@ -25,10 +25,13 @@ from starlette.responses import JSONResponse
 from typing_extensions import Annotated
 
 from app.auth import AUTH_DISABLED, AuthUser, get_current_user, visible_job
+from app import telemetry
 from app.database import db
 from app.org import API_KEY_PREFIX, access, hash_secret, job_filter, require_action
 from app.routes import job_routes, resume
+from app.services import blind
 from app.services.project_reviews import review as project_review
+from app.services import audit
 from app.services.quota import rate_limit
 
 INSTRUCTIONS = """ResumeAI workspace: jobs, candidates who applied to them, their scores and verification evidence.
@@ -72,10 +75,16 @@ def _tool(annotations: ToolAnnotations):
     def decorator(fn):
         @functools.wraps(fn)
         async def wrapper(*args, **kwargs) -> str:
-            try:
-                result = await fn(*args, **kwargs)
-            except HTTPException as exc:
-                raise ToolError(str(exc.detail)) from None
+            outcome = "error"
+            with telemetry.span("mcp.tool", **{"resumeai.mcp.tool": fn.__name__}):
+                try:
+                    result = await fn(*args, **kwargs)
+                    outcome = "ok"
+                except HTTPException as exc:
+                    outcome = f"http_{exc.status_code}"
+                    raise ToolError(str(exc.detail)) from None
+                finally:
+                    telemetry.m.mcp_calls.add(1, {"tool": fn.__name__, "outcome": outcome})
             return json.dumps(result, default=str, ensure_ascii=False, separators=(",", ":"))
         wrapper.__annotations__["return"] = str
         mcp.tool(annotations=annotations, structured_output=False)(wrapper)
@@ -168,10 +177,14 @@ async def list_candidates(
 ) -> dict:
     """List candidates who applied to a job, newest first, with status, role match and credibility (0-100, null = not available).
     Filter by status, minimum role match, or a search term; page with limit/offset."""
-    await visible_job(job_id, _user(ctx))
+    job, _ = await visible_job(job_id, _user(ctx))
     rows = [r for r in await _rows(job_id) if _matches(r, status, min_role_match, search)]
+    page = rows[offset:offset + limit]
+    # Ids only: the search term may be a name
+    await audit.record(_user(ctx), "candidates.listed", job.get("org_id"), target={"job_id": job_id},
+                       details={"candidate_ids": [r["candidate_id"] for r in page]})
     return {"job_id": job_id, "total": len(rows), "offset": offset,
-            "candidates": [_candidate_brief(r) for r in rows[offset:offset + limit]]}
+            "candidates": [_candidate_brief(r) for r in page]}
 
 
 @_tool(READ)
@@ -187,6 +200,9 @@ async def search_candidates(
     # ponytail: one candidate-list query per visible job; fine for tens of jobs, add an indexed search beyond that
     for job in await job_routes.get_jobs(_user(ctx)):
         found += [_candidate_brief(r, job) for r in await _rows(job["id"]) if _matches(r, status, min_role_match, query)]
+    user = _user(ctx)
+    await audit.record(user, "candidates.listed", (await access(user))["org_id"],
+                       details={"candidates": [{"job_id": c["job_id"], "candidate_id": c["candidate_id"]} for c in found[:limit]]})
     return {"total": len(found), "candidates": found[:limit]}
 
 
@@ -195,10 +211,11 @@ async def get_candidate(ctx: Context, job_id: JobId, candidate_id: CandidateId) 
     """Full view of a candidate for one job: status, role match and credibility scores (0-100, null = not available),
     per-skill matches, verification results and discrepancies, cover letter and project review summaries, and
     interview questions if they were already generated."""
-    await visible_job(job_id, _user(ctx))
+    job, _ = await visible_job(job_id, _user(ctx))
     row = next((r for r in await _rows(job_id) if r["candidate_id"] == candidate_id), None)
     if not row:
         raise ToolError("Candidate not found")
+    await audit.record(_user(ctx), "candidate.viewed", job.get("org_id"), target={"job_id": job_id, "candidate_id": candidate_id})
     app = await db.applications.find_one({"job_id": job_id, "candidate_id": candidate_id},
                                          {"cover_letter.analysis": 1, "cover_letter.analysis_status": 1,
                                           "interview_questions": 1}) or {}
@@ -208,10 +225,11 @@ async def get_candidate(ctx: Context, job_id: JobId, candidate_id: CandidateId) 
     letter = app.get("cover_letter") or {}
     reviews = cand.get("project_review") or {}
     projects = reviews.get("projects") or []
-    return {
+    out = {
         "job_id": job_id,
         "candidate_id": candidate_id,
         "status": row["status"],
+        "identity_hidden": row.get("identity_hidden", False),
         "scores": {"role_match": row["jd_match_score"], "credibility": row["verification_score"],
                    "github": row["github_score"], "interview": row["interview_score"]},
         "verification": {k: verification.get(k) for k in ("github", "linkedin", "webCheck", "codingProfiles", "portfolios")},
@@ -239,6 +257,9 @@ async def get_candidate(ctx: Context, job_id: JobId, candidate_id: CandidateId) 
         # Generated by ResumeAI's AI from the candidate's data; not generated here (that spends AI quota)
         "interview_questions": app.get("interview_questions"),
     }
+    # Blind screening: the row is already masked; also scrub the cover letter, reviews and questions
+    masker = await blind.masker(job_id, candidate_id) if row.get("identity_hidden") else None
+    return masker.redact(out, frozenset({"url"})) if masker else out
 
 
 @_tool(READ)
@@ -286,7 +307,8 @@ async def _authenticate(scope) -> AuthUser:
     if scheme.lower() != "bearer" or not token.startswith(API_KEY_PREFIX):
         raise _unauthorized("Send a workspace API key: Authorization: Bearer rai_...")
     user = await get_current_user(HTTPAuthorizationCredentials(scheme="Bearer", credentials=token))
-    rate_limit("key:" + hash_secret(token)[:16], "mcp")
+    await rate_limit("key:" + hash_secret(token)[:16], "mcp")
+    user.via = "mcp"  # status changes made here are recorded as AI decisions
     return user
 
 

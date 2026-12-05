@@ -1,25 +1,30 @@
 """
-Per-workspace daily quotas (MongoDB) and a per-user request rate limit (memory)
-for the routes that spend money on external APIs: resume uploads (Gemini) and
+Per-workspace daily quotas and a per-user request rate limit, both in MongoDB so
+every backend instance shares them, for the routes that spend money on external APIs: resume uploads (Gemini) and
 AI calls (Groq interview questions and fact checks).
 
 Every route that spends a quota goes through ``use_quota``, so it is also where
 unverified email/password accounts are stopped (``require_verified_email``).
 """
+import logging
 import os
-import time
-from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException
 from pymongo import ReturnDocument
+from pymongo.errors import PyMongoError
 
+from app import telemetry
 from app.database import db
+
+logger = logging.getLogger(__name__)
 
 # kind: (env var, default per day, what the limit counts)
 QUOTAS = {
     "resume_upload": ("QUOTA_RESUME_UPLOADS_PER_DAY", 500, "resume uploads"),
     "ai_call": ("QUOTA_AI_CALLS_PER_DAY", 300, "AI calls"),
+    # Verify / Retry on one candidate (verification at upload is covered by the upload quota)
+    "verification": ("QUOTA_VERIFICATIONS_PER_DAY", 300, "verification runs"),
 }
 
 
@@ -70,6 +75,7 @@ async def use_quota(org_id: str, kind: str, amount: int = 1, feature: str = None
         upsert=True, return_document=ReturnDocument.AFTER,
     )
     if doc["count"] > limit:
+        telemetry.m.quota_rejections.add(1, {"kind": kind})
         await refund_quota(org_id, kind, amount, feature)
         used = doc["count"] - amount
         raise HTTPException(429, (
@@ -97,21 +103,34 @@ async def refund_quota(org_id: str, kind: str, amount: int = 1, feature: str = N
     await db.usage_quotas.update_one({"_id": f"{org_id}:{kind}:{datetime.now(timezone.utc).date().isoformat()}"}, {"$inc": inc})
 
 
-# ponytail: in-memory sliding window, so each process (API server, worker
-# replicas) keeps its own count and restarts reset it; move to Redis or a
-# Mongo counter if the backend runs more than one API process.
-_hits = defaultdict(deque)
+async def rate_limit(uid: str, bucket: str, fail_open: bool = True):
+    """At most RATE_LIMIT_PER_MINUTE requests per user (or IP, API key) per bucket per minute; 429 otherwise.
 
-
-def rate_limit(uid: str, bucket: str):
-    """At most RATE_LIMIT_PER_MINUTE requests per user per bucket in any 60 seconds; 429 otherwise."""
+    Counted in MongoDB (one doc per key per minute, removed by a TTL index), so every
+    backend instance shares the count. If the database can't be reached, signed-in
+    routes are let through (``fail_open``, logged): they are authenticated already and
+    the daily quotas still apply. Routes open to anyone pass ``fail_open=False`` and get a 503.
+    """
     limit = int(os.getenv("RATE_LIMIT_PER_MINUTE", "30"))
-    now = time.monotonic()
-    hits = _hits[(uid, bucket)]
-    while hits and now - hits[0] >= 60:
-        hits.popleft()
-    if len(hits) >= limit:
-        wait = int(60 - (now - hits[0])) + 1
+    now = datetime.now(timezone.utc)
+    window = now.replace(second=0, microsecond=0)
+    # ponytail: fixed one-minute window, so a burst across a minute boundary can reach 2x the
+    # limit; fine for abuse protection, use a sliding log if exact limits ever matter.
+    try:
+        doc = await db.rate_limits.find_one_and_update(
+            {"_id": f"{bucket}:{uid}:{window.strftime('%Y%m%d%H%M')}"},
+            {"$inc": {"count": 1},
+             "$setOnInsert": {"expires_at": (window + timedelta(minutes=2)).replace(tzinfo=None)}},
+            upsert=True, return_document=ReturnDocument.AFTER,
+        )
+    except PyMongoError:
+        logger.warning("Rate limit check failed for bucket %s; %s", bucket,
+                       "allowing the request" if fail_open else "refusing the request", exc_info=True)
+        if fail_open:
+            return
+        raise HTTPException(503, "Service temporarily unavailable. Try again shortly.")
+    if doc["count"] > limit:
+        telemetry.m.rate_limited.add(1, {"bucket": bucket})
+        wait = 60 - now.second
         raise HTTPException(429, f"Too many requests: at most {limit} per minute. Try again in {wait} seconds.",
                             headers={"Retry-After": str(wait)})
-    hits.append(now)

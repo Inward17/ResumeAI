@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional
 import httpx
 
 from app.services.provider_keys import key_for
+from app.services.http_retry import backoff, retry_after, RETRY_MAX_WAIT_SECONDS
 
 from .config import (
     GITHUB_API_BASE_URL,
@@ -74,6 +75,10 @@ class GitHubClient:
         )
         # Track 403 — when hit, skip deep analysis
         self.rate_limited = False
+        # "rate_limited" / "unavailable" once a request gave up for that reason (None: all fine)
+        self.failure: Optional[str] = None
+        # False when a later page of the repo list failed: the list is partial
+        self.repos_complete = True
         # Ensure search cache dir exists
         os.makedirs(SEARCH_CACHE_DIR, exist_ok=True)
 
@@ -108,6 +113,7 @@ class GitHubClient:
                 if resp.status_code == 403:
                     logger.warning("GitHub 403 — rate limited. Deep analysis will be skipped.")
                     self.rate_limited = True
+                    self.failure = "rate_limited"
                     return None
 
                 if resp.status_code == 404:
@@ -115,7 +121,13 @@ class GitHubClient:
 
                 # Transient (5xx, 429): retry
                 if resp.status_code >= 500 or resp.status_code == 429:
-                    wait = RETRY_BACKOFF_SECONDS[min(attempt, len(RETRY_BACKOFF_SECONDS) - 1)]
+                    last_exc = None
+                    self.failure = "rate_limited" if resp.status_code == 429 else "unavailable"
+                    wait = retry_after(resp)
+                    if wait is not None and wait > RETRY_MAX_WAIT_SECONDS:
+                        break  # asked to wait too long: give up now
+                    if wait is None:
+                        wait = backoff(attempt, RETRY_BACKOFF_SECONDS[0])
                     logger.info("GitHub %s on %s — retrying in %.1fs", resp.status_code, path, wait)
                     await asyncio.sleep(wait)
                     continue
@@ -125,7 +137,8 @@ class GitHubClient:
 
             except (httpx.TimeoutException, httpx.ConnectError) as exc:
                 last_exc = exc
-                wait = RETRY_BACKOFF_SECONDS[min(attempt, len(RETRY_BACKOFF_SECONDS) - 1)]
+                self.failure = "unavailable"
+                wait = backoff(attempt, RETRY_BACKOFF_SECONDS[0])
                 logger.info("GitHub request error on %s — %s — retrying in %.1fs", path, exc, wait)
                 await asyncio.sleep(wait)
 
@@ -149,6 +162,7 @@ class GitHubClient:
                 params={"per_page": 100, "page": page, "type": "all"},
             )
             if resp is None:
+                self.repos_complete = page == 1  # page 1: nothing fetched, reported as such by the caller
                 break
             batch = resp.json()
             if not batch:

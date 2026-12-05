@@ -439,3 +439,42 @@ class TestReviewFixes:
         picked = await anon_client.post(f"/api/public/schedule/{token}", json={"start": z(at(next_monday(), 10))})
         assert picked.status_code == 502
         assert not [r for r in fake.calls("www.googleapis.com", "/events") if r.method == "POST"]
+
+
+class TestBlindScreening:
+    """PR #122 review: while the candidate is masked, scheduling answers carry a delivery status only."""
+
+    async def blind(self, mock_db):
+        await mock_db.jobs.update_many({}, {"$set": {"blind_screening": True}})
+
+    @staticmethod
+    def assert_no_identity(body):
+        text = str(body)
+        for secret in ("Casey", "casey@example.com", "Hi ", "Pick a time", "Gmail down", "Composio"):
+            assert secret not in text, secret
+        assert body["email"]["to"] is None and body["email"]["body"] is None and body["email"]["subject"] is None
+        assert body["email"]["error"] is None and body["interview"]["candidate_name"].startswith("Candidate ")
+
+    async def test_link_email_sent(self, client, setup, fake, mock_db):
+        await self.blind(mock_db)
+        out = await TestSelfScheduling().make_link(client, setup, [at(next_monday(), 10)])
+        assert out["email"]["sent"] is True and out["email"]["identity_hidden"] is True
+        self.assert_no_identity(out)
+        assert "Casey" in gmail_text(fake.calls("gmail.googleapis.com")[0])  # the candidate still gets a personal email
+
+    async def test_link_email_failed(self, client, setup, fake, mock_db):
+        from unittest.mock import AsyncMock, patch
+        from app.services import integrations
+        await self.blind(mock_db)
+        with patch("app.services.scheduling.send_mail", AsyncMock(side_effect=integrations.ProviderError("Gmail down"))), \
+                patch("app.routes.scheduling_routes.send_email", AsyncMock(return_value="Composio said no")):
+            out = await TestSelfScheduling().make_link(client, setup, [at(next_monday(), 10)])
+        assert out["email"]["sent"] is False
+        self.assert_no_identity(out)
+
+    async def test_booking_reveals_and_is_recorded(self, client, setup, fake, mock_db):
+        await self.blind(mock_db)
+        body = (await client.post(setup["base"], json=book_body(at(next_monday(), 14)))).json()
+        assert body["interview"]["candidate_name"] == "Casey Candidate" and body["email"]["to"] == "casey@example.com"
+        revealed = (await mock_db.applications.find_one({}))["identity_revealed"]
+        assert revealed["by"] == "test-user" and revealed["reason"] == "Moved to Interview"

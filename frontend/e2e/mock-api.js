@@ -115,8 +115,12 @@ export async function mockApi(page, overrides = {}) {
 
     if (p === '/api/auth/me') return json(route, { uid: 'dev-user', email: 'dev@localhost' });
     if (p === '/api/org' && m === 'GET') return json(route, org);
+    // Onboarding checklist (#118): finished and dismissed, so pages render as before
+    if (p === '/api/onboarding' && m === 'GET') return json(route, { steps: [], complete: true, dismissed: true, sample_job_id: null });
     if (p === '/api/org/api-keys' && m === 'GET') return json(route, []);
     if (p === '/api/org/usage') return json(route, { plan: 'Free', workspace: { candidates_this_month: 3, candidates_total: 3, jobs: 1, active_jobs: 1, members: 1, api_keys: 0 } });
+    // Observability tab is off unless GRAFANA_URL is set on the server
+    if (p === '/api/observability/config') return json(route, { detail: 'Not found' }, 404);
     if (p === '/api/org/ai-usage') {
       return json(route, {
         resets_at: '2026-12-05T00:00:00Z',
@@ -163,6 +167,7 @@ export async function mockApi(page, overrides = {}) {
     }
     if (/\/project-reviews$/.test(p)) return json(route, { reviews: [], discrepancies: [], max_projects: 3, max_pages: 3 });
     if (/\/cover-letter$/.test(p)) return json(route, { cover_letter: null });
+    if (/^\/api\/v1\/jobs\/[^/]+\/candidates\/[^/]+\/history$/.test(p)) return json(route, { history: [] });
 
     if (p === '/api/reports/overview') return json(route, state.report);
 

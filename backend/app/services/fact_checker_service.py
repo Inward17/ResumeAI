@@ -22,6 +22,7 @@ from typing import Any, Dict, Optional, List
 
 import httpx
 
+from app import telemetry
 from app.database import db
 from app.services.coding_profiles import summary_line
 from app.services.portfolios import summary_line as portfolio_summary
@@ -59,6 +60,7 @@ def _fuzzy_match(query: str, target: str) -> bool:
 
 logger = logging.getLogger(__name__)
 from app.services.provider_keys import key_for
+from app.services.http_retry import with_retry
 
 # ── Groq config ─────────────────────────────────────────────────────
 # Groq retires models; override with GROQ_MODEL when this one goes
@@ -98,6 +100,7 @@ class AIServiceUnavailable(Exception):
     """Groq is unreachable or not configured, so the fact checker can't answer."""
 
 
+@telemetry.ai_call("groq", GROQ_MODEL)
 async def _call_groq(system: str, user: str, temperature: float = 0.3) -> Optional[str]:
     """Make a single Groq chat completion call. Returns the assistant text; raises AIServiceUnavailable."""
     api_key = key_for("groq")
@@ -121,11 +124,12 @@ async def _call_groq(system: str, user: str, temperature: float = 0.3) -> Option
 
     try:
         async with httpx.AsyncClient(timeout=30) as client:
-            resp = await client.post(GROQ_URL, json=payload, headers=headers)
+            resp = await with_retry(lambda: client.post(GROQ_URL, json=payload, headers=headers), attempts=2)
         if resp.status_code != 200:
             logger.error("[FactChecker] Groq HTTP %d: %s", resp.status_code, resp.text[:300])
             raise AIServiceUnavailable(f"Groq returned HTTP {resp.status_code}")
         data = resp.json()
+        telemetry.ai_usage("groq", data.get("usage"))
         return (
             data.get("choices", [{}])[0]
             .get("message", {})

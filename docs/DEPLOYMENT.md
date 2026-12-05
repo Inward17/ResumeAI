@@ -68,7 +68,8 @@ Merge to `main` (or **Actions → CI/CD → Run workflow** on `main`). The first
 ## Notes
 
 - **Cold starts:** free Spaces sleep after about 48 hours without traffic, and the first request afterwards takes a minute or two. The keep-warm workflow above prevents this; scheduled workflows pause after 60 days without repository activity, so re-enable it under **Actions** if it stops.
-- **Uploaded resumes** are stored on the Space's disk, which is reset on every redeploy or restart. Finished candidates live in MongoDB and are unaffected; only files still queued at that moment are lost. Persistent storage (or object storage such as S3) removes this limit.
+- **Uploaded resumes** are stored in MongoDB (`upload_files`, one document per file, at most `MAX_UPLOAD_MB`, capped at 15) until processed, then deleted; a TTL index removes any a failed task leaves behind after `TASK_MAX_QUEUE_AGE_HOURS` + 24 h. No instance keeps a copy on disk (a worker writes a temporary file only while it processes the task, and removes it however the task ends), so a redeploy or restart loses nothing: tasks it interrupted are re-queued (right away on a clean shutdown, after `TASK_STALE_SECONDS` after a crash) and any instance continues them. On the Atlas free tier (512 MB) keep in mind that a large queued batch occupies its file size until processed.
+- **Several instances** can share one database: task claims are atomic, rate limits are counters in MongoDB (`rate_limits`, one-minute windows), and workspace provider keys are read from MongoDB on each request, so a removed key stops working on every instance at once. Project reviews running on an instance that shuts down are marked interrupted and can be run again at once; after a crash they can be re-run after 15 minutes.
 - **Pull requests** run tests and the build but never deploy.
 - The backend image (`backend/Dockerfile`) runs on any container host: set `PORT` and the variables in `backend/.env.example`. See below.
 
@@ -79,7 +80,8 @@ Render, Railway, Fly.io, Cloud Run, a VPS: build `backend/Dockerfile` and set th
 - **Health check:** point the platform's health or readiness check at `GET /health` (200 when MongoDB answers, 503 otherwise; no auth). `GET /` is a liveness check that never touches the database; use it where a failed check restarts the container, so a database outage doesn't cause restart loops. The image also has a Docker `HEALTHCHECK` on `/health`.
 - **Models:** baked in at build time; `--build-arg PREFETCH_MODELS=0` skips them (see [DOCKER.md](DOCKER.md#ml-models)).
 - **`AUTH_DISABLED=true`** refuses to start when `SPACE_ID`, `RENDER`, `RAILWAY_ENVIRONMENT`, `FLY_APP_NAME`, `K_SERVICE` (Cloud Run) or `DYNO` (Heroku) is set, when `PORT=7860`, or when `ENVIRONMENT`/`APP_ENV` is `production`. On other hosts, set `ENVIRONMENT=production` so the guard applies.
-- **Separate worker:** needs a disk both containers share; see [DOCKER.md](DOCKER.md#api-and-worker-split-optional).
+- **Separate worker:** needs only the same `MONGO_URL`, no shared disk; see [DOCKER.md](DOCKER.md#api-and-worker-split-optional).
+- **Monitoring:** set `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_EXPORTER_OTLP_HEADERS` (as a secret) to send traces and metrics to Grafana Cloud, Honeycomb, SigNoz or any OTLP backend; see [OBSERVABILITY.md](OBSERVABILITY.md), which also lists suggested alerts.
 
 ### Behind a reverse proxy: `FORWARDED_ALLOW_IPS`
 
