@@ -24,7 +24,7 @@ async def get_interview_questions(job_id: str, candidate_id: str, regenerate: bo
     Cached questions are "stale" when the cover letter analysis changed since they
     were generated; they are only regenerated when the caller asks (regenerate=true).
     """
-    rate_limit(user.uid, "ai")
+    await rate_limit(user.uid, "ai")
 
     # ── 1. Check cache ───────────────────────────────────────────────────
     application = await db.applications.find_one({

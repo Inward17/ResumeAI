@@ -53,7 +53,7 @@ docker compose -f docker-compose.yml -f docker-compose.worker.yml --env-file fro
 
 Upgrading from the `--profile worker` setup: that profile is gone, and so are `API_RESUME_WORKERS` and `WORKER_RESUME_WORKERS`; compose ignores them now. Use the override file instead.
 
-On another host the same applies: one shared `RESUMES_DIR` (a volume both containers mount) and the same `MONGO_URL`. Hosts that can't share a disk between services (most PaaS: Render, Railway, Hugging Face) can't split this way; keep the default single process there. Turn off the image's health check for a worker container (`healthcheck: disable: true`, `docker run --no-healthcheck`): it has no HTTP server.
+On another host the same applies: the same `MONGO_URL` is all the processes share, so this works on hosts without a shared disk (Render, Railway) too, and you can run several API instances behind a load balancer: rate limits and provider keys are read from MongoDB, not process memory. Turn off the image's health check for a worker container (`healthcheck: disable: true`, `docker run --no-healthcheck`): it has no HTTP server.
 
 ## Health check
 
@@ -76,7 +76,7 @@ There's no model-cache volume any more: a volume mounted over `/home/user/.cache
 
 ## Data
 
-- Uploaded resumes: `resumes` volume (shared with the worker).
+- Uploaded resumes: stored in MongoDB (`upload_files`) until processed, then deleted. Workers use a temporary copy while processing and remove it afterwards; the `resumes` volume only holds files saved before that change.
 
 `docker compose down` keeps the volumes; `docker compose down -v` deletes them.
 

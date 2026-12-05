@@ -344,7 +344,7 @@ class TestBulkUpload:
         task = await self._task(mock_db, tmp_path, owned_job_id, "r1", "Jane_Doe_Application.pdf", "x")
         seen = {}
 
-        async def fake_parse(filename, task_id, job_id, owner_uid=None, resolved_candidate_id=None, text=None):
+        async def fake_parse(filename, task_id, job_id, owner_uid=None, resolved_candidate_id=None, text=None, **kw):
             seen["text"] = text
             await _apply(mock_db, job_id, "c1")
             await mock_db.tasks.update_one({"task_id": task_id}, {"$set": {"status": "done", "resolved_candidate_id": "c1"}})
@@ -361,7 +361,8 @@ class TestBulkUpload:
         task = await self._task(mock_db, tmp_path, owned_job_id, "r1", "cv.txt", RESUME)
         with patch.object(resume, "_parse_and_verify", AsyncMock()) as parse:
             await resume.process_resume_task(task)
-        parse.assert_awaited_once_with(task["filename"], "r1", owned_job_id, None, None)
+        parse.assert_awaited_once_with(task["filename"], "r1", owned_job_id, None,
+                                       path=os.path.join(resume.RESUMES_DIR, task["filename"]))
 
     async def test_retried_task_skips_classification(self, mock_db, tmp_path, owned_job_id):
         # A task re-queued after parsing has no file left: don't classify it again

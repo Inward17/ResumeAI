@@ -19,7 +19,7 @@ Uses the shared conftest.py fixtures (mock_db, client, sample_*).
 import pytest
 import asyncio
 from datetime import datetime
-from unittest.mock import patch, AsyncMock, MagicMock
+from unittest.mock import patch, AsyncMock, MagicMock, ANY
 from bson import ObjectId
 
 from tests.conftest import create_owned_job
@@ -86,7 +86,7 @@ class TestFullPipelineFlow:
             from app.routes.resume import process_resume_task
             await process_resume_task(task)
             mock_pipeline.assert_called_once_with(
-                task["filename"], candidate_id, job_id, "test-user", None
+                task["filename"], candidate_id, job_id, "test-user", path=ANY
             )
 
         # ── Step 3: Simulate what the background task does ──────────

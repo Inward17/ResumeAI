@@ -74,8 +74,19 @@ class TaskQueue:
             task.cancel()
         await asyncio.gather(self._dispatcher, *self._running, return_exceptions=True)
         self._dispatcher = None
-        # Tasks interrupted here keep their in-progress status and are re-queued
-        # by recover_stale_tasks() once their heartbeat expires.
+        # Hand interrupted tasks back right away, so another instance picks them up now
+        # instead of after TASK_STALE_SECONDS. A shutdown (redeploy) isn't the task's
+        # fault, so it doesn't count as an attempt. If this fails (or the process is
+        # killed), recover_stale_tasks() re-queues them once their heartbeat expires.
+        try:
+            released = await db.tasks.update_many(
+                {"worker_id": self.worker_id, "status": {"$in": IN_PROGRESS_STATUSES}},
+                {"$set": {"status": "queued"}, "$unset": {"worker_id": ""}, "$inc": {"attempts": -1}},
+            )
+            if released.modified_count:
+                logger.info("Re-queued %d interrupted tasks", released.modified_count)
+        except Exception:
+            logger.warning("Could not re-queue interrupted tasks; stale recovery will", exc_info=True)
         logger.info("Task queue stopped: worker=%s", self.worker_id)
 
     def notify(self):
@@ -141,7 +152,8 @@ class TaskQueue:
         except Exception as exc:
             logger.exception("Task %s crashed", task_id)
             await db.tasks.update_one(
-                {"task_id": task_id},
+                # Only while it is still ours: a task re-queued and claimed by another instance isn't failed here
+                {"task_id": task_id, "worker_id": self.worker_id},
                 # Exception type only: the tasks API returns this; the detail is in the log above
                 {"$set": {"status": "failed", "completed_at": datetime.utcnow(),
                           "error": f"Processing failed ({type(exc).__name__}). Re-upload the resume to retry."}},

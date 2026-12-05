@@ -206,7 +206,7 @@ async def evidence_summary(job_id: str, candidate_id: str, job: dict = Depends(r
 async def evidence_brief(job_id: str, candidate_id: str, job: dict = Depends(require_job_action("ai.run")),
                          user: AuthUser = Depends(get_current_user)):
     """AI summary of the submitted evidence notes only, citing the interviewer behind each point."""
-    rate_limit(user.uid, "ai")
+    await rate_limit(user.uid, "ai")
     template, cards = await _summary_inputs(job_id, candidate_id, job, user.uid)
     if not any(c["status"] == "submitted" for c in cards):
         raise HTTPException(409, "No submitted scorecards to summarise yet")

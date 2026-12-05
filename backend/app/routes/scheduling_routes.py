@@ -329,7 +329,7 @@ async def availability(job_id: str, candidate_id: str, body: AvailabilityIn,
                        job: dict = Depends(require_job_action(SCHEDULE_ACTION)), user: AuthUser = Depends(get_current_user)):
     """Common free slots of the interviewers whose calendars are connected; the others are listed as not checked."""
     m = await require_scheduler(user)
-    rate_limit(user.uid, "availability")
+    await rate_limit(user.uid, "availability")
     await _candidate(job_id, candidate_id)
     if body.end_date < body.start_date or (body.end_date - body.start_date).days >= MAX_RANGE_DAYS:
         raise HTTPException(400, f"Pick a date range of 1 to {MAX_RANGE_DAYS} days")
@@ -353,7 +353,7 @@ async def book(job_id: str, candidate_id: str, body: BookIn,
                job: dict = Depends(require_job_action(SCHEDULE_ACTION)), user: AuthUser = Depends(get_current_user)):
     """Book a slot now on the caller's calendar and invite interviewers + candidate."""
     m = await require_scheduler(user)
-    rate_limit(user.uid, "booking")
+    await rate_limit(user.uid, "booking")
     await _organizer_connection(user.uid, m["org_id"])
     start = utc(body.start)
     if start <= datetime.now(timezone.utc):
@@ -378,7 +378,7 @@ async def create_link(job_id: str, candidate_id: str, body: LinkIn,
                       job: dict = Depends(require_job_action(SCHEDULE_ACTION)), user: AuthUser = Depends(get_current_user)):
     """Offer slots to the candidate through a public link; the link is shown once (only its hash is kept)."""
     m = await require_scheduler(user)
-    rate_limit(user.uid, "booking")
+    await rate_limit(user.uid, "booking")
     await _organizer_connection(user.uid, m["org_id"])
     now = datetime.now(timezone.utc)
     slots = sorted({utc(s) for s in body.slots if utc(s) > now})
@@ -419,7 +419,7 @@ async def list_interviews(job_id: Optional[str] = None, mine: bool = False, user
 @router.patch("/interviews/{interview_id}")
 async def reschedule(interview_id: str, body: RescheduleIn, user: AuthUser = Depends(get_current_user)):
     m, iv = await _interview(interview_id, user)
-    rate_limit(user.uid, "booking")
+    await rate_limit(user.uid, "booking")
     if iv["status"] != "scheduled":
         raise HTTPException(409, "Only scheduled interviews can be moved")
     start = utc(body.start)
@@ -514,7 +514,7 @@ def _public_out(iv: dict) -> dict:
 
 @public_router.get("/{token}")
 async def public_schedule(token: str, request: Request):
-    rate_limit(_client_key(request), "public_schedule")
+    await rate_limit(_client_key(request), "public_schedule", fail_open=False)
     iv = await _by_token(token)
     if iv["status"] != "scheduled" and utc(iv["token_expires_at"]) <= datetime.now(timezone.utc):
         raise HTTPException(410, "This scheduling link has expired. Ask the recruiter for a new one.")
@@ -524,7 +524,7 @@ async def public_schedule(token: str, request: Request):
 @public_router.post("/{token}")
 async def public_pick(token: str, body: PickIn, request: Request):
     """The candidate books one of the offered slots. Single use: the first successful pick wins."""
-    rate_limit(_client_key(request), "public_schedule")
+    await rate_limit(_client_key(request), "public_schedule", fail_open=False)
     iv = await _by_token(token)
     now = datetime.now(timezone.utc)
     if iv["status"] == "scheduled":

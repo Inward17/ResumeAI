@@ -22,14 +22,15 @@ from app.org import ensure_org, reject_api_key
 from app.services.skill_matching.pipeline import run_unified_skill_scoring
 from app.services.task_queue import task_queue, IN_PROGRESS_STATUSES, TERMINAL_STATUSES
 from app.services import cover_letter_service
-from app.services import provider_keys
+from app.services import provider_keys, upload_store
 from app.services.status_history import history_entry, set_status
 
 # Gemini concurrency, retries and rate-limit backoff are handled in
 # app.services.parser; the number of resumes processed at once is set by
 # RESUME_WORKERS in app.services.task_queue.
 
-MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "10"))
+# Capped at 15: each upload is stored as one MongoDB document (16 MB limit, app.services.upload_store)
+MAX_UPLOAD_MB = min(int(os.getenv("MAX_UPLOAD_MB", "10")), 15)
 MAX_FILES_PER_UPLOAD = int(os.getenv("MAX_FILES_PER_UPLOAD", "50"))
 TEXT_EXTRACT_TIMEOUT_SECONDS = int(os.getenv("TEXT_EXTRACT_TIMEOUT_SECONDS", "60"))
 
@@ -263,15 +264,16 @@ def _read_bytes(path: str) -> bytes:
 
 
 async def _parse_and_store(filename: str, task_id: str, owner_uid: str | None = None, org_id: str | None = None,
-                           text: str | None = None) -> str:
+                           text: str | None = None, path: str | None = None) -> str:
     """Background task to parse resume and store in candidates collection. Returns the resolved candidate ID.
 
     org_id is the workspace of the job the resume was uploaded to; duplicates are matched within it.
     text, when given, is the resume part of a combined cover letter + resume PDF.
+    path is the worker's temporary copy of the upload; without it the file is read from RESUMES_DIR.
     """
     candidate_id = task_id
     try:
-        filepath = os.path.join(RESUMES_DIR, filename)
+        filepath = path or os.path.join(RESUMES_DIR, filename)
         
         # Open and read in a thread to avoid blocking the event loop
         content = await asyncio.to_thread(_read_bytes, filepath)
@@ -468,14 +470,10 @@ def _parse_error_message(e: Exception) -> str:
     return f"Could not parse this resume ({type(e).__name__}). {hint}, then re-upload it."
 
 
-def _remove_stored_file(filename: str | None):
-    """Delete an uploaded resume from RESUMES_DIR; a missing file is fine."""
-    if not filename:
-        return
+async def remove_stored_file(filename: str | None):
+    """Delete an uploaded resume from the database and the local cache; a missing file is fine."""
     try:
-        os.remove(os.path.join(RESUMES_DIR, os.path.basename(filename)))
-    except FileNotFoundError:
-        pass
+        await upload_store.delete(filename, RESUMES_DIR)
     except OSError as e:
         print(f"[PARSE] Could not delete {filename}: {e!r}")
 
@@ -483,7 +481,7 @@ def _remove_stored_file(filename: str | None):
 async def delete_task_files(query: dict):
     """Delete the stored resume files of the tasks matching ``query``."""
     async for task in db.tasks.find(query, {"filename": 1}):
-        await asyncio.to_thread(_remove_stored_file, task.get("filename"))
+        await remove_stored_file(task.get("filename"))
 
 
 _INSTITUTION_WORDS = ("university", "institute", "college", "school", "academy", "polytechnic")
@@ -769,7 +767,8 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
 
 
 async def _parse_and_verify(filename: str, task_id: str, job_id: str, owner_uid: str | None = None,
-                            resolved_candidate_id: str | None = None, text: str | None = None):
+                            resolved_candidate_id: str | None = None, text: str | None = None,
+                            path: str | None = None):
     """Combined background task: parse resume, then run verification"""
     # A task re-queued after a crash during verification was already parsed and its file deleted
     if resolved_candidate_id:
@@ -780,10 +779,10 @@ async def _parse_and_verify(filename: str, task_id: str, job_id: str, owner_uid:
         except Exception:
             job = None
         real_candidate_id = await _parse_and_store(filename, task_id, owner_uid, (job or {}).get("org_id"),
-                                                   **({"text": text} if text is not None else {}))
+                                                   **({"text": text} if text is not None else {}), path=path)
     # The candidate is stored (or the parse failed for good): the file isn't needed any more.
     # Not in a finally, so a cancelled task keeps its file for the retry.
-    await asyncio.to_thread(_remove_stored_file, filename)
+    await remove_stored_file(filename)
     
     # Check if parsing succeeded before verification
     task = await db.tasks.find_one({"task_id": task_id})
@@ -809,21 +808,28 @@ async def process_resume_task(task: dict):
         # A retried task was already classified and parsed, and its file is gone.
         # ponytail: a letter split from a combined PDF is lost on that rare retry;
         # store letter_text on the task if it ever matters.
-        doc = {"kind": "resume", "resume_text": None, "letter_text": None}
-    else:
-        doc = await cover_letter_service.prepare_upload(task, os.path.join(RESUMES_DIR, task["filename"]))
-    if doc["kind"] == "cover_letter":
+        await _parse_and_verify(task["filename"], task["task_id"], task["job_id"], task.get("owner_uid"), resolved)
         await cover_letter_service.after_resume(task, None)
         return
-    split = {"text": doc["resume_text"]} if doc["resume_text"] else {}
-    await _parse_and_verify(task["filename"], task["task_id"], task["job_id"], task.get("owner_uid"),
-                            resolved, **split)
+    # Uploads live in the database, so any instance can run the task; the local copy is
+    # temporary and removed when this block ends (app.services.upload_store)
+    try:
+        async with upload_store.local_copy(task["filename"], RESUMES_DIR) as path:
+            doc = await cover_letter_service.prepare_upload(task, path)
+            if doc["kind"] == "cover_letter":
+                await remove_stored_file(task["filename"])  # the letter text is on the task
+                await cover_letter_service.after_resume(task, None)
+                return
+            split = {"text": doc["resume_text"]} if doc["resume_text"] else {}
+            await _parse_and_verify(task["filename"], task["task_id"], task["job_id"], task.get("owner_uid"),
+                                    path=path, **split)
+    except upload_store.UploadMissing:
+        await db.tasks.update_one({"task_id": task["task_id"]}, {"$set": {
+            "status": "failed", "completed_at": datetime.utcnow(),
+            "error": "The uploaded file is no longer available (the server restarted before it was processed). "
+                     "Re-upload this resume."}})
+        return
     await cover_letter_service.after_resume(task, doc["letter_text"])
-
-
-def _write_file(path: str, content: bytes):
-    with open(path, "wb") as f:
-        f.write(content)
 
 
 @router.post("/{job_id}/upload", dependencies=[Depends(require_job_action("candidate.upload"))])
@@ -833,7 +839,7 @@ async def upload_resumes(
     user: AuthUser = Depends(get_current_user),
 ):
     """Upload resumes; each one is queued and processed by the task workers."""
-    rate_limit(user.uid, "upload")
+    await rate_limit(user.uid, "upload")
     if len(files) > MAX_FILES_PER_UPLOAD:
         raise HTTPException(400, f"Too many files: upload at most {MAX_FILES_PER_UPLOAD} per request")
     max_bytes = MAX_UPLOAD_MB * 1024 * 1024
@@ -863,11 +869,9 @@ async def upload_resumes(
         candidate_id = str(uuid.uuid4())
         safe_name = os.path.basename(file.filename)
         unique_name = f"{candidate_id}_{safe_name}"
-        dest = os.path.join(RESUMES_DIR, unique_name)
-        
-        # Save file without blocking the event loop
+        # In the database only, so any instance can process it and deleting it there deletes it everywhere
         content = await file.read()
-        await asyncio.to_thread(_write_file, dest, content)
+        await upload_store.save(unique_name, content)
         
         tasks.append({
             "task_id": candidate_id,
@@ -1018,7 +1022,7 @@ async def delete_candidate(job_id: str, candidate_id: str, job: dict = Depends(r
     )
     removed.update(candidates=0, verification_data=0)
     if purged:
-        await asyncio.to_thread(_remove_stored_file, candidate.get("filename"))
+        await remove_stored_file(candidate.get("filename"))
         others = _tasks_of(candidate_id)  # finished tasks in jobs it was removed from earlier
         await delete_task_files(others)
         removed["tasks"] += (await db.tasks.delete_many(others)).deleted_count

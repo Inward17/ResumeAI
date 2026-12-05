@@ -79,7 +79,7 @@ Render, Railway, Fly.io, Cloud Run, a VPS: build `backend/Dockerfile` and set th
 - **Health check:** point the platform's health or readiness check at `GET /health` (200 when MongoDB answers, 503 otherwise; no auth). `GET /` is a liveness check that never touches the database; use it where a failed check restarts the container, so a database outage doesn't cause restart loops. The image also has a Docker `HEALTHCHECK` on `/health`.
 - **Models:** baked in at build time; `--build-arg PREFETCH_MODELS=0` skips them (see [DOCKER.md](DOCKER.md#ml-models)).
 - **`AUTH_DISABLED=true`** refuses to start when `SPACE_ID`, `RENDER`, `RAILWAY_ENVIRONMENT`, `FLY_APP_NAME`, `K_SERVICE` (Cloud Run) or `DYNO` (Heroku) is set, when `PORT=7860`, or when `ENVIRONMENT`/`APP_ENV` is `production`. On other hosts, set `ENVIRONMENT=production` so the guard applies.
-- **Separate worker:** needs a disk both containers share; see [DOCKER.md](DOCKER.md#api-and-worker-split-optional).
+- **Separate worker:** needs only the same `MONGO_URL`, no shared disk; see [DOCKER.md](DOCKER.md#api-and-worker-split-optional).
 
 ### Behind a reverse proxy: `FORWARDED_ALLOW_IPS`
 

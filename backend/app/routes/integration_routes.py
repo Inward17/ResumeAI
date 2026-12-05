@@ -87,7 +87,7 @@ async def team_calendars(user: AuthUser = Depends(get_current_user)):
 @router.get("/slack/channels")
 async def slack_channels(user: AuthUser = Depends(get_current_user)):
     m = await require_manager(user)
-    rate_limit(user.uid, "slack")
+    await rate_limit(user.uid, "slack")
     try:
         return {"channels": await integrations.slack_channels(m["org_id"])}
     except ProviderError as exc:
@@ -137,7 +137,7 @@ async def connect(provider: str, user: AuthUser = Depends(get_current_user)):
         m = await _member(user)
     else:
         raise HTTPException(404, "Unknown provider")
-    rate_limit(user.uid, "oauth_connect")
+    await rate_limit(user.uid, "oauth_connect")
     if not integrations.configured(provider):
         raise HTTPException(400, f"{NAMES[provider]} isn't configured on this server")
     return {"url": await integrations.authorize_url(provider, user.uid, m["org_id"])}
@@ -162,7 +162,7 @@ async def oauth_callback(provider: str, request: Request, code: Optional[str] = 
 
     if provider not in NAMES:
         raise HTTPException(404, "Unknown provider")
-    rate_limit(f"ip:{request.client.host if request.client else '?'}", "oauth_callback")
+    await rate_limit(f"ip:{request.client.host if request.client else '?'}", "oauth_callback", fail_open=False)
     try:
         st = await integrations.consume_state(state, provider)
     except ProviderError:
