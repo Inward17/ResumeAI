@@ -18,7 +18,7 @@ from app.auth import AuthUser, get_current_user
 from app.database import db
 from app.org import membership, reject_api_key, require_action
 from app.routes.reports import to_csv
-from app.services import audit
+from app.services import audit, blind
 
 router = APIRouter(prefix="/org/activity", tags=["activity"])
 
@@ -68,6 +68,10 @@ async def _events(org_id: str, filters: dict, skip: int, limit: int) -> list:
     names = {c["candidate_id"]: (c.get("parsed") or {}).get("personal_info", {}).get("full_name")
              async for c in db.candidates.find({"candidate_id": {"$in": list(cids)}},
                                                {"candidate_id": 1, "parsed.personal_info.full_name": 1})}
+    # Blind screening: the masked view for everyone, owners and admins included (SECURITY.md).
+    # Fail closed: a removed candidate's events in a blind job keep the pseudonym too.
+    masks = await blind.maskers({(t["job_id"], t["candidate_id"]) for t in (r.get("target") or {} for r in rows)
+                                 if t.get("job_id") and t.get("candidate_id")}, fail_closed=True)
     oids = [ObjectId(j) for j in jids if ObjectId.is_valid(j)]
     titles = {str(j["_id"]): j.get("job_title")
               async for j in db.jobs.find({"_id": {"$in": oids}, "org_id": org_id}, {"job_title": 1})}
@@ -94,12 +98,17 @@ async def _events(org_id: str, filters: dict, skip: int, limit: int) -> list:
             target["member_email"] = tm.get("email")
         if target.get("invite_id"):
             target["invite_email"] = invites.get(target["invite_id"])
-        if target.get("candidate_id"):
+        details = r.get("details") or {}
+        mask = masks.get((target.get("job_id"), target.get("candidate_id")))
+        if mask:
+            target["candidate_name"] = mask.pseudonym
+            details = mask.redact(details)
+        elif target.get("candidate_id"):
             target["candidate_name"] = names.get(target["candidate_id"]) or "Removed candidate"
         if target.get("job_id"):
-            target["job_title"] = titles.get(target["job_id"]) or (r.get("details") or {}).get("job_title") or "Deleted job"
+            target["job_title"] = titles.get(target["job_id"]) or details.get("job_title") or "Deleted job"
         out.append({"id": str(r["_id"]), "at": r["at"], "actor": actor, "action": r["action"],
-                    "target": target, "details": r.get("details") or {}, "request_id": r.get("request_id")})
+                    "target": target, "details": details, "request_id": r.get("request_id")})
     return out
 
 

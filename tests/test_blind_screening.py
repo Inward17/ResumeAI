@@ -247,6 +247,38 @@ class TestOtherSurfaces:
         assert not leaks(r) and "priyaraman.example.com" not in str(r)
         assert r["review"]["projects"][0]["screenshot"] is None
 
+    async def test_activity_log_json_and_csv(self, client, mock_db):
+        """Codex on #143: Activity resolved real names for masked candidates (owners see the masked view too)."""
+        org_id, job_id = await _setup(client, mock_db)
+        # A candidate removed from this blind job (no application) but still stored for another job
+        await mock_db.candidates.insert_one({**CANDIDATE, "candidate_id": "cand-2"})
+        for cid, action in (("cand-1", "candidate.viewed"), ("cand-2", "candidate.deleted")):
+            await mock_db.audit_events.insert_one({
+                "org_id": org_id, "at": datetime.utcnow(), "actor": {"type": "user", "uid": TEST_USER_UID},
+                "action": action, "target": {"job_id": job_id, "candidate_id": cid},
+                "details": {"note": "Priya Raman"} if cid == "cand-1" else {}})
+        events = (await client.get("/api/org/activity")).json()["events"]
+        assert {e["target"]["candidate_name"][:10] for e in events} == {"Candidate "} and not leaks(events)
+        csv = (await client.get("/api/org/activity/export.csv")).text
+        assert "Candidate " in csv and "Priya" not in csv
+        await client.post(f"/api/v1/jobs/{job_id}/candidates/cand-1/reveal")
+        events = (await client.get("/api/org/activity", params={"candidate_id": "cand-1"})).json()["events"]
+        assert events[0]["target"]["candidate_name"] == NAME
+
+    async def test_task_file_names_hidden_before_a_candidate_exists(self, client, mock_db):
+        """Codex on #143: unresolved or failed uploads in a blind job showed their file names."""
+        _, job_id = await _setup(client, mock_db)
+        await mock_db.tasks.insert_many([
+            {"task_id": "t-fail", "job_id": job_id, "original_filename": "Priya_Raman_CV.pdf",
+             "filename": "x_Priya_Raman_CV.pdf", "status": "failed", "created_at": datetime.utcnow()},
+            {"task_id": "t-gone", "job_id": job_id, "resolved_candidate_id": "cand-9", "original_filename": "Priya_Raman_CV.pdf",
+             "filename": "y_Priya_Raman_CV.pdf", "status": "done", "created_at": datetime.utcnow()}])
+        tasks = (await client.get(f"/api/v1/jobs/{job_id}/tasks")).json()["tasks"]
+        assert len(tasks) == 2 and "Priya" not in str(tasks)
+        await mock_db.orgs.update_many({}, {"$set": {"blind_screening": False}})
+        tasks = (await client.get(f"/api/v1/jobs/{job_id}/tasks")).json()["tasks"]
+        assert {t["original_filename"] for t in tasks} == {"Priya_Raman_CV.pdf"}
+
     async def test_mcp(self, client, mock_db):
         _, job_id = await _setup(client, mock_db)
         key = (await client.post("/api/org/api-keys", json={"name": "k"})).json()["key"]

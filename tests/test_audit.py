@@ -149,6 +149,23 @@ class TestRecord:
         assert ev["actor"] == {"type": "ai", "label": "ai"} and ev["org_id"] == "org-1"
         assert ev["details"]["new_application"] is True
 
+    async def test_scoring_event_holds_statuses_not_resume_text(self, mock_db):
+        """Codex on #143: the whole verificationStatus was stored, and discrepancies quote the resume."""
+        from app.routes import resume
+        job_id = await create_owned_job(mock_db, org_id="org-1")
+        await mock_db.candidates.insert_one({"candidate_id": "c9", "parsed": {}})
+        verification = {"verificationStatus": {
+            "github": "verified", "linkedin": "unverified", "sources": {"github": "ok", "linkedin": "failed"},
+            "discrepancies": [{"field": "company", "resumeValue": "Lead at Secret Corp", "foundValue": "Intern",
+                               "description": "Resume claims Lead at Secret Corp"}]}}
+        scoring = {"skill_scores": [], "jd_match_score": 5.0}
+        with patch.object(resume, "run_unified_skill_scoring", AsyncMock(return_value=scoring)):
+            await resume._create_application("c9", job_id, verification_data=verification)
+        [ev] = await _events(mock_db, "candidate.scored")
+        assert ev["details"]["verification"] == {"github": "verified", "linkedin": "unverified",
+                                                 "sources": {"github": "ok", "linkedin": "failed"}, "discrepancies": 1}
+        assert "Secret Corp" not in str(ev)
+
     async def test_failure_never_breaks_the_request(self, client, mock_db):
         _, job_id = await _workspace(client, mock_db)
         with patch.object(mock_db.audit_events, "insert_one", AsyncMock(side_effect=RuntimeError("down"))):

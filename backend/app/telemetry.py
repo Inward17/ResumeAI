@@ -409,10 +409,11 @@ def ai_usage(provider: str, usage) -> None:
 
 
 def _source_outcome(result) -> str:
-    if isinstance(result, dict) and (result.get("status") == "failed" or result.get("success") is False
-                                     or "error" in result):
-        return "failed"
-    return "ok"
+    if isinstance(result, dict):
+        failed = result.get("status") == "failed" or result.get("success") is False or "error" in result
+    else:  # GitHubVerificationResult: success False, sourceStatus set when GitHub couldn't be reached
+        failed = getattr(result, "success", None) is False or bool(getattr(result, "sourceStatus", None))
+    return "failed" if failed else "ok"
 
 
 async def verification_source(source: str, coro):
