@@ -7,6 +7,8 @@ from bson import ObjectId
 from typing import List, Dict, Any
 from datetime import datetime
 from fastapi import APIRouter, Depends, File, UploadFile, HTTPException
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
 from app.auth import AuthUser, get_current_user, require_job_action, require_job_owner
 from app.database import db
 from app.services.parser import parse_resume
@@ -892,28 +894,37 @@ async def upload_resumes(
     return {"status": "accepted", "saved": saved}
 
 
-@router.get("/{job_id}/tasks", dependencies=[Depends(require_job_owner)])
-async def get_job_tasks(job_id: str, limit: int = 200):
-    """Processing progress for uploaded resumes (the frontend polls this)."""
-    await cover_letter_service.expire_waiting_letters(job_id)
-    counts = {"queued": 0, "processing": 0, "done": 0, "failed": 0}
-    unpaired_letters = 0
-    async for row in db.tasks.aggregate([
+async def _task_status_counts(job_id: str) -> dict:
+    """Task count per raw status; covered by the (job_id, status) index, so no documents are read."""
+    return {row["_id"]: row["n"] async for row in db.tasks.aggregate([
         {"$match": {"job_id": job_id}},
         {"$group": {"_id": "$status", "n": {"$sum": 1}}},
-    ]):
-        status = row["_id"]
+    ])}
+
+
+@router.get("/{job_id}/tasks", dependencies=[Depends(require_job_owner)])
+async def get_job_tasks(job_id: str, limit: int = 200):
+    """Processing progress for uploaded resumes (the frontend polls this).
+
+    no-store: the task list holds resume file names, which often carry the candidate's name.
+    """
+    by_status = await _task_status_counts(job_id)
+    if by_status.get(cover_letter_service.PENDING):
+        # Rare recovery path: only when a letter is still waiting for its resume
+        await cover_letter_service.expire_waiting_letters(job_id)
+        by_status = await _task_status_counts(job_id)
+
+    counts = {"queued": 0, "processing": 0, "done": 0, "failed": 0}
+    for status, n in by_status.items():
         if status == "queued":
-            counts["queued"] += row["n"]
+            counts["queued"] += n
         elif status in ("done", "verification_failed", cover_letter_service.ATTACHED, cover_letter_service.UNPAIRED):
             # verification_failed still creates the candidate (with unverified scores)
-            counts["done"] += row["n"]
-            if status == cover_letter_service.UNPAIRED:
-                unpaired_letters += row["n"]
+            counts["done"] += n
         elif status in TERMINAL_STATUSES:
-            counts["failed"] += row["n"]
-        else:  # processing / parsed / verifying
-            counts["processing"] += row["n"]
+            counts["failed"] += n
+        else:  # processing / parsed / verifying / cover letter waiting
+            counts["processing"] += n
 
     recent = await db.tasks.find(
         {"job_id": job_id},
@@ -921,13 +932,13 @@ async def get_job_tasks(job_id: str, limit: int = 200):
          "error": 1, "created_at": 1, "completed_at": 1},
     ).sort("created_at", -1).to_list(length=min(max(limit, 1), 1000))
 
-    return {
+    return JSONResponse(jsonable_encoder({
         "job_id": job_id,
         "counts": {**counts, "total": sum(counts.values())},
         # Included in "done"; these letters need attaching by hand
-        "unpaired_cover_letters": unpaired_letters,
+        "unpaired_cover_letters": by_status.get(cover_letter_service.UNPAIRED, 0),
         "tasks": recent,
-    }
+    }), headers={"Cache-Control": "no-store"})
 
 
 @router.put("/{job_id}/candidates/{candidate_id}/status", dependencies=[Depends(require_job_action("candidate.status"))])
