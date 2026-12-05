@@ -181,11 +181,16 @@ const CandidatePipeline = () => {
 
   const removeCandidate = async (c) => {
     try {
-      const { candidate_purged: purged } = await deleteCandidate(jobId, c.id);
+      const {
+        candidate_purged: purged, files_pending_cleanup: filesLeft = 0, calendar_events_left: eventsLeft = 0,
+      } = await deleteCandidate(jobId, c.id);
       setCandidates((prev) => prev.filter((x) => x.id !== c.id));
       if (selectedId === c.id) setSearchParams({}, { replace: true });
-      toast({ title: `${c.name} removed`, description: purged ? 'Their resume data and verification results were deleted.'
-        : 'They are still in another job, so their resume data stays there.' });
+      const notes = [];
+      if (filesLeft) notes.push(`${filesLeft} resume file${filesLeft === 1 ? '' : 's'} couldn't be deleted yet; deletion is retried automatically.`);
+      if (eventsLeft) notes.push("A cancelled interview is still on the organizer's calendar; delete it there.");
+      toast({ title: `${c.name} removed`, description: notes.join(' ') || (purged ? 'Their resume data and verification results were deleted.'
+        : 'They are still in another job, so their resume data stays there.') });
     } catch (err) {
       toast({ title: 'Could not remove candidate', description: err.message, variant: 'destructive' });
     }

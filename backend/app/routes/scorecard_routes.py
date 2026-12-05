@@ -14,6 +14,7 @@ from app.auth import AuthUser, get_current_user, refuse_sample, require_job_acti
 from app.database import db
 from app.org import RESTRICTED_ROLES, ensure_org, role_label
 from app.routes.evaluation_routes import EARLY_STATUSES
+from app.services import erasure
 from app.services import scorecards as sc
 from app.services.cover_letter_service import _parse_json
 from app.services.fact_checker_service import AIServiceUnavailable, _call_groq
@@ -25,9 +26,8 @@ AI_DOWN = "The AI service is down, so {what} can't be made right now. Try again 
 
 
 async def _require_application(job_id: str, candidate_id: str) -> None:
-    # 404 so other workspaces' candidate ids aren't revealed
-    if not await db.applications.find_one({"job_id": job_id, "candidate_id": candidate_id}, {"_id": 1}):
-        raise HTTPException(404, "Candidate not found")
+    # 404 so other workspaces' candidate ids aren't revealed; also while the candidate is being removed
+    await erasure.require_active(job_id, candidate_id)
 
 
 def _template(job: dict) -> list:
@@ -139,14 +139,18 @@ async def save_my_scorecard(job_id: str, candidate_id: str, body: sc.ScorecardIn
         fields["submitted_at"] = now
         if existing and existing["status"] == "submitted":
             update["$push"] = {"history": {k: existing.get(k) for k in ("ratings", "recommendation", "summary", "submitted_at")}}
-    await db.scorecards.update_one(key, update, upsert=True)
+    result = await db.scorecards.update_one(key, update, upsert=True)
+    await erasure.undo_if_removed(job_id, candidate_id, "scorecards", result)  # a removal started meanwhile
     if body.submit:
         # A scorecard means the candidate was interviewed; later stages are left alone
         await db.applications.update_one(
             {"job_id": job_id, "candidate_id": candidate_id, "status": {"$in": EARLY_STATUSES}},
             {"$set": {"status": "Interview", "updated_at": now}},
         )
-    return {"mine": _card_out(await db.scorecards.find_one(key, {"_id": 0}))}
+    card = await db.scorecards.find_one(key, {"_id": 0})
+    if not card:  # removed by a candidate removal that went ahead meanwhile
+        raise HTTPException(404, "Candidate not found")
+    return {"mine": _card_out(card)}
 
 
 class RequestIn(BaseModel):
@@ -166,13 +170,14 @@ async def request_scorecard(job_id: str, candidate_id: str, body: RequestIn,
         raise HTTPException(409, f"{member.get('name') or member.get('email') or 'This teammate'} ({role_label(member['role'])}) "
                                  "isn't on this job's hiring team, so they can't open the scorecard. Add them to the hiring team first.")
     now = datetime.utcnow()
-    await db.scorecards.update_one(
+    result = await db.scorecards.update_one(
         {"job_id": job_id, "candidate_id": candidate_id, "author_uid": body.uid},
         {"$setOnInsert": {"status": "requested", "ratings": [], "recommendation": None, "summary": "",
                           "author_name": member.get("name") or member.get("email") or "Interviewer",
                           "requested_by_name": user.name or user.email, "created_at": now, "updated_at": now}},
         upsert=True,
     )
+    await erasure.undo_if_removed(job_id, candidate_id, "scorecards", result)
     return {"status": "requested"}
 
 
