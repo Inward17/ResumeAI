@@ -4,10 +4,11 @@ import { Briefcase, Plus, ArrowRight, BarChart3, Upload, ListChecks } from 'luci
 import { getJobs } from '../services/jobService';
 import { useToast } from '../hooks/use-toast';
 import {
-  Card, CardHeader, PageContainer, PageHeader, JobStatusPill, EmptyState, Button, StatStrip, Skeleton, RelativeDate,
+  Card, CardHeader, PageContainer, PageHeader, JobStatusPill, EmptyState, Button, StatStrip, Skeleton, RelativeDate, Tag,
 } from './common';
 import { usePermissions } from '../lib/permissions';
 import { SkeletonRegion, RowsSkeleton } from './ui/skeleton';
+import OnboardingChecklist, { TrySampleButton } from './OnboardingChecklist';
 
 const GETTING_STARTED = [
   { Icon: Briefcase, title: 'Create a job', body: 'Paste the description and the skills that matter.' },
@@ -66,7 +67,10 @@ const Dashboard = () => {
             <p className="mx-auto mt-2 max-w-md text-sm text-ink-3">
               ResumeAI parses every resume, checks claims against GitHub, LinkedIn and the web, and ranks candidates against your job.
             </p>
-            <div className="mt-5">{createJob}</div>
+            {createJob && (
+              <div className="mt-5 flex flex-wrap justify-center gap-2">{createJob}<TrySampleButton /></div>
+            )}
+            <p className="mt-3 text-xs text-ink-3">The sample adds one job with fictional, already screened candidates. Remove it any time.</p>
           </div>
           <ol className="grid divide-y divide-line md:grid-cols-3 md:divide-x md:divide-y-0">
             {GETTING_STARTED.map(({ Icon, title, body }, i) => (
@@ -82,6 +86,7 @@ const Dashboard = () => {
         </Card>
       ) : (
         <>
+          <OnboardingChecklist />
           <div className="mb-6">
             <StatStrip loading={loading} items={[
               { label: 'Candidates', value: totalCandidates, sub: `Across ${jobs.length} job${jobs.length === 1 ? '' : 's'}` },
@@ -112,7 +117,7 @@ const Dashboard = () => {
                       <Link to={`/jobs/${job.id}`}
                         className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 px-5 py-3 transition-colors hover:bg-subtle md:grid-cols-[minmax(0,1fr)_7rem_6rem_7rem]">
                         <div className="min-w-0">
-                          <p className="truncate text-sm font-medium text-ink">{job.title}</p>
+                          <p className="flex min-w-0 items-center gap-2 text-sm font-medium text-ink"><span className="truncate">{job.title}</span>{job.isSample && <Tag>Sample</Tag>}</p>
                           <p className="truncate text-xs text-ink-3">{[job.department, job.location, job.employmentType].filter(Boolean).join(' · ') || 'No details'}</p>
                         </div>
                         <div className="md:order-none"><JobStatusPill status={job.status} /></div>

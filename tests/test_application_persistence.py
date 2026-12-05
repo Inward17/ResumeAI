@@ -135,7 +135,7 @@ class TestSuccessfulPaths:
         with _verification_down():
             await resume._run_unified_verification("c1", JOB_ID)
         task = await _task(mock_db)
-        assert task["status"] == "verification_failed" and task["error"] == "GitHub is down"
+        assert task["status"] == "verification_failed" and task["error"] == resume.VERIFICATION_FAILED
         assert task["completed_at"]
         assert (await mock_db.applications.find_one({}))["score_details"]["score_source"] == "unverified"
 
@@ -145,7 +145,7 @@ class TestSuccessfulPaths:
         with patch.object(resume.unified_verification_service, "run_unified_verification", run):
             await resume._run_unified_verification("c1", JOB_ID)
         task = await _task(mock_db)
-        assert task["status"] == "verification_failed" and task["error"] == "TimeoutError"
+        assert task["status"] == "verification_failed" and task["error"] == resume.VERIFICATION_FAILED
         assert await mock_db.applications.count_documents({}) == 1
 
     @pytest.mark.parametrize("verification", [_verified, _verification_down])

@@ -85,7 +85,7 @@ async def _gemini(http, key):
     if r.status_code == 404:
         return {"metrics": [], "status": "error", "error": f"Model {GEMINI_MODEL} is no longer available."}
     r.raise_for_status()
-    return {"metrics": [_metric("Concurrent parse calls", None, int(os.getenv("PARSE_CONCURRENCY", "4")), "set by PARSE_CONCURRENCY")],
+    return {"metrics": [_metric("Concurrent parse calls", None, int(os.getenv("PARSE_CONCURRENCY", "4")), "server setting")],
             "note": f"Key is valid and {GEMINI_MODEL} is available. Google doesn't expose remaining quota through the API; see Google AI Studio."}
 
 
@@ -96,7 +96,7 @@ async def _groq(http, key):
     from app.services.interview_questions_service import GROQ_MODEL
     if GROQ_MODEL not in {m.get("id") for m in r.json().get("data", [])}:
         return {"metrics": [], "status": "error",
-                "error": f"Model {GROQ_MODEL} is no longer available. Set GROQ_MODEL to a current Groq model."}
+                "error": f"Model {GROQ_MODEL} is no longer available. Ask whoever runs ResumeAI to switch to a current Groq model."}
     return {"metrics": [], "note": f"Key is valid and {GROQ_MODEL} is available. Groq reports rate limits per model on each request, not through an API."}
 
 

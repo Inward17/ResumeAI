@@ -152,7 +152,7 @@ class TaskQueue:
                     {"task_id": task_id},
                     # Exception type only: the tasks API returns this; the detail is in the log above
                     {"$set": {"status": "failed", "completed_at": datetime.utcnow(),
-                              "error": f"Processing failed ({type(exc).__name__}). Re-upload the resume to retry."}},
+                              "error": "Processing failed. Re-upload the resume to retry."}},
                 )
             finally:
                 if outcome != "cancelled":
@@ -188,7 +188,7 @@ async def recover_stale_tasks():
     exhausted = await db.tasks.update_many(
         {**stale, "attempts": {"$gte": TASK_MAX_ATTEMPTS}},
         {"$set": {"status": "failed", "completed_at": datetime.utcnow(),
-                  "error": f"Worker stopped responding {TASK_MAX_ATTEMPTS} times"}},
+                  "error": "Processing stopped several times. Re-upload the resume to retry."}},
     )
     requeued = await db.tasks.update_many(
         {**stale, "attempts": {"$lt": TASK_MAX_ATTEMPTS}},
