@@ -51,6 +51,16 @@ API_RESUME_WORKERS=0 docker compose --env-file frontend/.env --profile worker up
 
 On another host the same applies: one shared `RESUMES_DIR` (a volume both containers mount) and the same `MONGO_URL`. Hosts that can't share a disk between services (most PaaS: Render, Railway, Hugging Face) can't split this way; keep the default single process there. Turn off the image's health check for a worker container (`healthcheck: disable: true`, `docker run --no-healthcheck`): it has no HTTP server.
 
+## Observability (optional)
+
+`docker-compose.observability.yml` adds a local Grafana stack (port 3300) and sends the backend's traces, metrics and logs to it:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.observability.yml --env-file frontend/.env up --build
+```
+
+See [OBSERVABILITY.md](OBSERVABILITY.md).
+
 ## Health check
 
 - `GET /` is liveness: the process answers, no database call.

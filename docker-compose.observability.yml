@@ -1,0 +1,40 @@
+# Local observability stack: Grafana with Tempo (traces), Prometheus/Mimir (metrics)
+# and Loki (logs) in one container, receiving OpenTelemetry from the backend.
+# Guide: docs/OBSERVABILITY.md
+#
+#   docker compose -f docker-compose.yml -f docker-compose.observability.yml --env-file frontend/.env up --build
+#
+# Grafana -> http://localhost:3300 (admin / admin; the frontend keeps port 3000)
+# OTLP    -> http://localhost:4318 also takes data from a backend run outside Docker
+#            (set OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 in backend/.env)
+# Data lives in the container and is gone when it is removed.
+
+services:
+  lgtm:
+    image: grafana/otel-lgtm:0.42.0
+    ports:
+      - "3300:3000"
+      - "4318:4318"
+    restart: unless-stopped
+
+  backend:
+    environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://lgtm:4318
+      OTEL_SERVICE_NAME: resumeai-backend
+      DEPLOYMENT_ENVIRONMENT: local
+      OTEL_METRIC_EXPORT_INTERVAL: "15000"
+      # Logs are off by default (they can quote candidate data); fine on your own machine
+      OTEL_LOGS_EXPORTER: otlp
+    depends_on:
+      - lgtm
+
+  # Only runs with --profile worker (see docs/DOCKER.md)
+  worker:
+    environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://lgtm:4318
+      OTEL_SERVICE_NAME: resumeai-worker
+      DEPLOYMENT_ENVIRONMENT: local
+      OTEL_METRIC_EXPORT_INTERVAL: "15000"
+      OTEL_LOGS_EXPORTER: otlp
+    depends_on:
+      - lgtm

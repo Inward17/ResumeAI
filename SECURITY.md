@@ -52,6 +52,7 @@ Flag any change that breaks these rules. Severity guidance is in [AGENTS.md](AGE
 - Workspace API keys are stored only as hashes and shown once, at creation.
 - Calendar, email and Slack tokens (and Slack webhook URLs) are Fernet-encrypted with `PROVIDER_KEYS_SECRET` and never returned by the API. OAuth scopes stay minimal, and after sign-in the browser is redirected only to `APP_URL`. Slack webhooks must be `https://hooks.slack.com/services/…`. A person's calendar and mail connections act only while they are a member of that workspace: removing or leaving deletes and revokes them.
 - Keys must not appear in logs, error messages, API responses or URLs. Send them in headers where the provider allows it.
+- `OTEL_EXPORTER_OTLP_HEADERS` holds the telemetry backend's API key: keep it in the host's secrets like any other key.
 - Deploy secrets stay in GitHub Actions and Hugging Face settings. Workflows must not print them, or expose them to pull requests from forks.
 
 ### Untrusted input
@@ -72,6 +73,7 @@ Resumes, and everything fetched about a candidate (GitHub repositories, READMEs,
 - Removing a candidate from a job (`DELETE /api/v1/jobs/{job_id}/candidates/{candidate_id}`, `candidate.delete`) must remove everything stored for that application, and the candidate's resume and verification data once no job holds them. It is permanent, so workspace API keys can't call it, even though they otherwise act with Recruiter rights.
 - Candidate data sent to a new third-party service, or stored in new browser storage, needs a stated reason in the pull request.
 - Test data and fixtures must be fictional (`example.com` addresses).
+- Telemetry (`app/telemetry.py`, [OBSERVABILITY.md](docs/OBSERVABILITY.md#privacy-rules)) carries ids, counts, statuses and error types only: never names, emails, resume text, file names, prompts, query strings, URL paths of outgoing calls, exception messages or database statements. Log export to the telemetry backend stays off by default.
 
 ### Browser and transport
 

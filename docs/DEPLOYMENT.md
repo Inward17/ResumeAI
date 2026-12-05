@@ -78,6 +78,7 @@ Render, Railway, Fly.io, Cloud Run, a VPS: build `backend/Dockerfile` and set th
 - **Models:** baked in at build time; `--build-arg PREFETCH_MODELS=0` skips them (see [DOCKER.md](DOCKER.md#ml-models)).
 - **`AUTH_DISABLED=true`** refuses to start when `SPACE_ID`, `RENDER`, `RAILWAY_ENVIRONMENT`, `FLY_APP_NAME`, `K_SERVICE` (Cloud Run) or `DYNO` (Heroku) is set, when `PORT=7860`, or when `ENVIRONMENT`/`APP_ENV` is `production`. On other hosts, set `ENVIRONMENT=production` so the guard applies.
 - **Separate worker:** needs a disk both containers share; see [DOCKER.md](DOCKER.md#api-and-worker-split-optional).
+- **Monitoring:** set `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_EXPORTER_OTLP_HEADERS` (as a secret) to send traces and metrics to Grafana Cloud, Honeycomb, SigNoz or any OTLP backend; see [OBSERVABILITY.md](OBSERVABILITY.md), which also lists suggested alerts.
 
 ### Behind a reverse proxy: `FORWARDED_ALLOW_IPS`
 

@@ -115,6 +115,7 @@ docs/                    Architecture, setup guides, reports
 - [Deployment](docs/DEPLOYMENT.md): CI/CD, GitHub Pages and Hugging Face setup
 - [MCP server](docs/MCP.md): connect Claude, Cursor or other AI assistants to a workspace
 - [Docker](docs/DOCKER.md): run the backend and frontend in containers
+- [Observability](docs/OBSERVABILITY.md): OpenTelemetry traces, metrics and logs, browser error reports, local Grafana stack, alerts
 - [Scalability, database, authentication and teams](docs/SCALING_DATABASE_AUTH.md): setup guide
 - [Project report](docs/PROJECT_REPORT.md): algorithms and implementation in depth
 - [Evaluation results](docs/EVALUATION_RESULTS.md)
