@@ -19,7 +19,7 @@ Uses the shared conftest.py fixtures (mock_db, client, sample_*).
 import pytest
 import asyncio
 from datetime import datetime
-from unittest.mock import patch, AsyncMock, MagicMock
+from unittest.mock import patch, AsyncMock, MagicMock, ANY
 from bson import ObjectId
 
 from tests.conftest import create_owned_job
@@ -86,7 +86,7 @@ class TestFullPipelineFlow:
             from app.routes.resume import process_resume_task
             await process_resume_task(task)
             mock_pipeline.assert_called_once_with(
-                task["filename"], candidate_id, job_id, "test-user", None
+                task["filename"], candidate_id, job_id, "test-user", path=ANY
             )
 
         # ── Step 3: Simulate what the background task does ──────────
@@ -714,7 +714,9 @@ class TestVerificationOrchestrationRegression:
         doc = await mock_db.verification_data.find_one({"candidateId": "cand-persist"})
         assert doc is not None
         assert "verificationStatus" in doc
-        assert "matchScore" in doc
+        assert "sources" in doc["verificationStatus"]
+        # The mocked web check gives nothing usable, so there is no credibility score (None, not 0)
+        assert "matchScore" not in doc
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -1225,7 +1227,7 @@ class TestMatchScoreCalculation:
         assert abs(result.overallCredibility - 80.0) < 1.0
 
     def test_zero_score_with_no_sources(self):
-        """No sources → overallCredibility must be 0."""
+        """No sources → no score (None), never 0."""
         svc = self._make_service()
         result = svc._calculate_match_scores(None, None, None)
-        assert result.overallCredibility == 0
+        assert result is None

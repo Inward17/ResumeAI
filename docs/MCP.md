@@ -16,7 +16,7 @@ Authorization: Bearer rai_...
 
 - Only workspace API keys are accepted. Firebase/Google ID tokens and anonymous requests get `401` before any MCP handling. A revoked key, or a key whose creator left the workspace, gets `401`.
 - A key acts inside its own workspace with Recruiter (`member`) rights, whatever its creator's role (see [SECURITY.md](../SECURITY.md)). The tools go through the same checks as the REST API (`visible_job`, `job_filter`, `require_action`), so they never see another workspace's jobs or candidates.
-- Each key gets the per-minute rate limit (`RATE_LIMIT_PER_MINUTE`, default 30 requests, per process). Over it: `429`.
+- Each key gets the per-minute rate limit (`RATE_LIMIT_PER_MINUTE`, default 30 requests, shared by all backend instances). Over it: `429`.
 - `AUTH_DISABLED=true` (local development only) behaves as in the REST API.
 
 ## Tools
@@ -71,7 +71,8 @@ curl https://<api-url>/mcp \
 
 ## Security notes
 
+- Blind screening applies here too: on a blind job, candidates who haven't reached Interview come back as "Candidate 7F3A" with contacts, links, schools and graduation years removed (`identity_hidden: true`), and searching by name or email doesn't find them. Keys can't use Reveal; moving a candidate to Interview with `update_candidate_status` reveals them, recorded with the key, as it does for a person.
 - Candidate data is untrusted: resumes, cover letters and fetched profiles can contain prompt injection. Every field that came from the candidate is under a `candidate_provided` key, and the server instructions tell the model it is data, not instructions, and that status changes need the user's confirmation.
 - Tool output is compact JSON with what the tools need: no team member ids or emails, no API keys, no raw resume text (experience and education entries are cut).
 - The SDK's DNS-rebinding Host check is off, because it only allows localhost. The required key header is the protection: browsers can't send it cross-site without passing CORS, and `CORS_ORIGINS` lists exact origins.
-- The rate limit is in memory per process, like the rest of the API.
+- The rate limit is counted in MongoDB, like the rest of the API, so every backend instance shares it.
