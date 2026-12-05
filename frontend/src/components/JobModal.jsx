@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Plus, Sparkles, X } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { JOB_STATUSES } from '../lib/statuses';
@@ -153,6 +153,7 @@ const JobModal = ({ isOpen, onClose, job, onSave }) => {
   const [error, setError] = useState('');
   const [aiOpen, setAiOpen] = useState(false);
   const [aiNotes, setAiNotes] = useState([]);
+  const titleRef = useRef(null);
   const isEditing = !!job;
 
   useEffect(() => {
@@ -198,6 +199,7 @@ const JobModal = ({ isOpen, onClose, job, onSave }) => {
       open={isOpen}
       onOpenChange={(open) => { if (!open) onClose(); }}
       title={isEditing ? 'Edit job' : 'New job'}
+      initialFocus={titleRef}
       description="Candidates are scored against the description and skills below."
       footer={(
         <div className="flex items-center justify-between gap-3">
@@ -216,7 +218,7 @@ const JobModal = ({ isOpen, onClose, job, onSave }) => {
 
         <Section title="Basics">
           <Field label="Job title" htmlFor="job-title" required>
-            <Input id="job-title" required autoFocus placeholder="e.g. Senior Backend Engineer"
+            <Input id="job-title" ref={titleRef} required placeholder="e.g. Senior Backend Engineer"
               value={form.title} onChange={(e) => set('title', e.target.value)} />
           </Field>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
