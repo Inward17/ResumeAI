@@ -69,7 +69,7 @@ class TestStatusHistory:
         from app.services.status_history import HISTORY_LIMIT, set_status
         await mock_db.applications.insert_one({"job_id": "j", "candidate_id": "c", "status": "Under Review"})
         for i in range(HISTORY_LIMIT + 5):
-            await set_status("j", "c", "Shortlisted" if i % 2 else "Interview", "u")
+            await set_status("j", "c", "Shortlisted" if i % 2 else "Interview", "system", source="system")
         app = await mock_db.applications.find_one({"candidate_id": "c"})
         assert len(app["status_history"]) == HISTORY_LIMIT
 
@@ -78,8 +78,8 @@ class TestStatusHistory:
         from app.services.status_history import set_status
         await mock_db.applications.insert_one({"job_id": "j", "candidate_id": "c", "status": "Interview",
                                                "application_date": _ago(30), "updated_at": _ago(10)})
-        assert await set_status("j", "c", "Rejected", "u") == (True, True)
-        await set_status("j", "c", "Offer", "u")  # later changes don't add another legacy entry
+        assert await set_status("j", "c", "Rejected", "system", source="system") == (True, True)
+        await set_status("j", "c", "Offer", "system", source="system")  # later changes don't add another legacy entry
         app = await mock_db.applications.find_one({"candidate_id": "c"})
         assert [(e["status"], e.get("legacy")) for e in app["status_history"]] == [
             ("Interview", True), ("Rejected", None), ("Offer", None)]

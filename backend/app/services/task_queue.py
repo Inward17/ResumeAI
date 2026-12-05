@@ -19,6 +19,7 @@ Because claiming is atomic, any number of backend processes (or dedicated
 import os
 import uuid
 import socket
+import time
 import asyncio
 import logging
 from datetime import datetime, timedelta
@@ -26,7 +27,9 @@ from typing import Awaitable, Callable, Optional
 
 from pymongo import ReturnDocument
 
+from app import telemetry
 from app.database import db
+from app.services import erasure
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +43,9 @@ TASK_MAX_QUEUE_AGE_HOURS = int(os.getenv("TASK_MAX_QUEUE_AGE_HOURS", "24"))
 # Statuses written while a task is being worked on (see app/routes/resume.py).
 IN_PROGRESS_STATUSES = ["processing", "parsed", "verifying"]
 TERMINAL_STATUSES = ["done", "failed", "verification_failed"]
+# Verify / Retry runs (type "verify") carry their job_id so job and candidate cleanup removes
+# them, but they aren't uploads: upload progress, reports and cover-letter pairing skip them
+UPLOADS_ONLY = {"type": {"$ne": "verify"}}
 
 TaskHandler = Callable[[dict], Awaitable[None]]
 
@@ -74,8 +80,19 @@ class TaskQueue:
             task.cancel()
         await asyncio.gather(self._dispatcher, *self._running, return_exceptions=True)
         self._dispatcher = None
-        # Tasks interrupted here keep their in-progress status and are re-queued
-        # by recover_stale_tasks() once their heartbeat expires.
+        # Hand interrupted tasks back right away, so another instance picks them up now
+        # instead of after TASK_STALE_SECONDS. A shutdown (redeploy) isn't the task's
+        # fault, so it doesn't count as an attempt. If this fails (or the process is
+        # killed), recover_stale_tasks() re-queues them once their heartbeat expires.
+        try:
+            released = await db.tasks.update_many(
+                {"worker_id": self.worker_id, "status": {"$in": IN_PROGRESS_STATUSES}},
+                {"$set": {"status": "queued"}, "$unset": {"worker_id": ""}, "$inc": {"attempts": -1}},
+            )
+            if released.modified_count:
+                logger.info("Re-queued %d interrupted tasks", released.modified_count)
+        except Exception:
+            logger.warning("Could not re-queue interrupted tasks; stale recovery will", exc_info=True)
         logger.info("Task queue stopped: worker=%s", self.worker_id)
 
     def notify(self):
@@ -89,6 +106,8 @@ class TaskQueue:
             try:
                 if (datetime.utcnow() - last_recovery).total_seconds() >= TASK_HEARTBEAT_SECONDS:
                     await recover_stale_tasks()
+                    # Resume files a candidate removal couldn't delete (read-only volume, permissions)
+                    await erasure.retry_file_cleanup()
                     last_recovery = datetime.utcnow()
 
                 await self._slots.acquire()
@@ -134,21 +153,29 @@ class TaskQueue:
     async def _run(self, task: dict):
         task_id = task["task_id"]
         heartbeat = asyncio.create_task(self._heartbeat(task_id))
-        try:
-            await self._handler(task)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            logger.exception("Task %s crashed", task_id)
-            await db.tasks.update_one(
-                {"task_id": task_id},
-                # Exception type only: the tasks API returns this; the detail is in the log above
-                {"$set": {"status": "failed", "completed_at": datetime.utcnow(),
-                          "error": "Processing failed. Re-upload the resume to retry."}},
-            )
-        finally:
-            heartbeat.cancel()
-            self._slots.release()
+        started, outcome, error_type = time.monotonic(), "cancelled", None
+        # Continues the trace of the upload request that queued the task (app.telemetry)
+        with telemetry.task_span(task) as span:
+            try:
+                await self._handler(task)
+                outcome = await _final_status(task_id)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                outcome, error_type = "crashed", type(exc).__name__
+                telemetry.record_error(span, exc)
+                logger.exception("Task %s crashed", task_id)
+                await db.tasks.update_one(
+                    {"task_id": task_id, "worker_id": self.worker_id},
+                    # Exception type only: the tasks API returns this; the detail is in the log above
+                    {"$set": {"status": "failed", "completed_at": datetime.utcnow(),
+                              "error": "Processing failed. Re-upload the resume to retry."}},
+                )
+            finally:
+                if outcome != "cancelled":
+                    telemetry.task_finished(span, outcome, time.monotonic() - started, error_type)
+                heartbeat.cancel()
+                self._slots.release()
 
     async def _heartbeat(self, task_id: str):
         while True:
@@ -160,6 +187,14 @@ class TaskQueue:
                 )
             except Exception:
                 logger.warning("Heartbeat failed for task %s", task_id, exc_info=True)
+
+
+async def _final_status(task_id: str) -> str:
+    """How the handler left the task (done, failed, verification_failed...), for task metrics only."""
+    if not telemetry.enabled:
+        return "done"
+    doc = await db.tasks.find_one({"task_id": task_id}, {"status": 1})
+    return (doc or {}).get("status") or "unknown"
 
 
 async def recover_stale_tasks():

@@ -13,7 +13,6 @@ and never leaks between concurrent requests.
 """
 import logging
 import os
-import time
 from contextvars import ContextVar
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -32,11 +31,7 @@ ENV = {
     "composio": "COMPOSIO_API_KEY",
 }
 
-CACHE_SECONDS = 30
 _current: ContextVar[dict] = ContextVar("workspace_provider_keys", default={})
-# ponytail: per-process cache, so another process (the worker) may use a
-# removed key for up to CACHE_SECONDS; fine for a key the owner just replaced.
-_cache: dict = {}  # org_id -> (monotonic time, {provider: key})
 
 
 def _fernet():
@@ -75,10 +70,12 @@ def source(provider: str) -> str:
 
 
 async def load(org_id: str) -> dict:
-    """{provider: decrypted key} for the workspace, cached briefly."""
-    hit = _cache.get(org_id)
-    if hit and time.monotonic() - hit[0] < CACHE_SECONDS:
-        return hit[1]
+    """{provider: decrypted key} for the workspace, read fresh every time.
+
+    Not cached: with several backend instances a cache would keep a removed or replaced
+    key alive on the others, and checking a version field to avoid that costs the same
+    one indexed query (a few tiny docs) as reading the keys; Fernet decryption is microseconds.
+    """
     keys = {}
     async for doc in db.provider_keys.find({"org_id": org_id}):
         try:
@@ -86,7 +83,6 @@ async def load(org_id: str) -> dict:
         except InvalidToken:
             # Secret was rotated: the stored key is unreadable, so the server key applies
             logger.warning("Stored %s key of workspace %s can't be decrypted", doc["provider"], org_id)
-    _cache[org_id] = (time.monotonic(), keys)
     return keys
 
 
@@ -108,6 +104,3 @@ async def use_user(user) -> None:
             return
     await use_org(org_id)
 
-
-def forget(org_id: str) -> None:
-    _cache.pop(org_id, None)

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Sun, Moon, Monitor } from 'lucide-react';
 import { Slider } from './ui/slider';
@@ -7,7 +7,11 @@ import { useTheme } from '../lib/theme';
 import { cn } from '../lib/utils';
 import { DEFAULT_PREFERENCES, loadPreferences, savePreferences } from '../lib/preferences';
 import { Card, CardHeader, PageContainer, PageHeader, Button } from './common';
+import ActivitySettings from './ActivitySettings';
+import { usePermissions } from '../lib/permissions';
 import { TeamSettings, AiSettings, IntegrationsSettings, ApiKeysSettings, UsageSettings, RetentionSettings } from './WorkspaceSettings';
+import ObservabilitySettings from './ObservabilitySettings';
+import { getObservabilityConfig } from '../services/orgService';
 
 const THRESHOLDS = [
   {
@@ -118,11 +122,26 @@ const SECTIONS = [
   { id: 'api-keys', label: 'API keys', description: 'Keys for calling the ResumeAI API.', Component: ApiKeysSettings },
   { id: 'usage', label: 'Plan & usage', description: 'Plan and workspace counts.', Component: UsageSettings },
   { id: 'retention', label: 'Data retention', description: 'How long candidate data is kept after a final decision.', Component: RetentionSettings },
+  { id: 'activity', label: 'Activity', description: 'Who did what in this workspace: candidate views, decisions, jobs, members and settings. Owners and admins only.', Component: ActivitySettings, permission: 'audit.view' },
 ];
+
+// Operators only: shown when the backend returns the Grafana config (GRAFANA_URL + OBSERVABILITY_ADMIN_EMAILS)
+const OBSERVABILITY = {
+  id: 'observability', label: 'Observability', wide: true,
+  description: 'Service health for everyone using this ResumeAI deployment: requests, screening queue, AI providers, database, browser errors, logs and traces.',
+  Component: ObservabilitySettings,
+};
 
 const Settings = () => {
   const [params, setParams] = useSearchParams();
-  const current = SECTIONS.find((x) => x.id === params.get('tab')) || SECTIONS[0];
+  const [observability, setObservability] = useState(null);
+  useEffect(() => {
+    getObservabilityConfig().then(setObservability).catch(() => setObservability(null));
+  }, []);
+  const { can } = usePermissions();
+  const visibleSections = SECTIONS.filter((section) => !section.permission || can(section.permission));
+  const sections = observability ? [...visibleSections, OBSERVABILITY] : visibleSections;
+  const current = sections.find((section) => section.id === params.get('tab')) || sections[0];
   const { Component } = current;
 
   return (
@@ -131,7 +150,7 @@ const Settings = () => {
       <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[11rem_minmax(0,1fr)] lg:gap-10">
         <nav aria-label="Settings sections"
           className="no-scrollbar -mx-4 flex gap-1 overflow-x-auto border-b border-line px-4 lg:sticky lg:top-6 lg:mx-0 lg:flex-col lg:border-0 lg:px-0">
-          {SECTIONS.map(({ id, label }) => {
+          {sections.map(({ id, label }) => {
             const active = id === current.id;
             return (
               <button key={id} type="button" aria-current={active ? 'page' : undefined}
@@ -148,7 +167,9 @@ const Settings = () => {
             );
           })}
         </nav>
-        <div key={current.id} className="max-w-3xl animate-fade-in"><Component /></div>
+        <div key={current.id} className={cn('animate-fade-in', !current.wide && 'max-w-3xl')}>
+          <Component config={observability} />
+        </div>
       </div>
     </PageContainer>
   );

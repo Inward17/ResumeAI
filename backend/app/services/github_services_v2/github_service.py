@@ -104,6 +104,20 @@ async def _run_pipeline(
             analyzedAt=now_iso,
         )
 
+    if (not all_repos and client.failure) or not client.repos_complete:
+        # GitHub was busy or down: "couldn't check", not "no repositories". A partial repo list
+        # isn't scored either (originality and authenticity would rest on part of the account);
+        # the status makes Retry check GitHub again.
+        return GitHubVerificationResult(
+            success=False,
+            candidateId=candidate_id,
+            username=username,
+            error="GitHub could not be reached" if client.repos_complete
+            else "GitHub stopped answering part way through the repository list",
+            analyzedAt=now_iso,
+            sourceStatus=client.failure or "unavailable",
+        )
+
     if not all_repos:
         return GitHubVerificationResult(
             success=False,

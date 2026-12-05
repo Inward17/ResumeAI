@@ -18,6 +18,7 @@ from app.auth import AuthUser, get_current_user
 from app.database import db
 from app.org import access, job_filter, reject_api_key, require_action
 from app.routes.job_routes import SHORTLISTED_STATUSES, delete_job
+from app.services import audit
 from app.services.sample_data import SAMPLE_JOB, SAMPLE_SCORECARD, candidate_docs
 
 router = APIRouter(prefix="/onboarding", tags=["onboarding"])
@@ -99,6 +100,9 @@ async def create_sample(user: AuthUser = Depends(get_current_user)):
         if existing.get("sample_state") == "ready":
             return {"job_id": str(existing["_id"]), "created": False}
         job = existing
+    else:
+        await audit.record(user, "job.created", acc["org_id"], target={"job_id": str(job["_id"])},
+                           details={"job_title": job.get("job_title"), "sample": True})
     return {"job_id": await _seed(job, user.uid, now), "created": True}
 
 
@@ -127,5 +131,5 @@ async def remove_sample(user: AuthUser = Depends(get_current_user)):
     if not job:
         raise HTTPException(404, "There is no sample data in this workspace")
     # Same cleanup as deleting the job from the jobs page, fictional candidates included
-    await delete_job(str(job["_id"]), job=job)
+    await delete_job(str(job["_id"]), job=job, user=user)  # recorded as job.deleted
     return {"removed": str(job["_id"])}

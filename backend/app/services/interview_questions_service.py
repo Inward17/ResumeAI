@@ -8,7 +8,9 @@ import httpx
 
 from app.services.project_reviews import interview_context as project_review_context
 from app.utils.text_utils import UNTRUSTED_NOTE, as_data
+from app import telemetry
 from app.services.provider_keys import key_for
+from app.services.http_retry import with_retry
 
 
 # Groq retires models; override with GROQ_MODEL when this one goes
@@ -125,6 +127,7 @@ Return ONLY a valid JSON array with exactly this structure:
 Return ONLY the JSON array, no markdown, no explanation."""
 
 
+@telemetry.ai_call("groq", GROQ_MODEL)
 async def generate_interview_questions(
     job: dict,
     candidate: dict,
@@ -158,13 +161,14 @@ async def generate_interview_questions(
 
     try:
         async with httpx.AsyncClient(timeout=30) as client:
-            resp = await client.post(GROQ_URL, json=payload, headers=headers)
+            resp = await with_retry(lambda: client.post(GROQ_URL, json=payload, headers=headers), attempts=2)
 
         if resp.status_code != 200:
             print(f"[InterviewQ] Groq HTTP {resp.status_code}: {resp.text[:300]}")
             return None
 
         data = resp.json()
+        telemetry.ai_usage("groq", data.get("usage"))
         text = (
             data.get("choices", [{}])[0]
             .get("message", {})

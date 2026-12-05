@@ -18,10 +18,12 @@ FastAPI backend (backend/app/main.py)
    └─ External APIs ........... Gemini, Groq, GitHub, Firecrawl, Apify, DuckDuckGo, Composio
 ```
 
+Any number of API and worker processes can share one database: no state that matters lives in process memory or on local disk. Uploads are in `upload_files` until processed, tasks are claimed atomically with heartbeats (a clean shutdown re-queues its tasks at once; a crashed process's tasks are re-queued after `TASK_STALE_SECONDS`), rate limits are counters in `rate_limits`, workspace provider keys are read per request, and project reviews keep their progress on the candidate.
+
 ## Request flow: screening a batch of resumes
 
 ```
-POST /api/v1/jobs/{job_id}/upload        save files, insert one `tasks` doc per file, return immediately
+POST /api/v1/jobs/{job_id}/upload        store files in `upload_files`, insert one `tasks` doc per file, return immediately
         │
 task_queue dispatcher                      atomically claims queued tasks, runs RESUME_WORKERS in parallel,
         │                                  heartbeats, re-queues tasks whose worker died
@@ -32,8 +34,9 @@ resume._parse_and_store                   text extraction → Gemini parse (boun
 unified_verification                      in parallel (asyncio.gather):
         │                                    GitHub v2 15-step authenticity pipeline
         │                                    LinkedIn lookup (Firecrawl → Apify fallback) vs. resume claims
-        │                                    web search (DuckDuckGo)
+        │                                    web search (DuckDuckGo → Firecrawl search when it answers nothing)
         │                                  → `verification_data` with per-source status
+        │                                  (skipped in shortlist mode below the role-match threshold)
         ▼
 scoring                                   per-skill evidence scores + JD match + credibility
         │                                  → `applications` (one per job × candidate)
@@ -42,7 +45,11 @@ GET /api/v1/jobs/{job_id}/tasks          progress the pipeline page polls (no-st
 GET /api/v1/jobs/{job_id}/candidates     ranked list (3 queries regardless of size)
 ```
 
-Removing a candidate (`DELETE /api/v1/jobs/{job}/candidates/{candidate}`, owners, admins and recruiters, not API keys) deletes the application (with its status history, interview questions and cover letter), the job's evaluations, scorecards, interviews and tasks for that candidate, and their leftover files in `RESUMES_DIR`. When no other application remains, the `candidates` and `verification_data` documents go too. It is refused (409) while the resume is still being screened or an interview is booked; cancel the interview first so the calendar event is removed and the candidate is told.
+Verification mode is a workspace setting (`PUT /api/org/verification`, owners and admins). "all" (the default) checks every upload. "shortlist" parses and skill-scores every upload, but runs the external checks only when the role match reaches the threshold (default 60) with no required skill missing; the rest show credibility as "Not checked yet" (`verification_state: "not_checked"`, score null). `POST /api/v1/jobs/{job}/candidates/{candidate}/verify` (`candidate.verify`) queues a run for one candidate without re-uploading (one at a time per candidate, rate-limited, one `verification` quota unit); it re-runs only the sources that couldn't be checked last time unless `full=true`, then rescores the candidate's existing applications. `GET` on the same path returns the run's state. The run is a task (`type: "verify"`) with the job's `job_id`, so deleting the job or the candidate removes it; upload progress, reports and cover-letter pairing skip it. Before any provider call the worker checks that the job, the application and the job's workspace still exist, and uses that workspace's keys (never the server's for a missing workspace). A stored result older than the resume on file (a replacement upload) is never reused for scores.
+
+Each source's status is stored in `verificationStatus.sources` (ok / failed / rate_limited / unavailable / skipped). A GitHub repo list that failed after its first page counts as not checked (`unavailable` / `rate_limited`), not as a partial score. Sources that couldn't be checked are left out of credibility and the weights (GitHub .5, LinkedIn .2, web .3) are re-normalised over the ones used (`matchScore.sourcesUsed`); with none usable there is no score. Calls to Gemini, Groq, GitHub, Firecrawl and DuckDuckGo retry transient failures (429, 5xx, timeouts) with exponential backoff and jitter, honouring Retry-After up to `RETRY_MAX_WAIT_SECONDS` (`app/services/http_retry.py`).
+
+Removing a candidate (`DELETE /api/v1/jobs/{job}/candidates/{candidate}`, owners, admins and recruiters, not API keys) deletes the application (with its status history, interview questions and cover letter), the job's evaluations, scorecards, interviews and tasks for that candidate, and their leftover uploaded files in MongoDB and `RESUMES_DIR`. When no other application remains, the `candidates` and `verification_data` documents go too. It is refused (409) while the resume is still being screened or an interview is booked; cancel the interview first so the calendar event is removed and the candidate is told. Removal and the writers it races with share one guard on the application (`app/services/erasure.py`): removal takes a `removing` lease, and every calendar change (booking, self-scheduling link, reschedule, cancel, a candidate's pick) takes a `booking` lease, each only while the other is free. The removal renews its lease before acting and deletes the application only while the lease is still its own, so a removal whose lease expired and was taken over stops. Evaluation and scorecard writes that inserted a record while a removal ran delete that record; updates to existing records are left alone. Resume files that can't be deleted are kept in `file_cleanup` and retried by every removal and by the task dispatcher. A cancelled interview whose calendar event couldn't be deleted leaves a `calendar_tombstones` entry (provider, account, event id, time; no candidate details).
 
 Data retention (`app/services/retention.py`, Settings > Data retention): an owner or admin can have candidates deleted or anonymised N months after their application became Rejected (optionally Hired). Every API process starts a background loop (`RETENTION_CHECK_SECONDS`, default 3600, 0 = off); each run first takes a lease in `locks` (`_id: "retention"`, `until`), so only one process acts per interval however many instances share the database. Deleting reuses the manual removal; anonymising keeps the application's status, dates, status history and numeric scores and strips everything personal. Candidates still screening or with an upcoming interview are skipped until the next run. Each run acts on a scan, so before acting it re-reads the application and the current policy, and the delete or anonymise write only matches the revision it checked (status and `updated_at`): a candidate reopened or moved meanwhile is skipped. Anonymising marks the application `anonymize_pending` and sets `anonymized_at` only after every related record and file is clean; an interrupted cleanup is retried by the next run. The pipeline shows "will be deleted on <date>" in the dossier, and the settings page previews how many candidates a policy would affect. A candidate's data can be downloaded as a zip (JSON plus any resume file still kept) for subject access requests.
 
@@ -59,20 +66,25 @@ Interview questions (`GET /api/jobs/{job}/candidates/{candidate}/interview-quest
 
 | Collection | One document per | Key fields |
 |---|---|---|
-| `jobs` | Job posting | `org_id`, `owner_uid`, `status` (Active/Draft/Closed), `required_skills`, `jd_embedding` |
+| `jobs` | Job posting | `org_id`, `owner_uid`, `status` (Active/Draft/Closed), `required_skills`, `jd_embedding`, `blind_screening` (true/false, null = workspace setting) |
 | `tasks` | Uploaded file | `job_id`, `status` (queued/processing/done/failed), `attempts`, heartbeat |
+| `upload_files` | Uploaded file not yet processed | `_id` (stored name), `data` (bytes), `expires_at` (TTL); deleted once processed |
+| `rate_limits` | User (or IP, API key) × bucket × minute | `count`, `expires_at` (TTL) |
 | `candidates` | Parsed resume | `candidate_id`, `parsed.personal_info`, `parsed.skills/education/experience`, `github_username`, `linkedin_url` |
-| `applications` | Candidate × job | `status`, `status_history` (every change, newest 50), `score_details` (`jd_match_score` 0–10, `overall_score`, `skill_matches`), `interview_questions` |
+| `applications` | Candidate × job | `status`, `status_history` (every change, newest 50: `status`, `at`, `by`, `source` human/ai/system), `identity_revealed` (`by`, `by_name`, `at`, `reason`: blind screening reveal, recorded by Reveal identity or the first move to Interview/Offer/Hired), `score_details` (`jd_match_score` 0–10, `overall_score`, `skill_matches`), `interview_questions` |
 | `verification_data` | Candidate | `verificationStatus` (github / linkedin / webCheck), source details, discrepancies |
 | `evaluations` | Submitted interview | per-question covered points, total score |
 | `scorecards` | Job × candidate × interviewer | `status` (requested/draft/submitted), `ratings` (1–4 + evidence per competency), `recommendation`, `history`; the template is `jobs.scorecard` |
 | `users` | Person who signed in | `uid`, `email`, `org_id` (active workspace) |
-| `orgs`, `org_members` | Workspace, membership | `name`; `org_id` + `uid` + `role` |
+| `orgs`, `org_members` | Workspace, membership | `name`, `blind_screening`; `org_id` + `uid` + `role` |
 | `invites` | Invitation | `email`, `role`, `token`, `status`, `expires_at`, `email_sent` |
 | `api_keys` | Workspace key | `key_hash`, `prefix`, `created_by`, `last_used_at`, `revoked_at` |
 | `user_connections` | Person × workspace × provider (Google, Microsoft) | `email`, `scopes`, encrypted `access_token`/`refresh_token`, `expires_at`, `status` (active/expired) |
 | `slack_connections` | Workspace | encrypted `bot_token` or `webhook`, `team`, `channel_id` |
 | `oauth_states` | Pending OAuth sign-in | PKCE `verifier`, `uid`, `org_id`, `provider`, `expires_at` (TTL) |
+| `file_cleanup` | Resume file a removal couldn't delete | absolute `path`, `attempts`, `last_try` |
+| `calendar_tombstones` | Calendar event left behind by a removed candidate's cancelled interview | `org_id`, `organizer_uid`, `provider`, `provider_account`, `provider_event_id`, `start`/`end` |
+| `audit_events` | Recorded action (append-only, best-effort: written after the change, a failed write is logged, not raised; TTL `AUDIT_RETENTION_DAYS`, default 730) | `org_id`, `at`, `actor` (user / api_key with `key_prefix` / system / ai, with role and name, no email), `action`, `target` (job_id, candidate_id, uid, invite_id...), `details` (ids and names only, never resume text or email addresses; uploads list `task_ids`), `request_id` |
 | `interviews` | Scheduled or proposed interview | `org_id`, `job_id`, `candidate_id`, `interviewer_uids`, `organizer_uid`, `provider`, `start`/`end` (UTC), `status` (proposed/booking/scheduled/cancelled), `provider_event_id`, `join_url`, `token_hash` + `offered_slots` + `token_expires_at`, `history` |
 
 Indexes for every hot query are created at startup (`database.ensure_indexes`).
@@ -90,12 +102,14 @@ Indexes for every hot query are created at startup (`database.ensure_indexes`).
 | `app/routes/integration_routes.py`, `app/services/integrations.py` | Per-user Google/Microsoft OAuth connections (signed state, PKCE, encrypted tokens, refresh) and the workspace Slack app or webhook |
 | `app/routes/retention_routes.py`, `app/services/retention.py` | Retention policy, preview, background run with a Mongo lease, candidate data export |
 | `app/routes/scheduling_routes.py`, `app/services/scheduling.py` | Free/busy, common free slots, booking, self-scheduling links (public page), reschedule, cancel |
+| `app/services/audit.py`, `app/routes/activity_routes.py` | Audit log: `audit.record(...)` (awaited, never raises), request ids, retention; the owner/admin Activity page with filters and CSV export |
 | `app/routes/reports.py` | Hiring reports: funnel, time in stage, stuck candidates, job health, pain points, CSV export |
 | `app/routes/onboarding_routes.py`, `app/services/sample_data.py` | Dashboard getting-started checklist (ticked from real data, dismissal per person and workspace) and the one-click sample job: fictional, precomputed candidates tagged `is_sample`, one per workspace, left out of reports and usage |
 | `app/routes/interview_questions_routes.py`, `evaluation_routes.py`, `fact_checker_routes.py` | Interview kit |
 | `app/mcp_server.py` | MCP endpoint at `/mcp` for AI assistants, API-key auth ([MCP.md](MCP.md)) |
 | `app/routes/scorecard_routes.py`, `app/services/scorecards.py` | Interview scorecards: template, submissions, independent review, evidence summary |
 | `app/services/task_queue.py` | Durable MongoDB queue |
+| `app/services/upload_store.py` | Uploaded files in MongoDB; workers read them through a temporary copy removed after each task (`RESUMES_DIR` only for files saved before) |
 | `app/services/parser.py` | Gemini / langextract resume parsing |
 | `app/services/unified_verification.py` | Runs and merges GitHub, LinkedIn and web verification |
 | `app/services/github_services_v2/` | 15-step GitHub authenticity pipeline (matching, code/README similarity, behaviour, signal fusion) |

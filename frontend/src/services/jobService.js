@@ -31,6 +31,8 @@ const transformJobFromAPI = (job) => ({
     shortlisted: job.shortlisted || 0,
     postedAt: job.posted_at,
     teamUids: job.team_uids || [],
+    // Blind screening override: true/false, or null to follow the workspace setting
+    blindScreening: job.blind_screening ?? null,
     isSample: !!job.is_sample,
 });
 
@@ -151,6 +153,30 @@ export const setJobTeam = async (jobId, teamUids) => {
     return transformJobFromAPI(await response.json());
 };
 
+/** Blind screening for one job: true, false, or null for the workspace setting (owners/admins) */
+export const setJobBlindScreening = async (jobId, value) => {
+    const response = await apiFetch(`/api/jobs/${jobId}/blind-screening`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ blind_screening: value }),
+    });
+    if (!response.ok) {
+        const err = await response.json().catch(() => ({}));
+        throw new Error(err.detail || 'Failed to change blind screening');
+    }
+    return transformJobFromAPI(await response.json());
+};
+
+/** Show a masked candidate's identity to everyone on the job; the server records who and when */
+export const revealCandidateIdentity = async (jobId, candidateId) => {
+    const response = await apiFetch(`/api/v1/jobs/${jobId}/candidates/${candidateId}/reveal`, { method: 'POST' });
+    if (!response.ok) {
+        const err = await response.json().catch(() => ({}));
+        throw new Error(err.detail || 'Failed to reveal the identity');
+    }
+    return response.json();
+};
+
 /* ─────────────────────────────────────────────────────────────
  *  Candidate API calls
  *  These live under /api/v1/jobs (different prefix from jobs CRUD)
@@ -181,6 +207,10 @@ const transformCandidateFromAPI = (c) => ({
     githubScore: pct(c.github_score),
     // null = no source could be checked (shown as "—", not 0%)
     verificationScore: pct(c.verification_score),
+    // 'not_checked': shortlist mode left the external checks for later (Verify runs them)
+    verificationState: c.verification_state || null,
+    sourcesUsed: strings(c.sources_used),
+    missingRequiredSkills: strings(c.missing_required_skills),
     interviewScore: pct(c.interview_score),
     interviewedAt: c.interviewed_at || null,
     scoreDetails: c.score_details || {},
@@ -198,6 +228,9 @@ const transformCandidateFromAPI = (c) => ({
     // { action: 'delete' | 'anonymise', dueAt } when the workspace retention policy applies
     retention: c.retention ? { action: c.retention.action, dueAt: c.retention.due_at } : null,
     anonymized: !!c.anonymized,
+    // Blind screening: the server already masked name, contacts, links and schools
+    identityHidden: !!c.identity_hidden,
+    identityRevealed: c.identity_revealed || null,
     // Resume text a reader can't see (invisible, white or tiny); left out of parsing and scoring
     hiddenText: c.hidden_text && Number(c.hidden_text.chars) > 0
         ? { chars: Number(c.hidden_text.chars), excerpt: String(c.hidden_text.excerpt || '') }
@@ -321,6 +354,16 @@ export const getJobTasks = async (jobId, { signal } = {}) => {
 };
 
 /** Update candidate status (PUT /api/v1/jobs/:jobId/candidates/:candidateId/status) */
+/** Decision history for the dossier, newest first: [{ status, at, source: human|ai|system|null, by, legacy }] */
+export const getStatusHistory = async (jobId, candidateId) => {
+    const response = await apiFetch(`/api/v1/jobs/${jobId}/candidates/${candidateId}/history`);
+    if (!response.ok) {
+        const err = await response.json().catch(() => ({}));
+        throw new Error(err.detail || 'Failed to load the decision history');
+    }
+    return (await response.json()).history;
+};
+
 export const updateCandidateStatus = async (jobId, candidateId, status) => {
     const response = await apiFetch(
         `/api/v1/jobs/${jobId}/candidates/${candidateId}/status`,
@@ -558,6 +601,26 @@ export const getProjectReviews = async (jobId, candidateId, { signal } = {}) => 
 export const getProjectReviewStatus = async (jobId, candidateId, { signal } = {}) => {
     const response = await apiFetch(`/api/v1/jobs/${jobId}/candidates/${candidateId}/project-reviews/status`, { signal });
     if (!response.ok) throw new Error('Could not load project reviews');
+    return response.json();
+};
+
+/** Verify one candidate again; by default only the sources that couldn't be checked (POST .../verify) */
+export const startVerification = async (jobId, candidateId, { full = false } = {}) => {
+    const response = await apiFetch(
+        `/api/v1/jobs/${jobId}/candidates/${candidateId}/verify${full ? '?full=true' : ''}`,
+        { method: 'POST' },
+    );
+    if (!response.ok) {
+        const err = await response.json().catch(() => ({}));
+        throw new Error(typeof err.detail === 'string' ? err.detail : 'Could not start verification');
+    }
+    return response.json();
+};
+
+/** State of the candidate's latest Verify run: { status, error } (GET .../verify) */
+export const getVerificationProgress = async (jobId, candidateId) => {
+    const response = await apiFetch(`/api/v1/jobs/${jobId}/candidates/${candidateId}/verify`);
+    if (!response.ok) throw new Error('Could not check verification progress');
     return response.json();
 };
 
