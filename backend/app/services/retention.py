@@ -10,7 +10,11 @@ Off by default. The policy lives on ``orgs.retention``.
   resume text and file, cover letter, interview notes, raw verification data) goes.
 
 Applications still being screened or with an upcoming interview are skipped and tried
-again on the next run, like a manual removal (409).
+again on the next run, like a manual removal (409). Both actions hold the application's removal
+lease (app.services.erasure) while they work, so a booking, an evaluation or scorecard write, or
+a manual removal can't cross them: a busy application is skipped (409) and tried on the next run.
+A resume file a removal can't delete is queued in ``file_cleanup`` and the removal counts as done,
+as for a manual removal.
 
 A run acts on a snapshot, so before acting on an application it re-reads it and re-checks
 the current policy (``_still_due``), and the destructive write is conditional on the same
@@ -33,9 +37,10 @@ from typing import List, Literal
 
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
-from pymongo.errors import DuplicateKeyError
+from pymongo.errors import DuplicateKeyError, PyMongoError
 
 from app.database import db
+from app.services import audit, erasure, upload_store
 
 logger = logging.getLogger(__name__)
 
@@ -135,15 +140,13 @@ async def _still_due(app: dict, org_id: str, action: str, now: datetime) -> dict
 
 
 async def _delete_files(filenames) -> bool:
-    """Delete stored resume files; True when every one is gone (a missing file counts)."""
+    """Delete stored resume files (database copy and any disk copy); True when every one is gone (a missing file counts)."""
     from app.routes import resume
     ok = True
     for name in dict.fromkeys(f for f in filenames if f):
         try:
-            await asyncio.to_thread(os.remove, os.path.join(resume.RESUMES_DIR, os.path.basename(name)))
-        except FileNotFoundError:
-            pass
-        except OSError as e:
+            await upload_store.delete(name, resume.RESUMES_DIR)
+        except (OSError, PyMongoError) as e:
             logger.warning("Retention could not delete a stored resume file: %s", type(e).__name__)
             ok = False
     return ok
@@ -185,6 +188,18 @@ def anonymised_verification(v: dict, now: datetime) -> dict:
     }
 
 
+async def scrub_records(job_id: str, candidate_id: str, now: datetime | None = None) -> None:
+    """Strip evaluations and scorecards of an anonymised application down to what reports read."""
+    pair = {"job_id": job_id, "candidate_id": candidate_id}
+    now = now or datetime.utcnow()
+    async for e in db.evaluations.find(pair):
+        await db.evaluations.replace_one({"_id": e["_id"]}, {**_pick(e, _EVAL_KEEP), "anonymized_at": e.get("anonymized_at") or now})
+    async for c in db.scorecards.find(pair):
+        ratings = [_pick(r, ("competency_id", "rating")) for r in c.get("ratings") or [] if isinstance(r, dict)]
+        await db.scorecards.replace_one({"_id": c["_id"]}, {**_pick(c, _CARD_KEEP), "ratings": ratings,
+                                                            "anonymized_at": c.get("anonymized_at") or now})
+
+
 class CleanupIncomplete(Exception):
     """Some personal data couldn't be removed yet; the application stays pending and the next run retries."""
 
@@ -193,36 +208,46 @@ async def anonymise_candidate(job_id: str, candidate_id: str, org_id: str | None
     """Strip personal data from one application; from the candidate too once none of their applications needs it.
 
     ``expect``: the revision the caller checked (``revision``); 409 if the application changed since.
+    Holds the application's removal lease throughout (409 while it is busy).
     """
-    from app.routes import resume
     if await blocked(job_id, candidate_id):
         raise HTTPException(409, "Still being screened or has an upcoming interview")
+    token = await erasure.start_removal(job_id, candidate_id, "retention", expect=expect)
+    if not token:
+        raise HTTPException(409, erasure.CHANGED) if expect else HTTPException(404, "Candidate not found")
+    try:
+        return await _anonymise(job_id, candidate_id, org_id, token, expect)
+    finally:
+        await erasure.end_removal(job_id, candidate_id, token)  # a no-op once _anonymise has released it
+
+
+async def _anonymise(job_id: str, candidate_id: str, org_id: str | None, token: str, expect: dict | None) -> dict:
+    from app.routes import resume
     pair = {"job_id": job_id, "candidate_id": candidate_id}
+    await erasure.renew_removal(job_id, candidate_id, token)
     # Open self-scheduling links stop working, as on removal
     await db.interviews.update_many({**pair, "status": "proposed"},
                                     {"$set": {"status": "cancelled"}, "$unset": {"token_hash": ""}})
     if await resume._upcoming_interview(job_id, candidate_id):
         raise HTTPException(409, "Has an upcoming interview")
     now = datetime.utcnow()
-    app = await db.applications.find_one({**pair, **(expect or {})})
+    app = await db.applications.find_one({**erasure.owned(job_id, candidate_id, token), **(expect or {})})
     if not app:
-        if expect:
-            raise HTTPException(409, "Changed since the retention check")
-        raise HTTPException(404, "Candidate not found")
-    # Conditional on the revision just read, so a status change in between wins. Pending until
-    # everything below is clean; status and updated_at are kept, so a retry still matches.
-    replaced = await db.applications.replace_one(revision(app), {
+        raise HTTPException(409, erasure.CHANGED if expect else erasure.LOST_LEASE)
+    # Fenced and conditional on the revision just read, so a status change in between wins. Pending
+    # until everything below is clean; status and updated_at are kept, so a retry still matches.
+    replaced = await db.applications.replace_one({**erasure.owned(job_id, candidate_id, token), **revision(app)}, {
         **_pick(app, _APP_KEEP), "score_details": _pick(app.get("score_details") or {}, _SCORE_KEEP),
-        "anonymize_pending": app.get("anonymize_pending") or now})
+        "removing": app["removing"], "anonymize_pending": app.get("anonymize_pending") or now})
     if not replaced.matched_count:
-        raise HTTPException(409, "Changed since the retention check")
-    async for e in db.evaluations.find(pair):
-        await db.evaluations.replace_one({"_id": e["_id"]}, {**_pick(e, _EVAL_KEEP), "anonymized_at": now})
-    async for c in db.scorecards.find(pair):
-        ratings = [_pick(r, ("competency_id", "rating")) for r in c.get("ratings") or [] if isinstance(r, dict)]
-        await db.scorecards.replace_one({"_id": c["_id"]}, {**_pick(c, _CARD_KEEP), "ratings": ratings, "anonymized_at": now})
-    await db.interviews.delete_many(pair)  # past and cancelled; upcoming ones were refused above
+        raise HTTPException(409, erasure.CHANGED)
+    await scrub_records(job_id, candidate_id, now)
+    # Past and cancelled interviews (upcoming ones were refused above); an event left on a calendar keeps a tombstone
+    await erasure.keep_calendar_tombstones(pair)
+    await db.interviews.delete_many(pair)
     clean = await _scrub_task_files(resume._tasks_of(candidate_id, job_id=job_id))
+
+    await erasure.renew_removal(job_id, candidate_id, token)
 
     # The person: once every other application of theirs is anonymised and nothing is screening them
     candidate = await db.candidates.find_one({"candidate_id": candidate_id})
@@ -244,7 +269,13 @@ async def anonymise_candidate(job_id: str, candidate_id: str, org_id: str | None
                 "parsed": {"personal_info": {"full_name": ANONYMISED_NAME}}, "anonymized_at": now})
     if not clean:
         raise CleanupIncomplete(f"{candidate_id} in job {job_id}")
-    await db.applications.update_one({"_id": app["_id"]}, {"$set": {"anonymized_at": now}, "$unset": {"anonymize_pending": ""}})
+    # Writes that checked before the lease and landed during it are stripped again (later ones are
+    # refused: the application is no longer active); then done, releasing the lease in the same write
+    await scrub_records(job_id, candidate_id, now)
+    done = await db.applications.update_one(erasure.owned(job_id, candidate_id, token), {
+        "$set": {"anonymized_at": now}, "$unset": {"anonymize_pending": "", "removing": ""}})
+    if not done.matched_count:
+        raise HTTPException(409, erasure.LOST_LEASE)
     return {"status": "anonymised", "candidate_anonymised": person}
 
 
@@ -263,8 +294,11 @@ async def apply_policy(org_id: str, policy: dict, now: datetime) -> dict:
                 await resume.remove_candidate(job_id, cid, org_id, expect=expect)
                 counts["removed"] += 1
             else:
-                await anonymise_candidate(job_id, cid, org_id, expect=expect)
+                result = await anonymise_candidate(job_id, cid, org_id, expect=expect)
                 counts["anonymised"] += 1
+                await audit.record("system", "candidate.anonymised", org_id,
+                                   target={"job_id": job_id, "candidate_id": cid},
+                                   details={"reason": "retention", "candidate_anonymised": result["candidate_anonymised"]})
         except HTTPException as exc:
             counts["skipped" if exc.status_code == 409 else "failed"] += 1
         except Exception:
