@@ -5,12 +5,16 @@ Workspace audit log: an append-only record of who did what, kept in ``audit_even
 
 ``actor`` is the signed-in AuthUser (a person, or a workspace API key, recorded as
 "api_key:<prefix>"), or "system" / "ai" for automatic steps. Events hold ids and
-names only, never resume text or contact details: candidates are shown by name
-when the log is read, so deleting a candidate leaves only its id here.
+names only, never resume text or contact details (no email addresses, not even
+members' or invitees'): candidates, members and invites are looked up by id when
+the log is read (app.routes.activity_routes), so removing them leaves only the id here.
 
-record() is awaited, not fired and forgotten: the event is written before the
-response goes out (a background task could be lost on shutdown), and it costs one
-insert. It never raises: a failed write is logged and the request carries on.
+record() is awaited, not fired and forgotten: the event is written after the change
+and before the response goes out (a background task could be lost on shutdown), and
+it costs one insert. It never raises: a failed write is logged and the request carries
+on. So this is best-effort activity history, not a guaranteed or tamper-proof
+compliance record: a change can succeed with its event missing, and anyone with
+database access can edit events.
 
 Nothing in the app updates or deletes events; they expire after
 AUDIT_RETENTION_DAYS (default 730, two years; 0 keeps them forever).
@@ -51,12 +55,12 @@ async def _actor(actor, org_id: str) -> dict:
     if getattr(actor, "provider", None) == "api_key":
         prefix = getattr(actor, "api_key_prefix", None) or "?"
         # Keys always act as Recruiter (app.org.access)
-        return {"type": "api_key", "uid": actor.uid, "email": actor.email, "name": actor.name, "role": "member",
+        return {"type": "api_key", "uid": actor.uid, "name": actor.name, "role": "member",
                 "key_prefix": prefix, "via": getattr(actor, "via", None), "label": f"api_key:{prefix}"}
-    member = await db.org_members.find_one({"org_id": org_id, "uid": actor.uid}, {"role": 1, "email": 1, "name": 1}) or {}
-    email, name = actor.email or member.get("email"), actor.name or member.get("name")
-    return {"type": "user", "uid": actor.uid, "email": email, "name": name,
-            "role": member.get("role"), "label": email or actor.uid}
+    member = await db.org_members.find_one({"org_id": org_id, "uid": actor.uid}, {"role": 1, "name": 1}) or {}
+    name = actor.name or member.get("name")
+    # No email: it is resolved from the member list when the log is read
+    return {"type": "user", "uid": actor.uid, "name": name, "role": member.get("role"), "label": name or actor.uid}
 
 
 async def record(actor, action: str, org_id: str | None = None, *, target: dict | None = None,

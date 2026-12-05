@@ -269,6 +269,8 @@ const DECISION_SOURCE = {
   human: { text: 'Person', tone: 'neutral' },
   ai: { text: 'AI assistant', tone: 'primary' },
   system: { text: 'Automatic', tone: 'neutral' },
+  // Recorded before sources were tracked: who or what made the change isn't known
+  unknown: { text: 'Source unknown', tone: 'neutral' },
 };
 
 /** Who or what set each status: a person, an AI assistant (MCP), or the app itself. Opening it is recorded in the audit log. */
@@ -297,7 +299,9 @@ const DecisionHistory = ({ jobId, candidateId, status, compact }) => {
                 <span className="font-medium text-ink">{h.status}</span>
                 {source && <Tag tone={source.tone}>{source.text}</Tag>}
                 <span className="text-ink-3">
-                  {h.legacy ? 'Before decisions were tracked' : h.by ? `by ${h.by}` : h.source === 'system' ? 'by ResumeAI' : ''}
+                  {h.legacy ? 'Before decisions were tracked'
+                    : h.source === 'unknown' ? `Before sources were tracked${h.by ? ` (account: ${h.by})` : ''}`
+                      : h.by ? `by ${h.by}` : h.source === 'system' ? 'by ResumeAI' : ''}
                   {h.at && <> · <RelativeDate value={h.at} /></>}
                 </span>
               </li>

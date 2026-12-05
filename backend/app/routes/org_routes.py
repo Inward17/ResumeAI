@@ -108,7 +108,7 @@ async def change_role(uid: str, body: RoleUpdate, user: AuthUser = Depends(get_c
         raise HTTPException(400, "The owner's role can't be changed")
     await db.org_members.update_one({"_id": target["_id"]}, {"$set": {"role": body.role}})
     await audit.record(user, "member.role_changed", m["org_id"], target={"uid": uid},
-                       details={"email": target.get("email"), "from": target["role"], "to": body.role})
+                       details={"from": target["role"], "to": body.role})
     return {"uid": uid, "role": body.role}
 
 
@@ -133,7 +133,7 @@ async def remove_member(uid: str, user: AuthUser = Depends(get_current_user)):
     # Their calendar and mailbox stop acting for this workspace (scheduling links, event changes)
     await integrations.drop_connections(uid, m["org_id"])
     await audit.record(user, "member.left" if leaving else "member.removed", m["org_id"], target={"uid": uid},
-                       details={"email": target.get("email"), "role": target["role"]})
+                       details={"role": target["role"]})
     return {"removed": uid}
 
 
@@ -160,7 +160,7 @@ async def create_invite(body: InviteCreate, user: AuthUser = Depends(get_current
     invite.update(email_sent=error is None, email_error=error)
     invite["_id"] = (await db.invites.insert_one(invite)).inserted_id
     await audit.record(user, "invite.created", m["org_id"], target={"invite_id": str(invite["_id"])},
-                       details={"email": email, "role": body.role, "email_sent": error is None})
+                       details={"role": body.role, "email_sent": error is None})
     return _invite_out(invite, True)
 
 
@@ -213,7 +213,7 @@ async def accept_invite(token: str, user: AuthUser = Depends(get_current_user)):
     await db.users.update_one({"uid": user.uid}, {"$set": {"org_id": inv["org_id"]}}, upsert=True)
     await db.invites.update_one({"_id": inv["_id"]}, {"$set": {"status": "accepted", "accepted_by": user.uid, "accepted_at": now}})
     await audit.record(user, "invite.accepted", inv["org_id"], target={"invite_id": str(inv["_id"]), "uid": user.uid},
-                       details={"email": inv["email"], "role": inv["role"]})
+                       details={"role": inv["role"]})
     return {"org_id": inv["org_id"]}
 
 

@@ -71,7 +71,7 @@ Interview questions (`GET /api/jobs/{job}/candidates/{candidate}/interview-quest
 | `user_connections` | Person × workspace × provider (Google, Microsoft) | `email`, `scopes`, encrypted `access_token`/`refresh_token`, `expires_at`, `status` (active/expired) |
 | `slack_connections` | Workspace | encrypted `bot_token` or `webhook`, `team`, `channel_id` |
 | `oauth_states` | Pending OAuth sign-in | PKCE `verifier`, `uid`, `org_id`, `provider`, `expires_at` (TTL) |
-| `audit_events` | Recorded action (append-only; TTL `AUDIT_RETENTION_DAYS`, default 730) | `org_id`, `at`, `actor` (user / api_key with `key_prefix` / system / ai, with role), `action`, `target` (job_id, candidate_id, uid...), `details` (ids and names only, never resume text), `request_id` |
+| `audit_events` | Recorded action (append-only, best-effort: written after the change, a failed write is logged, not raised; TTL `AUDIT_RETENTION_DAYS`, default 730) | `org_id`, `at`, `actor` (user / api_key with `key_prefix` / system / ai, with role and name, no email), `action`, `target` (job_id, candidate_id, uid, invite_id...), `details` (ids and names only, never resume text or email addresses; uploads list `task_ids`), `request_id` |
 | `interviews` | Scheduled or proposed interview | `org_id`, `job_id`, `candidate_id`, `interviewer_uids`, `organizer_uid`, `provider`, `start`/`end` (UTC), `status` (proposed/booking/scheduled/cancelled), `provider_event_id`, `join_url`, `token_hash` + `offered_slots` + `token_expires_at`, `history` |
 
 Indexes for every hot query are created at startup (`database.ensure_indexes`).

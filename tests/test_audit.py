@@ -104,9 +104,25 @@ class TestRecord:
         assert [e["action"] for e in events] == ["job.created", "job.updated", "member.role_changed", "api_key.created",
                                                  "api_key.revoked", "invite.created", "job.deleted"]
         assert events[1]["details"]["fields"] == ["job_title"]
-        assert events[2]["details"] == {"email": "rec@example.com", "from": "member", "to": "admin"}
+        assert events[2]["target"] == {"uid": "rec"} and events[2]["details"] == {"from": "member", "to": "admin"}
+        assert "@" not in str(events)  # no email address at rest, not even the actor's or the invitee's
         assert key["key"] not in str(events)  # never the key itself
         assert events[-1]["details"]["job_title"] == "QA Lead"
+
+    async def test_member_and_invite_events_keep_ids_and_activity_resolves_emails(self, client, mock_db):
+        org_id, _ = await _workspace(client, mock_db)
+        assert (await client.patch("/api/org/members/rec", json={"role": "admin"})).status_code == 200
+        with patch("app.routes.org_routes.send_invite_email", AsyncMock(return_value=None)):
+            assert (await client.post("/api/org/invites", json={"email": "new@example.com", "role": "member"})).status_code == 200
+        assert (await client.delete("/api/org/members/hm")).status_code == 200
+        assert "@" not in str(await _events(mock_db))
+        events = {e["action"]: e for e in (await client.get("/api/org/activity")).json()["events"]}
+        assert events["member.role_changed"]["target"]["member_email"] == "rec@example.com"  # looked up when read
+        assert events["invite.created"]["target"]["invite_email"] == "new@example.com"
+        assert events["member.removed"]["target"]["member"] == "Former member"  # gone from the workspace, so no email
+        assert events["member.removed"]["target"]["member_email"] is None
+        csv = (await client.get("/api/org/activity/export.csv")).text
+        assert "rec@example.com" in csv and "hm@example.com" not in csv
 
     async def test_candidate_removal_is_recorded(self, client, mock_db):
         _, job_id = await _workspace(client, mock_db)
@@ -151,6 +167,15 @@ class TestDecisionHistory:
         assert history[1]["by"] == "Test User" and history[2]["legacy"] is True  # name resolved when read
         [view] = await _events(mock_db, "candidate.viewed")
         assert view["target"] == {"job_id": job_id, "candidate_id": "c1"}
+
+    async def test_entries_from_before_source_tracking_have_unknown_source(self, client, mock_db):
+        # Old automatic evaluation moves stored the user's id in `by`: that isn't proof a person decided
+        _, job_id = await _workspace(client, mock_db)
+        await mock_db.applications.update_one({"candidate_id": "c1"}, {"$set": {"status_history": [
+            {"status": "Under Review", "at": datetime(2026, 1, 1), "by": None},
+            {"status": "Interview", "at": datetime(2026, 1, 2), "by": TEST_USER_UID}]}})
+        history = (await client.get(f"/api/v1/jobs/{job_id}/candidates/c1/history")).json()["history"]
+        assert [(h["status"], h["source"]) for h in history] == [("Interview", "unknown"), ("Under Review", "unknown")]
 
     async def test_history_of_unseen_job_is_404(self, client, mock_db):
         other = await create_owned_job(mock_db, owner_uid="someone-else", org_id="other-org")
@@ -206,6 +231,22 @@ class TestActivityApi:
         assert lines[0].startswith("Time (UTC),Actor") and "candidate.status_changed" in lines[1]
         assert "Asha Example" in lines[1]
         assert [e["details"] for e in await _events(mock_db, "audit.exported")] == [{"rows": 1}]
+
+    async def test_upload_is_found_by_candidate_including_deduplicated(self, client, mock_db):
+        _, job_id = await _workspace(client, mock_db)
+        resp = await client.post(f"/api/v1/jobs/{job_id}/upload", files=[("files", ("cv.txt", b"Asha Example", "text/plain"))])
+        task_id = resp.json()["saved"][0]["candidate_id"]
+        [ev] = await _events(mock_db, "candidate.uploaded")
+        assert ev["details"] == {"task_ids": [task_id]}
+
+        async def uploads_for(cid):
+            return [e for e in (await client.get("/api/org/activity", params={"candidate_id": cid})).json()["events"]
+                    if e["action"] == "candidate.uploaded"]
+        assert len(await uploads_for(task_id)) == 1
+        assert await uploads_for("c1") == []
+        # Processing matched the resume to the existing candidate c1: its history now includes the upload
+        await mock_db.tasks.update_one({"task_id": task_id}, {"$set": {"resolved_candidate_id": "c1"}})
+        assert len(await uploads_for("c1")) == 1
 
     async def test_removed_candidate_shows_as_removed(self, client, mock_db):
         _, job_id = await _workspace(client, mock_db)

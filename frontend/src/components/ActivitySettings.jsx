@@ -62,19 +62,21 @@ const actorText = (a) => {
   return a.name || a.email || a.uid;
 };
 
-// One short line from the event's details; ids and names only
+// One short line from the event's details; members and invites are looked up by the API
 const detailText = (e) => {
   const d = e.details || {};
+  const t = e.target || {};
   switch (e.action) {
     case 'candidate.status_changed':
       return `${d.from || '—'} → ${d.to}${d.source ? ` · ${SOURCE[d.source] || d.source}` : ''}`;
-    case 'candidate.uploaded': return `${(d.candidate_ids || []).length} resume(s)`;
+    case 'candidate.uploaded': return `${(d.task_ids || []).length} resume(s)`;
     case 'candidates.listed': return `${(d.candidate_ids || d.candidates || []).length} candidate(s)`;
     case 'job.updated': return (d.fields || []).join(', ');
     case 'job.team_changed': return `${(d.team_uids || []).length} on the team`;
-    case 'member.role_changed': return `${d.email}: ${ROLE_LABEL[d.from] || d.from} → ${ROLE_LABEL[d.to] || d.to}`;
-    case 'member.removed': case 'member.left': return d.email;
-    case 'invite.created': case 'invite.accepted': return `${d.email} as ${ROLE_LABEL[d.role] || d.role}`;
+    case 'member.role_changed': return `${t.member}: ${ROLE_LABEL[d.from] || d.from} → ${ROLE_LABEL[d.to] || d.to}`;
+    case 'member.removed': case 'member.left': return t.member;
+    case 'invite.created': case 'invite.accepted': return `${t.invite_email || 'Invite'} as ${ROLE_LABEL[d.role] || d.role}`;
+    case 'invite.revoked': return t.invite_email || '';
     case 'api_key.created': return `${d.name} (${d.prefix}…)`;
     case 'provider_key.saved': case 'provider_key.removed': return d.provider;
     case 'evaluation.submitted': return d.total_score != null ? `Score ${Math.round(d.total_score)}%` : '';

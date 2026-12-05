@@ -896,7 +896,7 @@ async def upload_resumes(
         await db.tasks.insert_many(tasks)
         task_queue.notify()
         await audit.record(user, "candidate.uploaded", org_id, target={"job_id": job_id},
-                           details={"candidate_ids": [t["task_id"] for t in tasks]})
+                           details={"task_ids": [t["task_id"] for t in tasks]})
     
     return {"status": "accepted", "saved": saved}
 
@@ -970,8 +970,9 @@ async def get_status_history(job_id: str, candidate_id: str, job: dict = Depends
     await audit.record(user, "candidate.viewed", job.get("org_id"), target={"job_id": job_id, "candidate_id": candidate_id})
     return {"history": [{
         "status": normalize_status(e.get("status")) or e.get("status"), "at": e.get("at"),
-        # Entries from before sources were recorded: a person if someone is named, else automatic
-        "source": e.get("source") or (None if e.get("legacy") else "human" if e.get("by") else "system"),
+        # Recorded before sources were: unknown. A stored `by` doesn't show a person chose it
+        # (automatic evaluation moves were stored with the user's id too).
+        "source": e.get("source") or (None if e.get("legacy") else "unknown"),
         "by": names.get(e.get("by"), "Former member" if e.get("by") else None), "legacy": bool(e.get("legacy")),
     } for e in reversed(entries)]}
 

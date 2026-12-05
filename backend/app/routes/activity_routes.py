@@ -1,8 +1,9 @@
 """
 Workspace Activity (audit log, app.services.audit): owners and admins only (permission audit.view).
 
-Candidate names and job titles are looked up when the log is read, so the log
-itself holds ids only and a removed candidate shows as "Removed candidate".
+Candidate names, job titles, members' names and emails and invite emails are looked
+up when the log is read, so the log itself holds ids (and names) only: a removed
+candidate shows as "Removed candidate", a removed member as "Former member".
 """
 import json
 import re
@@ -31,7 +32,7 @@ async def _require_viewer(user: AuthUser) -> str:
     return m["org_id"]
 
 
-def _filters(actor: Optional[str] = None, action: Optional[str] = Query(None, max_length=60),
+async def _filters(actor: Optional[str] = None, action: Optional[str] = Query(None, max_length=60),
              candidate_id: Optional[str] = Query(None, max_length=100), job_id: Optional[str] = Query(None, max_length=40),
              start: Optional[date] = Query(None, alias="from"), end: Optional[date] = Query(None, alias="to")) -> dict:
     """Query for the filters; every value is used as a plain string, never as an operator."""
@@ -44,7 +45,10 @@ def _filters(actor: Optional[str] = None, action: Optional[str] = Query(None, ma
         # "candidate." matches the whole category
         f["action"] = {"$regex": "^" + re.escape(action)} if action.endswith(".") else action
     if candidate_id:
-        f["$or"] = [{"target.candidate_id": candidate_id}, {"details.candidate_ids": candidate_id},
+        # Uploads are recorded by task id; a task can resolve to an existing candidate (dedupe)
+        task_ids = [candidate_id] + [t["task_id"] async for t in db.tasks.find(
+            {"$or": [{"task_id": candidate_id}, {"resolved_candidate_id": candidate_id}]}, {"task_id": 1})]
+        f["$or"] = [{"target.candidate_id": candidate_id}, {"details.task_ids": {"$in": task_ids}},
                     {"details.candidates.candidate_id": candidate_id}]
     if job_id:
         f["target.job_id"] = job_id
@@ -67,14 +71,34 @@ async def _events(org_id: str, filters: dict, skip: int, limit: int) -> list:
     oids = [ObjectId(j) for j in jids if ObjectId.is_valid(j)]
     titles = {str(j["_id"]): j.get("job_title")
               async for j in db.jobs.find({"_id": {"$in": oids}, "org_id": org_id}, {"job_title": 1})}
+    # Contact details aren't stored in events: current members and invites supply them
+    uids = {u for r in rows for u in ((r.get("actor") or {}).get("uid"), (r.get("target") or {}).get("uid"))} - {None}
+    members = {m["uid"]: m async for m in db.org_members.find({"org_id": org_id, "uid": {"$in": list(uids)}},
+                                                               {"uid": 1, "name": 1, "email": 1})}
+    iids = [ObjectId(i) for i in {(r.get("target") or {}).get("invite_id") for r in rows} - {None} if ObjectId.is_valid(i)]
+    invites = {str(i["_id"]): i.get("email")
+               async for i in db.invites.find({"_id": {"$in": iids}, "org_id": org_id}, {"email": 1})}
     out = []
     for r in rows:
+        actor = dict(r.get("actor") or {})
+        m = members.get(actor.get("uid")) or {}
+        if m:
+            actor["name"] = actor.get("name") or m.get("name")
+            actor["email"] = m.get("email")
+            if actor.get("type") == "user":
+                actor["label"] = m.get("email") or actor.get("label")
         target = dict(r.get("target") or {})
+        if target.get("uid"):
+            tm = members.get(target["uid"]) or {}
+            target["member"] = tm.get("name") or tm.get("email") or "Former member"
+            target["member_email"] = tm.get("email")
+        if target.get("invite_id"):
+            target["invite_email"] = invites.get(target["invite_id"])
         if target.get("candidate_id"):
             target["candidate_name"] = names.get(target["candidate_id"]) or "Removed candidate"
         if target.get("job_id"):
             target["job_title"] = titles.get(target["job_id"]) or (r.get("details") or {}).get("job_title") or "Deleted job"
-        out.append({"id": str(r["_id"]), "at": r["at"], "actor": r.get("actor") or {}, "action": r["action"],
+        out.append({"id": str(r["_id"]), "at": r["at"], "actor": actor, "action": r["action"],
                     "target": target, "details": r.get("details") or {}, "request_id": r.get("request_id")})
     return out
 
@@ -93,11 +117,12 @@ async def export_activity(filters: dict = Depends(_filters), user: AuthUser = De
     events = await _events(org_id, filters, 0, EXPORT_LIMIT)
     rows = [[e["at"].isoformat() + "Z", e["actor"].get("label"), e["actor"].get("name"), e["actor"].get("role"),
              e["action"], e["target"].get("job_title"), e["target"].get("candidate_name"), e["target"].get("candidate_id"),
+             e["target"].get("member_email") or e["target"].get("member") or e["target"].get("invite_email"),
              json.dumps(e["details"], default=str, ensure_ascii=False), e["request_id"]] for e in events]
     # Exporting the log is itself recorded
     await audit.record(user, "audit.exported", org_id, details={"rows": len(rows)})
     filename = f"resumeai-activity-{datetime.utcnow().date().isoformat()}.csv"
     return Response(to_csv(["Time (UTC)", "Actor", "Name", "Role", "Action", "Job", "Candidate", "Candidate id",
-                            "Details", "Request id"], rows),
+                            "Member / invite", "Details", "Request id"], rows),
                     media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="{filename}"'})
