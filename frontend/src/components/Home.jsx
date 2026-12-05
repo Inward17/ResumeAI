@@ -16,6 +16,8 @@ import {
 import HeroScan from './landing/HeroScan';
 import heroDark from '../assets/landing/hero-dark.webp';
 import heroDark640 from '../assets/landing/hero-dark-640.webp';
+import heroLight from '../assets/landing/hero-light.webp';
+import heroLight640 from '../assets/landing/hero-light-640.webp';
 
 /*
  * Public landing page, branded HireCert ("certified hiring"). The signed-in app is
@@ -449,9 +451,14 @@ const Fairness = () => {
   const principlesRef = useReveal();
   return (
     <section id="fairness" aria-labelledby="fairness-title" className="hc-b relative scroll-mt-16 overflow-hidden">
+      {/* One photo per theme (lazy, so the hidden one is never fetched). The light one is a white-ground
+          render: multiply blends its white into the stone section so text keeps full contrast. */}
+      <img src={heroLight} srcSet={`${heroLight640} 640w, ${heroLight} 1200w`} sizes="(min-width: 1024px) 70vw, 100vw"
+        alt="" width="1200" height="1160" loading="lazy" decoding="async"
+        className="hc-fade-img pointer-events-none absolute right-0 top-0 h-[26rem] w-full object-cover object-right-top opacity-25 mix-blend-multiply md:h-[44rem] md:opacity-40 lg:w-[70%] dark:hidden" />
       <img src={heroDark} srcSet={`${heroDark640} 640w, ${heroDark} 1200w`} sizes="(min-width: 1024px) 70vw, 100vw"
         alt="" width="1200" height="1160" loading="lazy" decoding="async"
-        className="hc-fade-img pointer-events-none absolute right-0 top-0 h-[26rem] w-full object-cover object-right-top opacity-30 md:h-[44rem] md:opacity-50 lg:w-[70%]" />
+        className="hc-fade-img pointer-events-none absolute right-0 top-0 hidden h-[26rem] w-full object-cover object-right-top opacity-30 md:h-[44rem] md:opacity-50 lg:w-[70%] dark:block" />
       <Frame className="relative">
         <SectionHead id="fairness-title" label="05 · Trust" className="lg:pb-16">
           Fair by <span className="italic text-hc-accent">design</span>
