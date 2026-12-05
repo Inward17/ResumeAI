@@ -27,7 +27,7 @@ const FactCheckerBot = ({ candidateId, candidateName, onClose, showHeader = true
 
   const send = async (text) => {
     const userMsg = text.trim();
-    if (!userMsg || userMsg.length > MAX_MESSAGE || isTyping) return;
+    if (!userMsg || Array.from(userMsg).length > MAX_MESSAGE || isTyping) return;
     setMessages((prev) => [...prev, { role: 'user', text: userMsg }]);
     setIsTyping(true);
     try {
@@ -42,7 +42,8 @@ const FactCheckerBot = ({ candidateId, candidateName, onClose, showHeader = true
     }
   };
 
-  const length = inputValue.trim().length;
+  // Code points, like the API's max_length (an emoji counts once, not twice)
+  const length = Array.from(inputValue.trim()).length;
   const tooLong = length > MAX_MESSAGE;
 
   return (

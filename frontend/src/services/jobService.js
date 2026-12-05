@@ -356,8 +356,9 @@ export const factCheck = async (candidateId, message, candidateName) => {
         {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            // The backend caps candidate_name at 120 characters
-            body: JSON.stringify({ message, candidate_name: (candidateName || '').slice(0, 120) }),
+            // The backend caps candidate_name at 120 characters, counted by code point
+            // (Python len); Array.from splits by code point so emoji aren't cut in half
+            body: JSON.stringify({ message, candidate_name: Array.from(candidateName || '').slice(0, 120).join('') }),
         }
     );
     if (!response.ok) {
