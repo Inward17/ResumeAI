@@ -198,6 +198,7 @@ class TestRaces:
     @pytest.mark.parametrize("action", ["delete", "anonymise"])
     @pytest.mark.parametrize("when", ["after_scan", "after_recheck"])
     async def test_status_change_after_the_scan_wins(self, client, mock_db, owned_job_id, monkeypatch, action, when):
+        from app.auth import AuthUser
         from app.services import retention
         from app.services.status_history import set_status
         org_id = await org_of(client, mock_db)
@@ -209,7 +210,7 @@ class TestRaces:
 
         async def then_reopen(*args, **kwargs):
             out = await real(*args, **kwargs)
-            await set_status(owned_job_id, "c1", "Under Review", "recruiter")  # reopened
+            await set_status(owned_job_id, "c1", "Under Review", AuthUser(uid="recruiter"), source="human")  # reopened
             return out
 
         monkeypatch.setattr(retention, name, then_reopen)
