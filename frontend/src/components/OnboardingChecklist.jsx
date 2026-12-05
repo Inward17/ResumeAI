@@ -60,7 +60,7 @@ export const SampleBanner = () => {
       <FlaskConical className="h-5 w-5 shrink-0 text-primary-soft-fg" aria-hidden="true" />
       <p className="min-w-0 flex-1 text-sm text-primary-soft-fg">
         <span className="font-semibold">Sample job.</span> These candidates are fictional and already screened, so nothing here
-        uses AI credits. It is left out of reports.
+        uses AI credits, and it takes no uploads, verification or AI requests. It is left out of reports.
       </p>
       {can('job.delete') && <Button variant="secondary" onClick={() => setConfirming(true)}>Remove sample data</Button>}
       <ConfirmDialog open={confirming} onOpenChange={setConfirming} title="Remove the sample data?"

@@ -86,6 +86,64 @@ class TestSamplePipeline:
         # Can be added again afterwards
         assert (await client.post("/api/onboarding/sample")).json()["created"] is True
 
+    async def test_failed_seed_is_finished_on_retry(self, client, mock_db):
+        from app.routes import onboarding_routes
+        real, calls = onboarding_routes.candidate_docs, []
+
+        def flaky(*args, **kwargs):
+            calls.append(1)
+            if len(calls) == 4:
+                raise RuntimeError("database went away")
+            return real(*args, **kwargs)
+
+        with patch.object(onboarding_routes, "candidate_docs", flaky), pytest.raises(RuntimeError):
+            await client.post("/api/onboarding/sample")
+        job = await mock_db.jobs.find_one({"is_sample": True})
+        assert job["sample_state"] == "seeding" and await mock_db.candidates.count_documents({"is_sample": True}) == 3
+        # Not offered as done, so the button shows again
+        assert (await client.get("/api/onboarding")).json()["sample_job_id"] is None
+
+        res = (await client.post("/api/onboarding/sample")).json()
+        assert res == {"job_id": str(job["_id"]), "created": True}
+        assert (await mock_db.jobs.find_one({"is_sample": True}))["sample_state"] == "ready"
+        for coll in ("candidates", "applications", "verification_data"):
+            assert await mock_db[coll].count_documents({"is_sample": True}) == 8
+        assert (await client.get("/api/onboarding")).json()["sample_job_id"] == res["job_id"]
+        assert (await client.post("/api/onboarding/sample")).json()["created"] is False
+
+    async def test_sample_job_refuses_uploads_verification_and_ai(self, client, mock_db):
+        job_id = (await client.post("/api/onboarding/sample")).json()["job_id"]
+        uncached = await mock_db.applications.find_one({"job_id": job_id, "interview_questions": {"$exists": False}})
+        cached = await mock_db.applications.find_one({"job_id": job_id, "interview_questions": {"$exists": True}})
+        cid = uncached["candidate_id"]
+        cand = f"/api/v1/jobs/{job_id}/candidates/{cid}"
+        refused = [
+            await client.post(f"/api/v1/jobs/{job_id}/upload", files={"files": ("cv.pdf", b"%PDF-1.4", "application/pdf")}),
+            await client.post(f"{cand}/project-reviews"),
+            await client.post(f"{cand}/cover-letter/analysis"),
+            await client.post(f"{cand}/cover-letter", data={"text": "Dear team"}),
+            await client.get(f"/api/jobs/{job_id}/candidates/{cid}/interview-questions"),
+            await client.post(f"/api/fact-checker/{cid}", json={"message": "Did they build this?"}),
+            await client.post(f"/api/jobs/{job_id}/scorecard/suggest"),
+        ]
+        for res in refused:
+            assert res.status_code == 409 and "sample job" in res.json()["detail"], res.text
+        # Precomputed sample data still opens; nothing touched the quota
+        res = await client.get(f"/api/jobs/{job_id}/candidates/{cached['candidate_id']}/interview-questions")
+        assert res.status_code == 200
+        assert await mock_db.usage_quotas.count_documents({}) == 0
+        assert await mock_db.applications.count_documents({"job_id": job_id}) == 8
+
+    def test_sample_handles_cannot_be_github_users(self):
+        import random
+        from datetime import datetime
+        from app.services.sample_data import SAMPLE_JOB, candidate_docs
+        now, rng, used = datetime.utcnow(), random.Random(11), set()
+        for _ in range(20):
+            c, _, _ = candidate_docs(SAMPLE_JOB, "j", now, "u", rng, used, {}, now, "sample")
+            # GitHub usernames are letters, digits and single hyphens only
+            assert c["github_username"] is None or "_" in c["github_username"]
+
     async def test_deleting_sample_job_from_jobs_page_removes_its_candidates(self, client, mock_db):
         job_id = (await client.post("/api/onboarding/sample")).json()["job_id"]
         assert (await client.delete(f"/api/jobs/{job_id}")).status_code == 200

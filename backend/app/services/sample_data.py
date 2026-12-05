@@ -66,7 +66,8 @@ def candidate_docs(spec: dict, job_id: str, posted_at, owner_uid: str, rng, used
     """(candidate, application, verification_data) for one fictional, already scored and verified candidate."""
     name = person(rng, used)
     cid = f"{id_prefix}-{uuid.uuid4().hex[:12]}"
-    handle = "example-" + name.lower().replace(" ", "-")
+    # "_" is not allowed in GitHub usernames, so a sample handle can never point at a real account
+    handle = "sample_" + name.lower().replace(" ", "_")
     strength = rng.betavariate(2.2, 1.6)  # most candidates decent, a few weak
     skill_scores = [{"skill": s, "score": round(max(0, min(10, strength * 10 + rng.uniform(-2.5, 2))), 1)}
                     for s in spec["required_skills"]]
@@ -86,7 +87,7 @@ def candidate_docs(spec: dict, job_id: str, posted_at, owner_uid: str, rng, used
         "linkedin_url": f"https://www.linkedin.com/in/{handle}" if li_state else None,
         "parsed": {
             # No phone number: a made-up one could belong to someone
-            "personal_info": {"full_name": name, "email": f"{handle.removeprefix('example-').replace('-', '.')}@example.com"},
+            "personal_info": {"full_name": name, "email": f"{name.lower().replace(' ', '.')}@example.com"},
             "skills": rng.sample(spec["required_skills"], k=max(2, len(spec["required_skills"]) - rng.randint(0, 2)))
                       + rng.sample(EXTRA_SKILLS, 3),
             "education": [f"{rng.choice(SCHOOLS)} ({now.year - years - 4})"],
@@ -120,4 +121,5 @@ if __name__ == "__main__":
     c, a, v = candidate_docs(SAMPLE_JOB, "j", now - timedelta(days=6), "u", random.Random(1), set(), {"is_sample": True}, now, "sample")
     assert c["is_sample"] and a["is_sample"] and v["is_sample"] and c["candidate_id"].startswith("sample-")
     assert c["parsed"]["personal_info"]["email"].endswith("@example.com") and a["application_date"] <= now
+    assert c["github_username"] is None or "_" in c["github_username"]
     print("sample_data self-check OK")

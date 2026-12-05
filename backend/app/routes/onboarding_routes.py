@@ -37,8 +37,9 @@ async def _sample_job(org_id: str):
 @router.get("")
 async def get_onboarding(user: AuthUser = Depends(get_current_user)):
     acc = await _caller(user)
-    jobs = await db.jobs.find(job_filter(acc), {"_id": 1, "is_sample": 1}).to_list(None)
-    sample_id = next((str(j["_id"]) for j in jobs if j.get("is_sample")), None)
+    jobs = await db.jobs.find(job_filter(acc), {"_id": 1, "is_sample": 1, "sample_state": 1}).to_list(None)
+    # A sample whose seed stopped part way isn't offered, so "Try a sample pipeline" shows again and finishes it
+    sample_id = next((str(j["_id"]) for j in jobs if j.get("is_sample") and j.get("sample_state") == "ready"), None)
     real_ids = [str(j["_id"]) for j in jobs if not j.get("is_sample")]
     all_ids = real_ids + ([sample_id] if sample_id else [])
 
@@ -80,27 +81,40 @@ async def create_sample(user: AuthUser = Depends(get_current_user)):
     acc = await _caller(user)
     require_action(acc, "job.create")
     existing = await _sample_job(acc["org_id"])
-    if existing:
+    if existing and existing.get("sample_state") == "ready":
         return {"job_id": str(existing["_id"]), "created": False}
+    if existing:  # an earlier seed stopped part way: finish it
+        return {"job_id": await _seed(existing, user.uid, datetime.utcnow()), "created": True}
 
     now = datetime.utcnow()
     spec = SAMPLE_JOB
     job = {k: v for k, v in spec.items() if k not in ("days", "n", "salary")}
     job.update(SAMPLE, org_id=acc["org_id"], owner_uid=user.uid, employment_type="Full-time", is_active=True,
-               team_uids=[], salary_min=spec["salary"][0], salary_max=spec["salary"][1],
+               team_uids=[], salary_min=spec["salary"][0], salary_max=spec["salary"][1], sample_state="seeding",
                posted_at=now - timedelta(days=spec["days"]), scorecard={**SAMPLE_SCORECARD, "updated_at": now})
     try:
-        job_id = str((await db.jobs.insert_one(job)).inserted_id)
+        job["_id"] = (await db.jobs.insert_one(job)).inserted_id
     except DuplicateKeyError:  # a parallel click got there first
-        return {"job_id": str((await _sample_job(acc["org_id"]))["_id"]), "created": False}
+        existing = await _sample_job(acc["org_id"])
+        if existing.get("sample_state") == "ready":
+            return {"job_id": str(existing["_id"]), "created": False}
+        job = existing
+    return {"job_id": await _seed(job, user.uid, now), "created": True}
 
-    # Same candidates every time, so the sample reads the same in every workspace
+
+async def _seed(job: dict, owner_uid: str, now) -> str:
+    """Write the sample candidates, then mark the job ready. Ids and documents are the same on every run, so
+    a seed that failed half way is finished by the next call (and two runs at once write the same data)."""
+    job_id = str(job["_id"])
     rng, used = random.Random(11), set()
-    docs = [candidate_docs(spec, job_id, job["posted_at"], user.uid, rng, used, SAMPLE, now, "sample") for _ in range(spec["n"])]
-    await db.candidates.insert_many([c for c, _, _ in docs])
-    await db.applications.insert_many([a for _, a, _ in docs])
-    await db.verification_data.insert_many([v for _, _, v in docs])
-    return {"job_id": job_id, "created": True}
+    for i in range(SAMPLE_JOB["n"]):
+        cand, app, ver = candidate_docs(SAMPLE_JOB, job_id, job["posted_at"], owner_uid, rng, used, SAMPLE, now, "sample")
+        cid = cand["candidate_id"] = app["candidate_id"] = ver["candidate_id"] = ver["candidateId"] = f"sample-{job_id}-{i}"
+        await db.candidates.replace_one({"candidate_id": cid}, cand, upsert=True)
+        await db.applications.replace_one({"candidate_id": cid, "job_id": job_id}, app, upsert=True)
+        await db.verification_data.replace_one({"candidate_id": cid}, ver, upsert=True)
+    await db.jobs.update_one({"_id": job["_id"]}, {"$set": {"sample_state": "ready"}})
+    return job_id
 
 
 @router.delete("/sample")
