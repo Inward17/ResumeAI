@@ -24,6 +24,7 @@ for _stream in (sys.stdout, sys.stderr):
     if hasattr(_stream, "reconfigure"):
         _stream.reconfigure(encoding="utf-8", errors="replace")
 
+from app import telemetry
 from app.database import client, ensure_indexes, ping_database
 from app.routes.resume import process_resume_task
 from app.services.task_queue import RESUME_WORKERS, task_queue
@@ -35,6 +36,7 @@ async def main():
     if not await ping_database():
         raise SystemExit("Cannot reach MongoDB — check MONGO_URL")
     await ensure_indexes()
+    telemetry.setup()  # OpenTelemetry when configured (docs/OBSERVABILITY.md)
 
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -50,6 +52,7 @@ async def main():
     finally:
         await task_queue.stop()
         client.close()
+        telemetry.shutdown()
 
 
 if __name__ == "__main__":

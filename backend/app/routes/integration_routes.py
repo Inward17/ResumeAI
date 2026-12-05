@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from app.auth import AuthUser, get_current_user
 from app.database import db
 from app.org import APP_URL, MANAGER_ROLES, membership, reject_api_key, require_manager
-from app.services import integrations, provider_keys
+from app.services import audit, integrations, provider_keys
 from app.services.integrations import CALENDAR_PROVIDERS, NAMES, ProviderError
 from app.services.quota import rate_limit
 
@@ -87,7 +87,7 @@ async def team_calendars(user: AuthUser = Depends(get_current_user)):
 @router.get("/slack/channels")
 async def slack_channels(user: AuthUser = Depends(get_current_user)):
     m = await require_manager(user)
-    rate_limit(user.uid, "slack")
+    await rate_limit(user.uid, "slack")
     try:
         return {"channels": await integrations.slack_channels(m["org_id"])}
     except ProviderError as exc:
@@ -111,6 +111,8 @@ async def save_slack(body: SlackSettings, user: AuthUser = Depends(get_current_u
     else:
         raise HTTPException(400, "Give a channel or a webhook URL")
     await db.slack_connections.update_one({"org_id": m["org_id"]}, {"$set": update}, upsert=True)
+    await audit.record(user, "slack.updated", m["org_id"],
+                       details={"webhook": True} if body.webhook_url else {"channel": update["channel_name"] or body.channel_id})
     return _slack_out(await db.slack_connections.find_one({"org_id": m["org_id"]}), m["role"])
 
 
@@ -125,6 +127,7 @@ async def remove_slack(user: AuthUser = Depends(get_current_user)):
             await integrations.revoke("slack", provider_keys.decrypt(doc["bot_token"]))
         except Exception:  # unreadable token: nothing to revoke
             pass
+    await audit.record(user, "slack.removed", m["org_id"])
     return {"removed": "slack"}
 
 
@@ -137,7 +140,7 @@ async def connect(provider: str, user: AuthUser = Depends(get_current_user)):
         m = await _member(user)
     else:
         raise HTTPException(404, "Unknown provider")
-    rate_limit(user.uid, "oauth_connect")
+    await rate_limit(user.uid, "oauth_connect")
     if not integrations.configured(provider):
         raise HTTPException(400, f"{NAMES[provider]} isn't configured on this server")
     return {"url": await integrations.authorize_url(provider, user.uid, m["org_id"])}
@@ -162,7 +165,7 @@ async def oauth_callback(provider: str, request: Request, code: Optional[str] = 
 
     if provider not in NAMES:
         raise HTTPException(404, "Unknown provider")
-    rate_limit(f"ip:{request.client.host if request.client else '?'}", "oauth_callback")
+    await rate_limit(f"ip:{request.client.host if request.client else '?'}", "oauth_callback", fail_open=False)
     try:
         st = await integrations.consume_state(state, provider)
     except ProviderError:

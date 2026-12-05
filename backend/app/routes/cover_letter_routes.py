@@ -9,8 +9,9 @@ from starlette.datastructures import UploadFile
 from app.auth import AuthUser, get_current_user, require_job_action, require_job_owner
 from app.database import db
 from app.org import ensure_org
-from app.services import cover_letter_service as cl
-from app.services.quota import rate_limit, use_quota
+from app.services import audit
+from app.services import blind, cover_letter_service as cl
+from app.services.quota import rate_limit, refund_quota, use_quota
 from app.utils.file_utils import UnreadableDocument, read_file
 
 MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "10"))
@@ -18,6 +19,12 @@ MAX_JSON_BYTES = 1024 * 1024  # pasted letters are cut to MAX_LETTER_CHARS anywa
 
 router = APIRouter(prefix="/jobs", tags=["cover-letter"])
 PATH = "/{job_id}/candidates/{candidate_id}/cover-letter"
+
+
+async def _shown(job_id: str, candidate_id: str, letter):
+    """Blind screening: the letter as everyone may see it (the name, contacts and schools scrubbed)."""
+    masker = await blind.masker(job_id, candidate_id) if letter else None
+    return {"cover_letter": masker.redact(letter) if masker else letter}
 
 
 async def _require_application(job_id: str, candidate_id: str) -> dict:
@@ -73,29 +80,40 @@ async def _letter_from_request(request: Request) -> dict:
 @router.get(PATH, dependencies=[Depends(require_job_owner)])
 async def get_cover_letter(job_id: str, candidate_id: str):
     app = await _require_application(job_id, candidate_id)
-    return {"cover_letter": app.get("cover_letter")}
+    return await _shown(job_id, candidate_id, app.get("cover_letter"))
 
 
 @router.post(PATH, dependencies=[Depends(require_job_action("candidate.verify"))])
 async def attach_cover_letter(job_id: str, candidate_id: str, request: Request,
                               user: AuthUser = Depends(get_current_user)):
     """Attach (or replace) the letter from a file upload or pasted text, then analyse it."""
-    rate_limit(user.uid, "ai")
+    await rate_limit(user.uid, "ai")
     await _require_application(job_id, candidate_id)
     letter = await _letter_from_request(request)
-    await use_quota(await ensure_org(user), "ai_call", feature="cover_letters", user=user)
+    org_id = await ensure_org(user)
+    await use_quota(org_id, "ai_call", feature="cover_letters", user=user)
     await cl.attach(job_id, candidate_id, letter)
-    return {"cover_letter": await cl.analyze_and_store(job_id, candidate_id)}
+    await audit.record(user, "cover_letter.attached", target={"job_id": job_id, "candidate_id": candidate_id},
+                       details={"source": letter.get("source")})
+    analyzed = await cl.analyze_and_store(job_id, candidate_id)
+    if not analyzed or analyzed.get("analysis_status") == "unavailable":
+        await refund_quota(org_id, "ai_call", feature="cover_letters")
+    return await _shown(job_id, candidate_id, analyzed)
 
 
 @router.post(PATH + "/analysis", dependencies=[Depends(require_job_action("ai.run"))])
 async def retry_cover_letter_analysis(job_id: str, candidate_id: str, user: AuthUser = Depends(get_current_user)):
-    rate_limit(user.uid, "ai")
+    await rate_limit(user.uid, "ai")
     app = await _require_application(job_id, candidate_id)
     if not app.get("cover_letter"):
         raise HTTPException(404, "No cover letter attached")
-    await use_quota(await ensure_org(user), "ai_call", feature="cover_letters", user=user)
-    return {"cover_letter": await cl.analyze_and_store(job_id, candidate_id)}
+    org_id = await ensure_org(user)
+    await use_quota(org_id, "ai_call", feature="cover_letters", user=user)
+    await audit.record(user, "ai.cover_letter_analysis_requested", target={"job_id": job_id, "candidate_id": candidate_id})
+    analyzed = await cl.analyze_and_store(job_id, candidate_id)
+    if not analyzed or analyzed.get("analysis_status") == "unavailable":
+        await refund_quota(org_id, "ai_call", feature="cover_letters")
+    return await _shown(job_id, candidate_id, analyzed)
 
 
 @router.delete(PATH, dependencies=[Depends(require_job_action("candidate.verify"))])

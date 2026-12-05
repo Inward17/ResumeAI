@@ -21,6 +21,7 @@ from fastapi.responses import JSONResponse
 from app.auth import AuthUser, get_current_user, require_job_action, require_job_owner
 from app.database import db
 from app.org import ensure_org
+from app.services import audit, blind
 from app.services.quota import rate_limit, refund_quota, use_quota
 from app.services.project_reviews import discovery, review, visit
 
@@ -32,6 +33,7 @@ COOLDOWN = timedelta(minutes=10)
 STALE = timedelta(minutes=15)  # a "running" review older than this was interrupted (restart, crash)
 PROJECT_TIMEOUT_SECONDS = 240
 AI_DOWN = "Review unavailable: the AI service is down"
+INTERRUPTED = "The review was interrupted by a server restart. Run it again."
 _tasks = set()  # strong references so background runs aren't garbage-collected
 
 
@@ -95,13 +97,20 @@ async def get_project_reviews(job_id: str, candidate_id: str, job: dict = Depend
     projects = discovery.all_projects(candidate, verification)
     selected = {p["id"] for p in discovery.select(projects, job, max_projects())}
     state = candidate.get("project_review")
+    out = {
+        "projects": [{**p, "selected": p["id"] in selected} for p in projects],
+        "review": _public_state(state, job_id),
+        "discrepancies": review.discrepancies((state or {}).get("projects")),
+    }
+    # Blind screening: project links and screenshots can show who the candidate is
+    masker = await blind.masker(job_id, candidate_id)
+    if masker:
+        out = masker.redact(out, frozenset({"url"}))
     return JSONResponse(jsonable_encoder({
         "firecrawl_configured": visit.configured(),
         "max_projects": max_projects(),
         "max_pages": visit.max_pages(),
-        "projects": [{**p, "selected": p["id"] in selected} for p in projects],
-        "review": _public_state(state, job_id),
-        "discrepancies": review.discrepancies((state or {}).get("projects")),
+        **out,
     }), headers=NO_STORE)
 
 
@@ -126,14 +135,15 @@ async def start_project_reviews(job_id: str, candidate_id: str, retry: bool = Fa
                                 job: dict = Depends(require_job_action("ai.run")), user: AuthUser = Depends(get_current_user)):
     """Start a review. retry=true re-runs only the AI step for projects whose review failed because the
     AI was down, reusing the stored visit (no Firecrawl credits, no cooldown)."""
-    rate_limit(user.uid, "ai")
+    await rate_limit(user.uid, "ai")
     candidate, verification = await _context(job_id, candidate_id)
     now = datetime.utcnow()
     not_running = [{"project_review.status": {"$ne": "running"}},
                    {"project_review.status": "running", "project_review.started_at": {"$lt": now - STALE}}]
 
     if retry:
-        update = {"project_review.status": "running", "project_review.started_at": now, "project_review.error": None}
+        update = {"project_review.status": "running", "project_review.started_at": now, "project_review.error": None,
+                  "project_review.interrupted": False}
         claim = {"candidate_id": candidate_id, "project_review.projects.review_status": "ai_unavailable", "$or": not_running}
     else:
         if not visit.configured():
@@ -148,6 +158,8 @@ async def start_project_reviews(job_id: str, candidate_id: str, retry: bool = Fa
         claim = {"candidate_id": candidate_id, "$or": [
             {"project_review.status": {"$exists": False}},
             {"project_review.status": {"$ne": "running"}, "project_review.requested_at": {"$lt": now - COOLDOWN}},
+            # A run cut short by a restart can be started again without waiting for the cooldown
+            {"project_review.status": "failed", "project_review.interrupted": True},
             not_running[1]]}
 
     # One AI call per project reviewed. Charged before the claim (so an over-quota request never
@@ -168,6 +180,8 @@ async def start_project_reviews(job_id: str, candidate_id: str, retry: bool = Fa
         wait = COOLDOWN - (now - state.get("requested_at", now))
         raise HTTPException(429, f"Projects were reviewed moments ago. Try again in {max(1, round(wait.total_seconds() / 60))} min.")
 
+    await audit.record(user, "ai.project_review_requested", job.get("org_id"),
+                       target={"job_id": job_id, "candidate_id": candidate_id}, details={"retry": retry})
     task = asyncio.create_task(run_review(candidate_id, dict(job), retry=retry))
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)
@@ -222,7 +236,22 @@ async def run_review(candidate_id: str, job: dict, retry: bool = False) -> None:
         # Saved evaluations keep their own copy of the questions.
         await db.applications.update_many({"candidate_id": candidate_id, "interview_questions": {"$exists": True}},
                                           {"$unset": {"interview_questions": ""}})
+    except asyncio.CancelledError:
+        # The server is shutting down (stop_reviews): say so now rather than after STALE
+        await db.candidates.update_one({"candidate_id": candidate_id, "project_review.status": "running"}, {"$set": {
+            "project_review.status": "failed", "project_review.interrupted": True, "project_review.error": INTERRUPTED}})
+        raise
     except Exception as e:
         logger.warning("Project review run failed for candidate %s: %s", candidate_id, type(e).__name__)
         await db.candidates.update_one({"candidate_id": candidate_id}, {"$set": {
             "project_review.status": "failed", "project_review.error": "The review stopped unexpectedly. Run it again."}})
+
+
+async def stop_reviews():
+    """On shutdown: stop this instance's runs and mark them interrupted, so they can be run again at once.
+
+    Runs on an instance that dies without shutting down stay "running" until STALE, then can be re-run.
+    """
+    for task in list(_tasks):
+        task.cancel()
+    await asyncio.gather(*_tasks, return_exceptions=True)

@@ -25,6 +25,7 @@ import httpx
 from bson import ObjectId
 from fastapi import HTTPException
 
+from app import telemetry
 from app.database import db
 from app.services.provider_keys import key_for
 
@@ -39,10 +40,14 @@ RESTRICTED_ROLES = ("hiring_manager", "interviewer")
 # "member" is shown as "Recruiter". Restricted roles act only on jobs they are assigned to.
 _VIEW = {"candidate.view", "interview.questions", "evaluation.write", "fact_check"}
 _RECRUITER = _VIEW | {"job.create", "job.edit", "job.delete", "job.assign_team", "candidate.upload",
-                      "candidate.delete", "candidate.status", "candidate.verify", "ai.run"}
+                      "candidate.delete", "candidate.export", "candidate.status", "candidate.verify", "ai.run"}
+# Blind screening: turn it on/off and reveal a masked candidate. Not recruiters or API keys,
+# who do the screening it protects.
+_MANAGER = _RECRUITER | {"blind.manage"}
 PERMISSIONS = {
-    "owner": _RECRUITER,
-    "admin": _RECRUITER,
+    # audit.view: the workspace Activity log (app/routes/activity_routes.py)
+    "owner": _MANAGER | {"audit.view"},
+    "admin": _MANAGER | {"audit.view"},
     "member": _RECRUITER,
     "hiring_manager": _VIEW | {"candidate.status", "ai.run"},
     "interviewer": _VIEW,
@@ -104,6 +109,24 @@ async def membership(user) -> dict:
     return {"org_id": org_id, "role": member["role"] if member else "member"}
 
 
+# Workspace verification mode (Settings > Workspace, owners/admins):
+#   "all"       every upload runs the external checks (GitHub, LinkedIn, web) right away
+#   "shortlist" uploads are only parsed and skill-scored; the external checks run for
+#               candidates whose role match reaches the threshold with no required skill
+#               missing, or when someone clicks Verify on the candidate
+VERIFICATION_MODES = ("all", "shortlist")
+DEFAULT_VERIFICATION = {"mode": "all", "threshold": 60}
+
+
+async def verification_settings(org_id: Optional[str]) -> dict:
+    """{mode, threshold} for the workspace (defaults when unset)."""
+    try:
+        doc = await db.orgs.find_one({"_id": ObjectId(org_id)}, {"verification": 1}) if org_id else None
+    except Exception:  # not an ObjectId
+        doc = None
+    return {**DEFAULT_VERIFICATION, **((doc or {}).get("verification") or {})}
+
+
 def can(role: str, action: str) -> bool:
     return action in PERMISSIONS.get(role, ())
 
@@ -158,7 +181,7 @@ async def user_for_api_key(raw: str):
     await db.api_keys.update_one({"_id": key["_id"]}, {"$set": {"last_used_at": datetime.utcnow()}})
     creator = await db.users.find_one({"uid": key["created_by"]}, {"email": 1, "name": 1}) or {}
     return AuthUser(uid=key["created_by"], email=creator.get("email"), name=creator.get("name"),
-                    provider="api_key", org_id=key["org_id"])
+                    provider="api_key", org_id=key["org_id"], api_key_prefix=key.get("prefix"))
 
 
 def email_delivery_configured() -> bool:
@@ -206,10 +229,12 @@ async def send_email(to: str, subject: str, body_html: str) -> Optional[str]:
             # The provider's own error is for the log; users get plain words
             logger.warning("Composio email refused: HTTP %s %s", resp.status_code,
                            str(data.get("error") or data.get("message") or "")[:300])
+            telemetry.m.integration_errors.add(1, {"provider": "composio", "operation": "send_email"})
             return "The email service couldn't send this message"
         return None
     except (httpx.HTTPError, ValueError) as exc:
         logger.warning("Composio email failed: %s", exc)
+        telemetry.m.integration_errors.add(1, {"provider": "composio", "operation": "send_email"})
         return "Could not reach the email service"
 
 

@@ -2,14 +2,16 @@
  * Candidate dossier body: identity, scores, resume, verification evidence and projects.
  * Used by CandidateModal and, with `compact`, by the interview page's side panel.
  */
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
-  Mail, Phone, Briefcase, GraduationCap, AlertTriangle, CheckCircle2, CircleDashed, XCircle, Globe, Code2, Palette, Users, ChevronDown,
+  RefreshCw, Mail, Phone, Briefcase, GraduationCap, AlertTriangle, CalendarClock, CheckCircle2, CircleDashed, XCircle, Globe, Code2, Palette, Users, ChevronDown,
 } from 'lucide-react';
 import { DEFAULT_PREFERENCES } from '../lib/preferences';
 import { Github, Linkedin } from './BrandIcons';
 import { cn } from '../lib/utils';
-import { ScoreRing, Initials, Tag, scoreLevel } from './common';
+import { Button, ScoreRing, Initials, Tag, scoreLevel, formatDate, RelativeDate } from './common';
+import { usePermissions } from '../lib/permissions';
+import { startVerification, getVerificationProgress, getStatusHistory } from '../services/jobService';
 import ProjectReviews, { useProjectReviews } from './ProjectReviews';
 import CoverLetterSection from './CoverLetterSection';
 import { InterviewScorecards } from './Scorecards';
@@ -30,6 +32,49 @@ const WEB_STATE = {
   unverified: { ...SOURCE_STATE.unverified, text: 'Not found' },
 };
 const NOT_CHECKED = { Icon: CircleDashed, cls: 'text-ink-3', text: 'Not checked' };
+// Why a source couldn't be checked (verificationStatus.sources); it is left out of credibility
+const COULD_NOT_CHECK = {
+  rate_limited: { Icon: AlertTriangle, cls: 'text-warning', text: "Couldn't check (service busy)" },
+  unavailable: { Icon: AlertTriangle, cls: 'text-warning', text: "Couldn't check (service unavailable)" },
+  failed: { Icon: AlertTriangle, cls: 'text-warning', text: "Couldn't check" },
+};
+const RUNNING = ['queued', 'processing', 'verifying'];
+
+/** Verify now / Retry / Re-verify for one candidate: queues a run, polls it, then refreshes the list. */
+const VerifyButton = ({ jobId, candidateId, label, full = false, onDone }) => {
+  const [state, setState] = useState(null); // null | 'running' | error text
+  const timer = useRef(null);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const poll = async () => {
+    try {
+      const { status, error } = await getVerificationProgress(jobId, candidateId);
+      if (RUNNING.includes(status)) { timer.current = setTimeout(poll, 3000); return; }
+      setState(status === 'verification_failed' ? (error || 'Verification failed') : null);
+      onDone?.();
+    } catch (err) {
+      setState(err.message);
+    }
+  };
+  const start = async () => {
+    setState('running');
+    try {
+      await startVerification(jobId, candidateId, { full });
+      timer.current = setTimeout(poll, 2000);
+    } catch (err) {
+      setState(err.message);
+    }
+  };
+  const running = state === 'running';
+  return (
+    <div className="mt-3 space-y-1.5">
+      <Button size="sm" variant="secondary" onClick={start} disabled={running}>
+        <RefreshCw className={cn(running && 'animate-spin motion-reduce:animate-none')} aria-hidden="true" />
+        {running ? 'Checking…' : label}
+      </Button>
+      {state && !running && <p role="alert" className="text-xs text-danger">{state}</p>}
+    </div>
+  );
+};
 
 const PLATFORM_LABEL = {
   leetcode: 'LeetCode', hackerrank: 'HackerRank', hackerearth: 'HackerEarth', codeforces: 'Codeforces', codechef: 'CodeChef',
@@ -264,6 +309,54 @@ const Section = ({ title, Icon, items, empty, compact }) => (
   </Block>
 );
 
+const DECISION_SOURCE = {
+  human: { text: 'Person', tone: 'neutral' },
+  ai: { text: 'AI assistant', tone: 'primary' },
+  system: { text: 'Automatic', tone: 'neutral' },
+  // Recorded before sources were tracked: who or what made the change isn't known
+  unknown: { text: 'Source unknown', tone: 'neutral' },
+};
+
+/** Who or what set each status: a person, an AI assistant (MCP), or the app itself. Opening it is recorded in the audit log. */
+const DecisionHistory = ({ jobId, candidateId, status, compact }) => {
+  const [history, setHistory] = useState(null);
+  const [error, setError] = useState(null);
+  useEffect(() => {
+    let live = true;
+    getStatusHistory(jobId, candidateId)
+      .then((h) => live && (setHistory(h), setError(null)))
+      .catch((e) => live && setError(e.message));
+    return () => { live = false; };
+  }, [jobId, candidateId, status]);
+
+  return (
+    <Block title="Decision history" count={history?.length} compact={compact}>
+      {error && <p className="text-sm text-danger">{error}</p>}
+      {!error && !history && <p className="text-sm text-ink-3">Loading…</p>}
+      {history?.length === 0 && <p className="text-sm text-ink-3">No status changes recorded yet.</p>}
+      {history?.length > 0 && (
+        <ol className="space-y-2">
+          {history.map((h, i) => {
+            const source = h.legacy ? null : DECISION_SOURCE[h.source];
+            return (
+              <li key={i} className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+                <span className="font-medium text-ink">{h.status}</span>
+                {source && <Tag tone={source.tone}>{source.text}</Tag>}
+                <span className="text-ink-3">
+                  {h.legacy ? 'Before decisions were tracked'
+                    : h.source === 'unknown' ? `Before sources were tracked${h.by ? ` (account: ${h.by})` : ''}`
+                      : h.by ? `by ${h.by}` : h.source === 'system' ? 'by ResumeAI' : ''}
+                  {h.at && <> · <RelativeDate value={h.at} /></>}
+                </span>
+              </li>
+            );
+          })}
+        </ol>
+      )}
+    </Block>
+  );
+};
+
 const SKILL_BAR = { good: 'bg-success', fair: 'bg-primary', low: 'bg-warning', none: 'bg-line-strong' };
 
 // Candidate-supplied text: rendered as plain text only
@@ -280,11 +373,19 @@ const HiddenTextWarning = ({ hidden }) => (
   </section>
 );
 
-const CandidateDossier = ({ candidate, job, prefs = DEFAULT_PREFERENCES, compact = false }) => {
+const CandidateDossier = ({ candidate, job, prefs = DEFAULT_PREFERENCES, compact = false, onRefresh }) => {
   // Mounted only while the modal or the interview panel shows it, so reviews load on demand
   const projectReviews = useProjectReviews(job?.id, candidate.id);
 
   const verificationStatus = candidate.verificationStatus || {};
+  const sourceStates = verificationStatus.sources || {};
+  const notChecked = candidate.verificationState === 'not_checked';
+  const failedSources = SOURCES.filter(({ key }) => COULD_NOT_CHECK[sourceStates[key]]);
+  const { can } = usePermissions();
+  const canVerify = !!job?.id && can('candidate.verify');
+  const usedLabels = (candidate.sourcesUsed || []).map((s) => SOURCE_LABEL[s] || s);
+  const credibilityNote = notChecked ? 'Not checked yet'
+    : usedLabels.length ? `From ${usedLabels.join(', ')}` : 'All sources';
   const skillMatches = [...(candidate.skillMatches || [])].sort((a, b) => (b.score ?? -1) - (a.score ?? -1)); // unscored skills last
   const needsReview = candidate.verificationScore != null && candidate.verificationScore < prefs.verificationThreshold;
   const skills = candidate.skills || [];
@@ -334,10 +435,19 @@ const CandidateDossier = ({ candidate, job, prefs = DEFAULT_PREFERENCES, compact
           </div>
         </div>
 
+        {(candidate.anonymized || candidate.retention) && (
+          <p className="flex items-start gap-2 rounded-md bg-subtle px-3 py-2 text-sm text-ink-2">
+            <CalendarClock className="mt-0.5 h-4 w-4 shrink-0 text-ink-3" aria-hidden="true" />
+            {candidate.anonymized
+              ? 'Personal data was removed under the workspace retention policy; status and scores are kept for reports.'
+              : `Will be ${candidate.retention.action === 'anonymise' ? 'anonymised' : 'deleted'} on ${formatDate(candidate.retention.dueAt)} under the workspace retention policy.`}
+          </p>
+        )}
+
         <div className={cn('grid grid-cols-3 gap-2 rounded-lg border border-line px-2', compact ? 'py-4' : 'py-5')}>
           <ScoreRing value={candidate.jdMatchScore} label="Role match" sublabel="Resume vs. job" size={ring} strong={prefs.matchThreshold} />
           <ScoreRing value={candidate.githubScore} label="GitHub" sublabel={candidate.githubScore == null ? 'Not analysed' : 'Authenticity'} size={ring} />
-          <ScoreRing value={candidate.verificationScore} label="Credibility" sublabel="All sources" size={ring} strong={prefs.verificationThreshold} />
+          <ScoreRing value={candidate.verificationScore} label="Credibility" sublabel={credibilityNote} size={ring} strong={prefs.verificationThreshold} />
         </div>
 
         <Section title="Experience" Icon={Briefcase} items={candidate.experience || []} empty="No work experience found on the resume." compact={compact} />
@@ -350,6 +460,8 @@ const CandidateDossier = ({ candidate, job, prefs = DEFAULT_PREFERENCES, compact
             <div className="flex flex-wrap gap-1.5">{skills.map((s) => <Tag key={s}>{s}</Tag>)}</div>
           )}
         </Block>
+
+        {job?.id && <DecisionHistory jobId={job.id} candidateId={candidate.id} status={candidate.status} compact={compact} />}
 
         {job?.id && <CoverLetterSection jobId={job.id} candidateId={candidate.id} />}
 
@@ -378,7 +490,8 @@ const CandidateDossier = ({ candidate, job, prefs = DEFAULT_PREFERENCES, compact
           )}
           <ul className="divide-y divide-line overflow-hidden rounded-lg border border-line bg-surface">
             {SOURCES.map(({ key, label, Icon }) => {
-              const st = (key === 'webCheck' ? WEB_STATE : SOURCE_STATE)[verificationStatus[key]] || NOT_CHECKED;
+              const st = COULD_NOT_CHECK[sourceStates[key]]
+                || (notChecked ? NOT_CHECKED : (key === 'webCheck' ? WEB_STATE : SOURCE_STATE)[verificationStatus[key]] || NOT_CHECKED);
               return (
                 <li key={key} className="flex items-center justify-between px-3 py-2.5 text-sm">
                   <span className="flex items-center gap-2 text-ink-2"><Icon className="h-4 w-4 text-ink-3" aria-hidden="true" />{label}</span>
@@ -389,6 +502,27 @@ const CandidateDossier = ({ candidate, job, prefs = DEFAULT_PREFERENCES, compact
               );
             })}
           </ul>
+          {notChecked && (
+            <p className="mt-3 text-xs leading-relaxed text-ink-3">
+              Not checked yet: this workspace checks GitHub, LinkedIn and the web only for shortlisted candidates.
+            </p>
+          )}
+          {!notChecked && failedSources.length > 0 && (
+            <p className="mt-3 text-xs leading-relaxed text-ink-3">
+              {failedSources.map((s) => s.label).join(' and ')} couldn&apos;t be checked, so {failedSources.length === 1 ? 'it is' : 'they are'} left out of credibility.
+            </p>
+          )}
+          {canVerify && (
+            <VerifyButton jobId={job.id} candidateId={candidate.id} onDone={onRefresh}
+              full={!notChecked && failedSources.length === 0}
+              label={notChecked ? 'Verify now' : failedSources.length ? `Retry ${failedSources.map((s) => s.label).join(', ')}` : 'Re-verify'} />
+          )}
+          {candidate.missingRequiredSkills?.length > 0 && (
+            <p className="mt-3 flex items-start gap-2 rounded-lg bg-warning-soft px-3 py-2 text-xs leading-relaxed text-warning ring-1 ring-inset ring-warning/25">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              Required skills not found on the resume: {candidate.missingRequiredSkills.join(', ')}
+            </p>
+          )}
           {discrepancies.length > 0 && <Discrepancies items={discrepancies} />}
         </section>
 

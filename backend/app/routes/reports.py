@@ -31,7 +31,9 @@ from app.database import db
 from app.org import access, job_filter, membership, reject_api_key
 from app.routes.job_routes import SHORTLISTED_STATUSES
 from app.routes.resume import normalize_status
+from app.services import audit, blind
 from app.services.quota import usage_today
+from app.services.task_queue import UPLOADS_ONLY
 
 router = APIRouter(prefix="/reports", tags=["reports"])
 
@@ -421,9 +423,11 @@ async def _names(rows: list) -> dict:
             async for c in db.candidates.find({"candidate_id": {"$in": ids}}, {"candidate_id": 1, "parsed.personal_info.full_name": 1})}
 
 
-def _person_rows(rows: list, names: dict, titles: dict) -> list:
+def _person_rows(rows: list, names: dict, titles: dict, hidden: set = frozenset()) -> list:
+    """``hidden``: (job_id, candidate_id) pairs under blind screening, listed by pseudonym."""
     return [{"job_id": r["job_id"], "job_title": titles.get(r["job_id"], ""), "candidate_id": r["candidate_id"],
-             "name": names.get(r["candidate_id"], "Unknown"), "stage": r["status"], "days": r["days_in_stage"],
+             "name": blind.pseudonym(r["candidate_id"]) if (r["job_id"], r["candidate_id"]) in hidden
+             else names.get(r["candidate_id"], "Unknown"), "stage": r["status"], "days": r["days_in_stage"],
              "partial": r["partial"]} for r in rows[:MAX_LIST_ROWS]]
 
 
@@ -455,7 +459,7 @@ async def build_report(user, job_id: Optional[str], start: Optional[date], end: 
              "githubData.redFlags": 1, "githubData.success": 1}):
         verification_by_cid.setdefault(v.get("candidateId") or v.get("candidate_id"), v)
 
-    task_match = {"job_id": {"$in": job_ids}, **({"created_at": rng} if rng else {})}
+    task_match = {"job_id": {"$in": job_ids}, **UPLOADS_ONLY, **({"created_at": rng} if rng else {})}
     task_counts = {row["_id"]: row["n"] async for row in db.tasks.aggregate([
         {"$match": task_match}, {"$group": {"_id": "$status", "n": {"$sum": 1}}}])}
     failures = [{"status": row["_id"]["status"], "error": row["_id"]["error"], "count": row["n"]}
@@ -466,7 +470,9 @@ async def build_report(user, job_id: Optional[str], start: Optional[date], end: 
 
     stuck_rows = stuck(rows, stuck_days)
     overdue_rows = overdue_feedback(rows, evaluated, feedback_days)
-    names = await _names(stuck_rows[:MAX_LIST_ROWS] + overdue_rows[:MAX_LIST_ROWS])
+    listed = stuck_rows[:MAX_LIST_ROWS] + overdue_rows[:MAX_LIST_ROWS]
+    names = await _names(listed)
+    hidden = await blind.masked_pairs((r["job_id"], r["candidate_id"]) for r in listed)
     by_stage = Counter(r["status"] for r in stuck_rows)
 
     report = {
@@ -481,9 +487,9 @@ async def build_report(user, job_id: Optional[str], start: Optional[date], end: 
         "milestones": milestones(rows),
         "stuck": {"count": len(stuck_rows), "threshold_days": stuck_days,
                   "by_stage": {s: by_stage[s] for s in ACTIVE_STAGES},
-                  "candidates": _person_rows(stuck_rows, names, titles)},
+                  "candidates": _person_rows(stuck_rows, names, titles, hidden)},
         "overdue_feedback": {"count": len(overdue_rows), "days": feedback_days,
-                             "candidates": _person_rows(overdue_rows, names, titles)},
+                             "candidates": _person_rows(overdue_rows, names, titles, hidden)},
         "screening": screening(rows, verification_by_cid, task_counts, failures),
         "jobs": job_health(jobs, rows, stuck_rows, overdue_rows, now, last_applied_by_job),
         "ai_usage": await usage_today((await membership(user))["org_id"]),
@@ -553,6 +559,8 @@ async def export_csv(report: Literal["stuck", "jobs", "funnel"], params: dict = 
                      user: AuthUser = Depends(get_current_user)):
     reject_api_key(user)
     header, rows = export_rows(await build_report(user, **params), report)
+    await audit.record(user, "report.exported", (await membership(user))["org_id"],
+                       details={"report": report, "rows": len(rows), **{k: str(v) if isinstance(v, date) else v for k, v in params.items() if v is not None}})
     filename = f"resumeai-{report}-{datetime.utcnow().date().isoformat()}.csv"
     return Response(to_csv(header, rows), media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="{filename}"'})

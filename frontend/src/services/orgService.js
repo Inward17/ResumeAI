@@ -18,6 +18,8 @@ export const send = (method, body) => ({ method, body: body ? JSON.stringify(bod
 
 export const getOrg = () => call('/api/org');
 export const renameOrg = (name) => call('/api/org', send('PATCH', { name }));
+export const setBlindScreening = (enabled) => call('/api/org/blind-screening', send('PUT', { enabled }));
+export const setVerificationSettings = (mode, threshold) => call('/api/org/verification', send('PUT', { mode, threshold }));
 export const changeMemberRole = (uid, role) => call(`/api/org/members/${uid}`, send('PATCH', { role }));
 export const removeMember = (uid) => call(`/api/org/members/${uid}`, send('DELETE'));
 
@@ -32,6 +34,9 @@ export const revokeApiKey = (id) => call(`/api/org/api-keys/${id}`, send('DELETE
 
 export const getUsage = (refresh = false) => call(`/api/org/usage${refresh ? '?refresh=true' : ''}`);
 
+// Operators only: 404 when GRAFANA_URL is unset, 403 for everyone not in OBSERVABILITY_ADMIN_EMAILS
+export const getObservabilityConfig = () => call('/api/observability/config');
+
 // AI usage and integrations return camelCase (feature names too: interviewQuestions, factChecker, ...)
 export const camelize = (v) => {
     if (Array.isArray(v)) return v.map(camelize);
@@ -45,6 +50,36 @@ export const testIntegration = async (id) => camelize(await call(`/api/org/integ
 export const saveProviderKey = async (id, key) => camelize(await call(`/api/org/integrations/${id}`, send('PUT', { key })));
 export const removeProviderKey = (id) => call(`/api/org/integrations/${id}`, send('DELETE'));
 
+// Data retention (backend: app/routes/retention_routes.py)
+export const getRetention = () => call('/api/org/retention');
+export const saveRetention = (policy) => call('/api/org/retention', send('PUT', policy));
+export const previewRetention = (policy) => call('/api/org/retention/preview', send('POST', policy));
+
+// Activity (audit log), owners and admins only. filters: { actor, action, candidateId, from, to }
+const activityQuery = ({ actor, action, candidateId, from, to } = {}, extra = {}) => {
+    const q = new URLSearchParams(extra);
+    if (actor) q.set('actor', actor);
+    if (action) q.set('action', action);
+    if (candidateId) q.set('candidate_id', candidateId.trim());
+    if (from) q.set('from', from);
+    if (to) q.set('to', to);
+    return q;
+};
+export const getActivity = (filters, skip = 0, limit = 50) =>
+    call(`/api/org/activity?${activityQuery(filters, { skip, limit })}`);
+export const downloadActivityCsv = async (filters) => {
+    const response = await apiFetch(`/api/org/activity/export.csv?${activityQuery(filters)}`);
+    if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        throw new Error(errorDetail(data.detail) || `Request failed (${response.status})`);
+    }
+    const url = URL.createObjectURL(await response.blob());
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'resumeai-activity.csv';
+    a.click();
+    URL.revokeObjectURL(url);
+};
 // First-run checklist and the sample pipeline (backend: app/routes/onboarding_routes.py)
 export const getOnboarding = () => call('/api/onboarding');
 export const dismissOnboarding = () => call('/api/onboarding/dismiss', send('POST'));
