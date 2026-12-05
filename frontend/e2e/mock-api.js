@@ -115,6 +115,8 @@ export async function mockApi(page, overrides = {}) {
 
     if (p === '/api/auth/me') return json(route, { uid: 'dev-user', email: 'dev@localhost' });
     if (p === '/api/org' && m === 'GET') return json(route, org);
+    // Onboarding checklist (#118): finished and dismissed, so pages render as before
+    if (p === '/api/onboarding' && m === 'GET') return json(route, { steps: [], complete: true, dismissed: true, sample_job_id: null });
     if (p === '/api/org/api-keys' && m === 'GET') return json(route, []);
     if (p === '/api/org/usage') return json(route, { plan: 'Free', workspace: { candidates_this_month: 3, candidates_total: 3, jobs: 1, active_jobs: 1, members: 1, api_keys: 0 } });
     if (p === '/api/org/ai-usage') {
