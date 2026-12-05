@@ -158,7 +158,7 @@ export const TeamSettings = () => {
         <Card>
           <CardHeader title="Invite people" subtitle={org.email_delivery
             ? 'They get an email with a link to join. You can also copy the link.'
-            : 'Email sending isn’t configured (COMPOSIO_API_KEY), so you’ll get a link to share.'} />
+            : 'Email sending isn’t set up yet, so you’ll get a link to share.'} />
           <form onSubmit={sendInvite} className="grid grid-cols-1 gap-3 p-5 sm:grid-cols-[minmax(0,1fr)_11rem_auto] sm:items-end">
             <Field label="Email" htmlFor="invite-email">
               <Input id="invite-email" type="email" required placeholder="colleague@company.com" autoComplete="off"
@@ -723,7 +723,7 @@ export const IntegrationsSettings = () => {
       {canManage && !keysEnabled && (
         <p className="flex items-start gap-2 rounded-md border border-warning/30 bg-warning-soft p-3 text-sm text-warning">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-          <span>Set <code className="font-mono text-xs">PROVIDER_KEYS_SECRET</code> on the server to allow workspace keys.</span>
+          <span>Workspace keys aren’t turned on for this ResumeAI server. Ask whoever runs it to enable them.</span>
         </p>
       )}
       <p className="sr-only" aria-live="polite" role="status">{announce}</p>
@@ -747,7 +747,7 @@ export const IntegrationsSettings = () => {
               <div className="space-y-3">
                 <ProviderDetails p={p} />
                 {p.id === 'composio' && (
-                  <p className="text-xs text-ink-3">The Gmail account that sends invites (COMPOSIO_USER_ID, COMPOSIO_GMAIL_ACCOUNT_ID) stays a server setting.</p>
+                  <p className="text-xs text-ink-3">The Gmail account that sends invites is set by whoever runs ResumeAI, not per workspace.</p>
                 )}
                 {ws && <p className="text-xs text-ink-3">Workspace key added by {ws.addedBy} · <RelativeDate value={ws.addedAt} /></p>}
                 {editing === p.id && (

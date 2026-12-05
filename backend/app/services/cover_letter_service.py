@@ -5,7 +5,6 @@ A cover letter is evidence for one application (job_id + candidate_id), stored o
 application document as ``cover_letter``. It never changes role match or credibility.
 """
 import asyncio
-import io
 import json
 import os
 import re
@@ -15,7 +14,7 @@ from difflib import SequenceMatcher
 from app.database import db
 from app.services.fact_checker_service import AIServiceUnavailable, _call_groq
 from app.services.task_queue import IN_PROGRESS_STATUSES, UPLOADS_ONLY
-from app.utils.file_utils import read_file
+from app.utils.file_utils import extract_document
 from app.utils.text_utils import as_data
 
 MAX_LETTER_CHARS = 20000
@@ -45,15 +44,11 @@ def content_matches_extension(ext: str, content: bytes) -> bool:
 
 
 def extract_pages(filename: str, content: bytes) -> list[str]:
-    """Text per page for PDFs (so a letter page can be split off), else one 'page'."""
-    if filename.lower().endswith(".pdf"):
-        import pdfplumber
-        try:
-            with pdfplumber.open(io.BytesIO(content)) as pdf:
-                return [page.extract_text() or "" for page in pdf.pages]
-        except Exception:
-            return []
-    return [read_file(filename, content)]
+    """Visible text per page for PDFs (so a letter page can be split off), else one 'page'.
+
+    Hidden text is left out, as for resumes. Raises UnreadableDocument for a scanned PDF.
+    """
+    return extract_document(filename, content).pages
 
 
 # ── Classification ─────────────────────────────────────────────────────────

@@ -29,10 +29,11 @@ Two rules that are easy to miss:
 
 ```bash
 pytest                          # from the repository root; external services are mocked
-cd frontend && yarn build       # the frontend has no test suite, so the build is the check
+cd frontend && yarn build       # compile check
+cd frontend && yarn test:e2e    # Playwright end-to-end tests (first run: npx playwright install chromium)
 ```
 
-CI runs both on every pull request.
+CI runs all three on every pull request.
 
 ## Open the pull request
 

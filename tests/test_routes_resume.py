@@ -4,7 +4,7 @@ Tests for resume routes — upload, candidates, helper functions.
 import pytest
 from unittest.mock import patch, AsyncMock, MagicMock
 from io import BytesIO
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from tests.conftest import create_owned_job
 
@@ -129,6 +129,27 @@ class TestJobTasks:
         counts = resp.json()["counts"]
         assert counts == {"queued": 1, "processing": 2, "done": 3, "failed": 1, "total": 7}
         assert len(resp.json()["tasks"]) == 7
+
+    async def test_progress_is_never_cached_by_the_browser(self, client, mock_db, owned_job_id):
+        # Resume file names often carry the candidate's name
+        await mock_db.tasks.insert_one({"task_id": "t1", "job_id": owned_job_id, "status": "queued",
+                                        "original_filename": "r1.pdf", "created_at": datetime.utcnow()})
+        r = await client.get(f"/api/v1/jobs/{owned_job_id}/tasks")
+        assert r.status_code == 200 and r.headers["cache-control"] == "no-store" and "etag" not in r.headers
+        assert r.json()["counts"]["queued"] == 1
+
+    async def test_waiting_letter_expiry_only_runs_when_one_waits(self, client, mock_db, owned_job_id):
+        from app.services import cover_letter_service as cl
+        url = f"/api/v1/jobs/{owned_job_id}/tasks"
+        with patch.object(cl, "expire_waiting_letters", AsyncMock()) as expire:
+            await client.get(url)
+            expire.assert_not_called()
+        old = datetime.utcnow() - timedelta(minutes=10)
+        await mock_db.tasks.insert_one({"task_id": "l1", "job_id": owned_job_id, "status": cl.PENDING,
+                                        "original_filename": "letter.txt", "created_at": old})
+        body = (await client.get(url)).json()
+        # Nothing in flight: the stranded letter is released and counted as unpaired
+        assert body["unpaired_cover_letters"] == 1 and body["counts"]["done"] == 1
 
 
 # ============================================================================

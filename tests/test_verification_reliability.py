@@ -293,6 +293,19 @@ class TestShortlistMode:
         app = await mock_db.applications.find_one({"candidate_id": "cand-1"})
         assert app["score_details"]["missing_required_skills"] == ["Python"]
 
+    async def test_hidden_text_unchecked_is_not_auto_verified(self, client, mock_db, owned_job_id):
+        """#121: a file whose hidden-text check couldn't run isn't scored, so shortlist mode never verifies it."""
+        from app.routes import resume
+        await _org_with_mode(client, mock_db, "shortlist")
+        await _candidate(mock_db, owned_job_id)
+        await mock_db.candidates.update_one({}, {"$set": {"hidden_text_unchecked": True}})
+        run = AsyncMock()
+        with patch.object(resume, "run_unified_skill_scoring", _scoring(9.0)),              patch.object(resume.unified_verification_service, "run_unified_verification", run):
+            await resume._run_unified_verification("cand-1", owned_job_id)
+        run.assert_not_awaited()
+        app = await mock_db.applications.find_one({"candidate_id": "cand-1"})
+        assert app["score_details"]["score_source"] == "unchecked" and app["score_details"]["overall_score"] is None
+
     async def test_above_threshold_is_verified(self, client, mock_db, owned_job_id):
         from app.routes import resume
         await _org_with_mode(client, mock_db, "shortlist")
@@ -410,6 +423,19 @@ class TestVerifyEndpoint:
             await resume.process_resume_task(task)
         run.assert_not_awaited()
         keys.assert_not_awaited()
+
+    async def test_sample_job_is_never_verified(self, client, mock_db, owned_job_id):
+        from bson import ObjectId
+        from app.routes import resume
+        await client.get("/api/org")
+        await _applied(mock_db, owned_job_id)
+        await mock_db.jobs.update_one({"_id": ObjectId(owned_job_id)}, {"$set": {"is_sample": True}})
+        assert (await client.post(_url(owned_job_id))).status_code == 409
+        run = AsyncMock(return_value=None)
+        task = {"task_id": "verify:cand-1", "type": "verify", "job_id": owned_job_id, "resolved_candidate_id": "cand-1"}
+        with patch.object(resume.unified_verification_service, "run_unified_verification", run):
+            await resume.process_resume_task(task)
+        run.assert_not_awaited()
 
     async def test_missing_workspace_never_falls_back_to_server_keys(self, client, mock_db, owned_job_id):
         from bson import ObjectId

@@ -39,7 +39,7 @@ unified_verification                      in parallel (asyncio.gather):
 scoring                                   per-skill evidence scores + JD match + credibility
         │                                  → `applications` (one per job × candidate)
         ▼
-GET /api/v1/jobs/{job_id}/tasks          progress the pipeline page polls
+GET /api/v1/jobs/{job_id}/tasks          progress the pipeline page polls (no-store; polling backs off while nothing changes)
 GET /api/v1/jobs/{job_id}/candidates     ranked list (3 queries regardless of size)
 ```
 
@@ -93,6 +93,7 @@ Indexes for every hot query are created at startup (`database.ensure_indexes`).
 | `app/routes/integration_routes.py`, `app/services/integrations.py` | Per-user Google/Microsoft OAuth connections (signed state, PKCE, encrypted tokens, refresh) and the workspace Slack app or webhook |
 | `app/routes/scheduling_routes.py`, `app/services/scheduling.py` | Free/busy, common free slots, booking, self-scheduling links (public page), reschedule, cancel |
 | `app/routes/reports.py` | Hiring reports: funnel, time in stage, stuck candidates, job health, pain points, CSV export |
+| `app/routes/onboarding_routes.py`, `app/services/sample_data.py` | Dashboard getting-started checklist (ticked from real data, dismissal per person and workspace) and the one-click sample job: fictional, precomputed candidates tagged `is_sample`, one per workspace, left out of reports and usage |
 | `app/routes/interview_questions_routes.py`, `evaluation_routes.py`, `fact_checker_routes.py` | Interview kit |
 | `app/mcp_server.py` | MCP endpoint at `/mcp` for AI assistants, API-key auth ([MCP.md](MCP.md)) |
 | `app/routes/scorecard_routes.py`, `app/services/scorecards.py` | Interview scorecards: template, submissions, independent review, evidence summary |

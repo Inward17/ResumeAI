@@ -201,7 +201,7 @@ const Reports = () => {
         <Field label="Job" htmlFor="report-job">
           <Select id="report-job" value={filters.jobId} onChange={set('jobId')}>
             <option value="">All jobs</option>
-            {jobs.map((j) => <option key={j.id} value={j.id}>{j.title}</option>)}
+            {jobs.filter((j) => !j.isSample).map((j) => <option key={j.id} value={j.id}>{j.title}</option>)}
           </Select>
         </Field>
         <Field label="Applied from" htmlFor="report-from">

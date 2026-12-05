@@ -102,7 +102,7 @@ async def save_slack(body: SlackSettings, user: AuthUser = Depends(get_current_u
         if not integrations.valid_slack_webhook(body.webhook_url):
             raise HTTPException(400, "Use a Slack incoming-webhook URL (https://hooks.slack.com/services/...)")
         if not provider_keys.enabled():
-            raise HTTPException(400, "Set PROVIDER_KEYS_SECRET on the server to save a webhook")
+            raise HTTPException(400, "Saving a webhook isn't turned on for this ResumeAI server. Ask whoever runs it to enable workspace keys.")
         update = {"webhook": provider_keys.encrypt(body.webhook_url)}
     elif body.channel_id:
         if not await db.slack_connections.find_one({"org_id": m["org_id"], "bot_token": {"$exists": True}}, {"_id": 1}):
