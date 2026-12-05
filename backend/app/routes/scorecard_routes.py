@@ -14,10 +14,12 @@ from app.auth import AuthUser, get_current_user, refuse_sample, require_job_acti
 from app.database import db
 from app.org import RESTRICTED_ROLES, ensure_org, role_label
 from app.routes.evaluation_routes import EARLY_STATUSES
+from app.services import audit, erasure
 from app.services import scorecards as sc
+from app.services.status_history import set_status
 from app.services.cover_letter_service import _parse_json
 from app.services.fact_checker_service import AIServiceUnavailable, _call_groq
-from app.services.quota import rate_limit, use_quota
+from app.services.quota import rate_limit, refund_quota, use_quota
 
 router = APIRouter(prefix="/jobs", tags=["scorecards"])
 CARD = "/{job_id}/candidates/{candidate_id}/scorecards"
@@ -25,9 +27,8 @@ AI_DOWN = "The AI service is down, so {what} can't be made right now. Try again 
 
 
 async def _require_application(job_id: str, candidate_id: str) -> None:
-    # 404 so other workspaces' candidate ids aren't revealed
-    if not await db.applications.find_one({"job_id": job_id, "candidate_id": candidate_id}, {"_id": 1}):
-        raise HTTPException(404, "Candidate not found")
+    # 404 so other workspaces' candidate ids aren't revealed; also while the candidate is being removed
+    await erasure.require_active(job_id, candidate_id)
 
 
 def _template(job: dict) -> list:
@@ -64,6 +65,8 @@ async def save_template(body: sc.TemplateIn, job: dict = Depends(require_job_act
     scorecard = {"competencies": [c.model_dump() for c in body.competencies],
                  "updated_at": datetime.utcnow(), "updated_by": user.name or user.email or user.uid}
     await db.jobs.update_one({"_id": job["_id"]}, {"$set": {"scorecard": scorecard}})
+    await audit.record(user, "job.scorecard_updated", job["org_id"], target={"job_id": str(job["_id"])},
+                       details={"competencies": len(scorecard["competencies"])})
     return {"scorecard": scorecard}
 
 
@@ -71,14 +74,17 @@ async def save_template(body: sc.TemplateIn, job: dict = Depends(require_job_act
 async def suggest_template(job: dict = Depends(require_job_action("job.edit")), user: AuthUser = Depends(get_current_user)):
     """AI draft of competencies and anchors from the job description. Not saved: the recruiter edits it first."""
     refuse_sample(job.get("is_sample"))
-    rate_limit(user.uid, "ai")
-    await use_quota(await ensure_org(user), "ai_call", feature="scorecards", user=user)
+    await rate_limit(user.uid, "ai")
+    org_id = await ensure_org(user)
+    await use_quota(org_id, "ai_call", feature="scorecards", user=user)
     try:
         raw = await _call_groq(sc.SUGGEST_SYSTEM, sc.suggest_prompt(job), temperature=0.3)
         draft = sc.TemplateIn.model_validate(_parse_json(raw))
     except AIServiceUnavailable:
+        await refund_quota(org_id, "ai_call", feature="scorecards")
         raise HTTPException(503, AI_DOWN.format(what="a suggested scorecard"))
     except ValueError:  # bad JSON or a draft that fails TemplateIn (ValidationError is a ValueError)
+        await refund_quota(org_id, "ai_call", feature="scorecards")
         raise HTTPException(503, "The AI service returned an unusable draft. Try again, or write the scorecard yourself.")
     return {"competencies": [c.model_dump() for c in draft.competencies]}
 
@@ -139,14 +145,18 @@ async def save_my_scorecard(job_id: str, candidate_id: str, body: sc.ScorecardIn
         fields["submitted_at"] = now
         if existing and existing["status"] == "submitted":
             update["$push"] = {"history": {k: existing.get(k) for k in ("ratings", "recommendation", "summary", "submitted_at")}}
-    await db.scorecards.update_one(key, update, upsert=True)
+    result = await db.scorecards.update_one(key, update, upsert=True)
+    await erasure.undo_if_removed(job_id, candidate_id, "scorecards", result)  # a removal started meanwhile
     if body.submit:
-        # A scorecard means the candidate was interviewed; later stages are left alone
-        await db.applications.update_one(
-            {"job_id": job_id, "candidate_id": candidate_id, "status": {"$in": EARLY_STATUSES}},
-            {"$set": {"status": "Interview", "updated_at": now}},
-        )
-    return {"mine": _card_out(await db.scorecards.find_one(key, {"_id": 0}))}
+        await audit.record(user, "scorecard.submitted", job["org_id"], target={"job_id": job_id, "candidate_id": candidate_id},
+                           details={"recommendation": body.recommendation, "resubmitted": bool(existing and existing["status"] == "submitted")})
+        # A scorecard means the candidate was interviewed; later stages are left alone.
+        # Through set_status, so the move is in the status history and the audit log
+        await set_status(job_id, candidate_id, "Interview", user, source="system", only_from=EARLY_STATUSES)
+    card = await db.scorecards.find_one(key, {"_id": 0})
+    if not card:  # removed by a candidate removal that went ahead meanwhile
+        raise HTTPException(404, "Candidate not found")
+    return {"mine": _card_out(card)}
 
 
 class RequestIn(BaseModel):
@@ -166,13 +176,14 @@ async def request_scorecard(job_id: str, candidate_id: str, body: RequestIn,
         raise HTTPException(409, f"{member.get('name') or member.get('email') or 'This teammate'} ({role_label(member['role'])}) "
                                  "isn't on this job's hiring team, so they can't open the scorecard. Add them to the hiring team first.")
     now = datetime.utcnow()
-    await db.scorecards.update_one(
+    result = await db.scorecards.update_one(
         {"job_id": job_id, "candidate_id": candidate_id, "author_uid": body.uid},
         {"$setOnInsert": {"status": "requested", "ratings": [], "recommendation": None, "summary": "",
                           "author_name": member.get("name") or member.get("email") or "Interviewer",
                           "requested_by_name": user.name or user.email, "created_at": now, "updated_at": now}},
         upsert=True,
     )
+    await erasure.undo_if_removed(job_id, candidate_id, "scorecards", result)
     return {"status": "requested"}
 
 
@@ -206,18 +217,21 @@ async def evidence_summary(job_id: str, candidate_id: str, job: dict = Depends(r
 async def evidence_brief(job_id: str, candidate_id: str, job: dict = Depends(require_job_action("ai.run")),
                          user: AuthUser = Depends(get_current_user)):
     """AI summary of the submitted evidence notes only, citing the interviewer behind each point."""
-    rate_limit(user.uid, "ai")
+    await rate_limit(user.uid, "ai")
     template, cards = await _summary_inputs(job_id, candidate_id, job, user.uid)
     if not any(c["status"] == "submitted" for c in cards):
         raise HTTPException(409, "No submitted scorecards to summarise yet")
-    await use_quota(await ensure_org(user), "ai_call", feature="scorecards", user=user)
+    org_id = await ensure_org(user)
+    await use_quota(org_id, "ai_call", feature="scorecards", user=user)
     prompt, labels = sc.brief_prompt(template, cards)
     try:
         brief = sc.check_brief(_parse_json(await _call_groq(sc.BRIEF_SYSTEM, prompt, temperature=0.2)), labels)
     except AIServiceUnavailable:
+        await refund_quota(org_id, "ai_call", feature="scorecards")
         raise HTTPException(503, AI_DOWN.format(what="the evidence brief"))
     except ValueError:
         brief = None
     if not brief:
+        await refund_quota(org_id, "ai_call", feature="scorecards")
         raise HTTPException(503, "The AI service returned an unusable brief. Try again later.")
     return {"brief": brief}

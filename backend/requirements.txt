@@ -72,6 +72,16 @@ networkx==3.7
 numpy==2.3.5
 onnxruntime==1.32.0
 opentelemetry-api==1.45.2
+opentelemetry-exporter-http-transport==0.66b2
+opentelemetry-exporter-otlp-common==0.66b2
+opentelemetry-exporter-otlp-proto-common==1.45.2
+opentelemetry-exporter-otlp-proto-http==1.45.2
+opentelemetry-instrumentation==0.66b2
+opentelemetry-instrumentation-httpx==0.66b2
+opentelemetry-proto==1.45.2
+opentelemetry-sdk==1.45.2
+opentelemetry-semantic-conventions==0.66b2
+opentelemetry-util-http==0.66b2
 packaging==26.3
 pandas==3.1.1
 pdfminer-six==20260107
@@ -130,4 +140,5 @@ urllib3==2.8.0
 uvicorn==0.55.0
 websockets==15.0.1
 win32-setctime==1.2.1 ; sys_platform == 'win32'
+wrapt==2.5.2
 yarl==1.25.1

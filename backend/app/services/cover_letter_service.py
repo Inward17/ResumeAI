@@ -13,7 +13,7 @@ from difflib import SequenceMatcher
 
 from app.database import db
 from app.services.fact_checker_service import AIServiceUnavailable, _call_groq
-from app.services.task_queue import IN_PROGRESS_STATUSES
+from app.services.task_queue import IN_PROGRESS_STATUSES, UPLOADS_ONLY
 from app.utils.file_utils import extract_document
 from app.utils.text_utils import as_data
 
@@ -189,7 +189,7 @@ async def _job_resumes(job_id: str) -> list[dict]:
              async for c in db.candidates.find({"candidate_id": {"$in": ids}},
                                                {"candidate_id": 1, "parsed.personal_info.full_name": 1})}
     stems = {}
-    async for t in db.tasks.find({"job_id": job_id, "resolved_candidate_id": {"$in": ids}},
+    async for t in db.tasks.find({"job_id": job_id, "resolved_candidate_id": {"$in": ids}, **UPLOADS_ONLY},
                                  {"resolved_candidate_id": 1, "original_filename": 1}):
         stems.setdefault(t["resolved_candidate_id"], set()).add(filename_stem(t.get("original_filename") or ""))
     out = []
@@ -238,7 +238,7 @@ async def _attach_auto(job_id: str, candidate_id: str, text: str, filename: str)
 async def prepare_upload(task: dict, path: str) -> dict:
     """Classify one uploaded document before it is parsed as a resume.
 
-    Returns {"kind": "cover_letter"} when the task is now a pending letter (file deleted),
+    Returns {"kind": "cover_letter"} when the task is now a pending letter (the caller deletes the file),
     else {"kind": "resume", "resume_text": str|None, "letter_text": str|None} where the
     texts are set only when a combined letter+resume PDF was split.
     Any failure here falls back to the normal resume path.
@@ -266,10 +266,6 @@ async def prepare_upload(task: dict, path: str) -> dict:
         "cover_letter_text": text.strip()[:MAX_LETTER_CHARS],
         "letter_names": letter_names(text), "letter_stem": filename_stem(filename),
     }})
-    try:
-        os.remove(path)  # the text is kept; the file isn't needed
-    except OSError:
-        pass
     return {"kind": "cover_letter"}
 
 
@@ -303,7 +299,7 @@ async def settle_job(job_id: str):
         return
     # Counted before reading resumes: if nothing is in flight now, every resume is saved
     in_flight = await db.tasks.count_documents(
-        {"job_id": job_id, "status": {"$in": ["queued", *IN_PROGRESS_STATUSES]}})
+        {"job_id": job_id, "status": {"$in": ["queued", *IN_PROGRESS_STATUSES]}, **UPLOADS_ONLY})
     resumes = await _job_resumes(job_id)
     async for letter in db.tasks.find({"job_id": job_id, "status": PENDING}):
         cid = match_letter(letter, resumes)

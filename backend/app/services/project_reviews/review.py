@@ -13,6 +13,7 @@ from typing import List, Optional
 import httpx
 
 from app.utils.text_utils import UNTRUSTED_NOTE, as_data
+from app import telemetry
 from app.services.provider_keys import key_for
 
 logger = logging.getLogger(__name__)
@@ -146,6 +147,7 @@ def validate(data) -> dict:
 
 # ── Gemini ─────────────────────────────────────────────────────────
 
+@telemetry.ai_call("gemini", GEMINI_MODEL)
 async def review_project(project: dict, pages: List[dict], screenshot_b64: Optional[str], candidate: dict,
                          job: dict, client: Optional[httpx.AsyncClient] = None) -> dict:
     """Validated review. Raises AIUnavailable when Gemini is down, missing or answers off-rubric."""

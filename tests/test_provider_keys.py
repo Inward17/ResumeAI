@@ -171,6 +171,7 @@ class TestKeyResolution:
         job_id = str((await mock_db.jobs.insert_one({"job_title": "x", "org_id": "o1"})).inserted_id)
         await mock_db.provider_keys.insert_one({"org_id": "o1", "provider": "gemini",
                                                 "ciphertext": provider_keys.encrypt(WS_KEY), "last4": "abcd"})
+        await mock_db.upload_files.insert_one({"_id": "f.pdf", "data": b"%PDF-1.4"})
         seen = {}
 
         async def prepare(task, path):

@@ -29,6 +29,7 @@ from urllib.parse import urlencode, urlsplit
 import httpx
 from cryptography.fernet import InvalidToken
 
+from app import telemetry
 from app.database import db
 from app.services import provider_keys
 
@@ -86,6 +87,11 @@ def configured(provider: str) -> bool:
 
 def redirect_uri(provider: str) -> str:
     return f"{_env('OAUTH_REDIRECT_BASE_URL').rstrip('/')}/api/integrations/oauth/callback/{provider}"
+
+
+def _count_error(provider: str, operation: str) -> None:
+    """resumeai.integration.errors: a provider call that failed (operation is a fixed phrase, never user data)."""
+    telemetry.m.integration_errors.add(1, {"provider": provider, "operation": operation})
 
 
 def _http(timeout: float = 20) -> httpx.AsyncClient:
@@ -169,10 +175,12 @@ async def _token_request(provider: str, data: dict) -> dict:
         body = resp.json() if resp.content else {}
     except (httpx.HTTPError, ValueError) as exc:
         logger.warning("%s token endpoint unreachable: %s", provider, type(exc).__name__)
+        _count_error(provider, "token")
         raise ProviderError(f"Couldn't reach {NAMES[provider]}. Try again.")
     error = body.get("error") if isinstance(body, dict) else None
     if resp.status_code >= 400 or error or (provider == "slack" and not body.get("ok")):
         code = error if isinstance(error, str) else f"HTTP {resp.status_code}"
+        _count_error(provider, "token")
         raise ProviderError(f"{NAMES[provider]} refused the request ({code[:60]})")
     return body
 
@@ -207,6 +215,10 @@ async def complete(provider: str, code: str, state_doc: dict) -> None:
                       "team": (tokens.get("team") or {}).get("name"), "scopes": tokens.get("scope", ""),
                       "connected_by": state_doc["uid"], "connected_at": now}},
             upsert=True)
+        from app.auth import AuthUser
+        from app.services import audit
+        await audit.record(AuthUser(uid=state_doc["uid"]), "slack.connected", state_doc["org_id"],
+                           details={"team": (tokens.get("team") or {}).get("name")})
         return
     fields = {
         "email": await _account_email(provider, tokens["access_token"]),
@@ -279,17 +291,22 @@ async def api(conn: dict, method: str, url: str, what: str, **kwargs) -> dict:
     token = await access_token(conn)
     headers = {"Authorization": f"Bearer {token}", **kwargs.pop("headers", {})}
     name = NAMES[conn["provider"]]
-    try:
-        async with _http() as http:
-            resp = await http.request(method, url, headers=headers, **kwargs)
-    except httpx.HTTPError as exc:
-        logger.warning("%s %s failed: %s", name, what, type(exc).__name__)
-        raise ProviderError(f"Couldn't reach {name} to {what}. Try again.")
+    with telemetry.span("integration.api", **{"resumeai.provider": conn["provider"],
+                                              "resumeai.integration.operation": what}):
+        try:
+            async with _http() as http:
+                resp = await http.request(method, url, headers=headers, **kwargs)
+        except httpx.HTTPError as exc:
+            logger.warning("%s %s failed: %s", name, what, type(exc).__name__)
+            _count_error(conn["provider"], what)
+            raise ProviderError(f"Couldn't reach {name} to {what}. Try again.")
     if resp.status_code == 401:
         await _mark_expired(conn)
+        _count_error(conn["provider"], what)
         raise ProviderError(expired_message(conn["provider"]))
     if resp.status_code >= 400:
         logger.warning("%s %s returned HTTP %s", name, what, resp.status_code)
+        _count_error(conn["provider"], what)
         raise ProviderError(f"{name} couldn't {what} (HTTP {resp.status_code}).")
     try:
         return resp.json() if resp.content else {}
@@ -343,8 +360,10 @@ async def _slack(token: str, method: str, **payload) -> dict:
                                    headers={"Authorization": f"Bearer {token}"})
         body = resp.json()
     except (httpx.HTTPError, ValueError):
+        _count_error("slack", method)
         raise ProviderError("Couldn't reach Slack")
     if not body.get("ok"):
+        _count_error("slack", method)
         hint = " (invite the app to the channel with /invite)" if body.get("error") == "not_in_channel" else ""
         raise ProviderError(f"Slack: {str(body.get('error') or 'error')[:60]}{hint}")
     return body
