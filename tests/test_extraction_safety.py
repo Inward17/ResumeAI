@@ -156,7 +156,9 @@ TWO_COLUMN = [("rect", 0, 0, 190, 792, (30, 50, 90)),
               (20, 690, "Skills: Python, SQL", 9, WHITE),
               (210, 740, "Experience", 14, BLACK), (210, 720, "Data engineer at Acme Corp, 2021 to 2024", 10, BLACK),
               (210, 705, "Built ETL pipelines in Airflow", 10, GREY),
-              (400, 740, "Education", 14, BLACK), (400, 720, "B.E. Pune University", 10, BLACK)]
+              # Below the experience block: at x=400 the long experience line (wider in Linux's
+              # DejaVu Sans than in Windows' Arial) overlapped this column and pdfium interleaved them
+              (210, 660, "Education", 14, BLACK), (210, 640, "B.E. Pune University", 10, BLACK)]
 
 
 @pytest.mark.skipif(_FONT is None, reason="no TrueType font on this machine to embed")
