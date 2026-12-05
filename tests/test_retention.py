@@ -192,6 +192,84 @@ class TestAnonymise:
         assert "cover_letter" in await mock_db.applications.find_one({"job_id": other})
 
 
+class TestRaces:
+    """The run acts on a snapshot; a recruiter may change the candidate (or the policy) in between."""
+
+    @pytest.mark.parametrize("action", ["delete", "anonymise"])
+    @pytest.mark.parametrize("when", ["after_scan", "after_recheck"])
+    async def test_status_change_after_the_scan_wins(self, client, mock_db, owned_job_id, monkeypatch, action, when):
+        from app.services import retention
+        from app.services.status_history import set_status
+        org_id = await org_of(client, mock_db)
+        await set_policy(mock_db, org_id, action=action)
+        await add(mock_db, owned_job_id, "c1", org_id)
+
+        name = "due_applications" if when == "after_scan" else "_still_due"
+        real = getattr(retention, name)
+
+        async def then_reopen(*args, **kwargs):
+            out = await real(*args, **kwargs)
+            await set_status(owned_job_id, "c1", "Under Review", "recruiter")  # reopened
+            return out
+
+        monkeypatch.setattr(retention, name, then_reopen)
+        counts = await retention.run_once(NOW, 3600)
+        assert counts[org_id]["skipped"] == 1 and counts[org_id]["removed"] == counts[org_id]["anonymised"] == 0
+        app = await mock_db.applications.find_one({"candidate_id": "c1"})
+        assert app["status"] == "Under Review" and "anonymized_at" not in app and app["cover_letter"]
+        assert await mock_db.evaluations.count_documents({"candidate_id": "c1"}) == 1
+        assert (await mock_db.candidates.find_one({"candidate_id": "c1"}))["parsed"]["personal_info"]["email"]
+
+    async def test_policy_change_after_the_scan_wins(self, client, mock_db, owned_job_id, monkeypatch):
+        from app.services import retention
+        org_id = await org_of(client, mock_db)
+        await set_policy(mock_db, org_id)
+        await add(mock_db, owned_job_id, "c1", org_id)
+        real = retention.due_applications
+
+        async def then_change_policy(*args, **kwargs):
+            out = await real(*args, **kwargs)
+            await set_policy(mock_db, org_id, months=24)  # not due any more
+            return out
+
+        monkeypatch.setattr(retention, "due_applications", then_change_policy)
+        assert (await retention.run_once(NOW, 3600))[org_id]["skipped"] == 1
+        assert await mock_db.applications.count_documents({}) == 1
+
+
+class TestInterruptedAnonymise:
+    async def test_pending_until_cleanup_succeeds_then_retried(self, client, mock_db, owned_job_id, resumes_dir, monkeypatch):
+        from app.services.retention import ANONYMISED_NAME, run_once
+        org_id = await org_of(client, mock_db)
+        await set_policy(mock_db, org_id, action="anonymise")
+        await add(mock_db, owned_job_id, "c1", org_id, files_dir=resumes_dir)
+        stuck = os.path.join(resumes_dir, "c1_cv.pdf")
+        real_remove = os.remove
+
+        def failing_remove(path, *a, **kw):
+            if os.path.abspath(path) == os.path.abspath(stuck):
+                raise PermissionError("in use")
+            return real_remove(path, *a, **kw)
+
+        monkeypatch.setattr(os, "remove", failing_remove)
+        assert (await run_once(NOW, 3600))[org_id] == {"removed": 0, "anonymised": 0, "skipped": 0, "failed": 1}
+        app = await mock_db.applications.find_one({"candidate_id": "c1"})
+        assert "anonymized_at" not in app and app["anonymize_pending"]  # not treated as done
+        assert "cover_letter" not in app  # what could be cleaned is
+        cand = await mock_db.candidates.find_one({"candidate_id": "c1"})
+        assert cand["filename"] == "c1_cv.pdf" and "anonymized_at" not in cand  # kept for the retry
+        assert os.path.exists(stuck)
+
+        monkeypatch.setattr(os, "remove", real_remove)
+        assert (await run_once(NOW + timedelta(hours=2), 3600))[org_id]["anonymised"] == 1
+        app = await mock_db.applications.find_one({"candidate_id": "c1"})
+        assert app["anonymized_at"] and "anonymize_pending" not in app
+        assert app["status"] == "Rejected" and len(app["status_history"]) == 2
+        cand = await mock_db.candidates.find_one({"candidate_id": "c1"})
+        assert cand["parsed"] == {"personal_info": {"full_name": ANONYMISED_NAME}} and "filename" not in cand
+        assert not os.path.exists(stuck)
+
+
 class TestPolicyApi:
     async def test_managers_only_and_validation(self, client, mock_db):
         await _workspace(client, mock_db)

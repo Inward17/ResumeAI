@@ -976,8 +976,11 @@ async def delete_candidate(job_id: str, candidate_id: str, job: dict = Depends(r
     return await remove_candidate(job_id, candidate_id, job.get("org_id"))
 
 
-async def remove_candidate(job_id: str, candidate_id: str, org_id: str | None) -> dict:
-    """The removal behind DELETE .../candidates/{id}; retention policies (app.services.retention) use it too."""
+async def remove_candidate(job_id: str, candidate_id: str, org_id: str | None, expect: dict | None = None) -> dict:
+    """The removal behind DELETE .../candidates/{id}; retention policies (app.services.retention) use it too.
+
+    ``expect``: extra conditions the application must still meet (retention's revision); 409 if it doesn't.
+    """
     pair = {"job_id": job_id, "candidate_id": candidate_id}
     if await db.tasks.find_one(_tasks_of(candidate_id, job_id=job_id, status={"$in": _IN_FLIGHT}), {"_id": 1}):
         raise HTTPException(409, "This resume is still being screened. Try again when it has finished.")
@@ -992,7 +995,9 @@ async def remove_candidate(job_id: str, candidate_id: str, org_id: str | None) -
 
     # The application first: the candidate leaves the pipeline, and routes that write
     # evaluations, scorecards or letters check for it
-    removed = {"applications": (await db.applications.delete_one(pair)).deleted_count}
+    removed = {"applications": (await db.applications.delete_one({**pair, **(expect or {})})).deleted_count}
+    if expect and not removed["applications"]:
+        raise HTTPException(409, "This candidate changed since the retention check.")
     removed["evaluations"] = (await db.evaluations.delete_many(pair)).deleted_count
     removed["scorecards"] = (await db.scorecards.delete_many(pair)).deleted_count
     # Past and cancelled interviews; upcoming ones were refused above

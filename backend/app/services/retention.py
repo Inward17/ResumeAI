@@ -12,6 +12,13 @@ Off by default. The policy lives on ``orgs.retention``.
 Applications still being screened or with an upcoming interview are skipped and tried
 again on the next run, like a manual removal (409).
 
+A run acts on a snapshot, so before acting on an application it re-reads it and re-checks
+the current policy (``_still_due``), and the destructive write is conditional on the same
+revision (status and updated_at, which every status change sets): a candidate reopened or
+moved meanwhile is skipped. Anonymising marks the application ``anonymize_pending`` first and
+sets ``anonymized_at`` only once every related record and file is clean, so an interrupted
+cleanup is retried by the next run.
+
 Every API process runs ``run_forever``; a lease document in ``locks`` makes sure only
 one of them does a run in each interval (see ``take_lease``).
 """
@@ -112,6 +119,45 @@ async def preview(org_id: str, policy: dict, now: datetime | None = None) -> dic
             "skipped": len(skipped), "action": policy["action"]}
 
 
+def revision(app: dict) -> dict:
+    """Filter matching the application only while it is as it was read: every status change sets updated_at."""
+    return {"_id": app["_id"], "status": app.get("status"), "updated_at": app.get("updated_at")}
+
+
+async def _still_due(app: dict, org_id: str, action: str, now: datetime) -> dict | None:
+    """The revision filter if the application is unchanged since the scan and still due under the current policy."""
+    current = await db.applications.find_one(revision(app), {"status": 1, "status_history": 1, "updated_at": 1,
+                                                             "application_date": 1, "anonymized_at": 1})
+    if not current or len(current.get("status_history") or []) != len(app.get("status_history") or []):
+        return None
+    d = due(current, await policy_for(org_id))
+    return revision(app) if d and d["action"] == action and d["due_at"] <= now else None
+
+
+async def _delete_files(filenames) -> bool:
+    """Delete stored resume files; True when every one is gone (a missing file counts)."""
+    from app.routes import resume
+    ok = True
+    for name in dict.fromkeys(f for f in filenames if f):
+        try:
+            await asyncio.to_thread(os.remove, os.path.join(resume.RESUMES_DIR, os.path.basename(name)))
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            logger.warning("Retention could not delete a stored resume file: %s", type(e).__name__)
+            ok = False
+    return ok
+
+
+async def _scrub_task_files(query: dict) -> bool:
+    """Delete the tasks' files, then forget their names; names stay (for the retry) while a file can't be deleted."""
+    names = [t.get("filename") async for t in db.tasks.find(query, {"filename": 1})]
+    if not await _delete_files(names):
+        return False
+    await db.tasks.update_many(query, {"$unset": {"filename": "", "original_filename": "", "cover_letter_text": ""}})
+    return True
+
+
 def _pick(doc: dict, keys) -> dict:
     return {k: doc[k] for k in keys if k in doc}
 
@@ -139,8 +185,15 @@ def anonymised_verification(v: dict, now: datetime) -> dict:
     }
 
 
-async def anonymise_candidate(job_id: str, candidate_id: str, org_id: str | None) -> dict:
-    """Strip personal data from one application; from the candidate too once none of their applications needs it."""
+class CleanupIncomplete(Exception):
+    """Some personal data couldn't be removed yet; the application stays pending and the next run retries."""
+
+
+async def anonymise_candidate(job_id: str, candidate_id: str, org_id: str | None, expect: dict | None = None) -> dict:
+    """Strip personal data from one application; from the candidate too once none of their applications needs it.
+
+    ``expect``: the revision the caller checked (``revision``); 409 if the application changed since.
+    """
     from app.routes import resume
     if await blocked(job_id, candidate_id):
         raise HTTPException(409, "Still being screened or has an upcoming interview")
@@ -151,38 +204,47 @@ async def anonymise_candidate(job_id: str, candidate_id: str, org_id: str | None
     if await resume._upcoming_interview(job_id, candidate_id):
         raise HTTPException(409, "Has an upcoming interview")
     now = datetime.utcnow()
-    app = await db.applications.find_one(pair)
+    app = await db.applications.find_one({**pair, **(expect or {})})
     if not app:
+        if expect:
+            raise HTTPException(409, "Changed since the retention check")
         raise HTTPException(404, "Candidate not found")
-    await db.applications.replace_one({"_id": app["_id"]}, {
-        **_pick(app, _APP_KEEP), "score_details": _pick(app.get("score_details") or {}, _SCORE_KEEP), "anonymized_at": now})
+    # Conditional on the revision just read, so a status change in between wins. Pending until
+    # everything below is clean; status and updated_at are kept, so a retry still matches.
+    replaced = await db.applications.replace_one(revision(app), {
+        **_pick(app, _APP_KEEP), "score_details": _pick(app.get("score_details") or {}, _SCORE_KEEP),
+        "anonymize_pending": app.get("anonymize_pending") or now})
+    if not replaced.matched_count:
+        raise HTTPException(409, "Changed since the retention check")
     async for e in db.evaluations.find(pair):
         await db.evaluations.replace_one({"_id": e["_id"]}, {**_pick(e, _EVAL_KEEP), "anonymized_at": now})
     async for c in db.scorecards.find(pair):
         ratings = [_pick(r, ("competency_id", "rating")) for r in c.get("ratings") or [] if isinstance(r, dict)]
         await db.scorecards.replace_one({"_id": c["_id"]}, {**_pick(c, _CARD_KEEP), "ratings": ratings, "anonymized_at": now})
     await db.interviews.delete_many(pair)  # past and cancelled; upcoming ones were refused above
-    tasks = resume._tasks_of(candidate_id, job_id=job_id)
-    await resume.delete_task_files(tasks)
-    await db.tasks.update_many(tasks, {"$unset": {"filename": "", "original_filename": "", "cover_letter_text": ""}})
+    clean = await _scrub_task_files(resume._tasks_of(candidate_id, job_id=job_id))
 
-    # The person: once every application of theirs is anonymised and nothing is screening them
+    # The person: once every other application of theirs is anonymised and nothing is screening them
     candidate = await db.candidates.find_one({"candidate_id": candidate_id})
     person = bool(
         candidate and candidate.get("org_id") in (org_id, None)
-        and not await db.applications.find_one({"candidate_id": candidate_id, "anonymized_at": None}, {"_id": 1})
+        and not await db.applications.find_one(
+            {"candidate_id": candidate_id, "anonymized_at": None, "_id": {"$ne": app["_id"]}}, {"_id": 1})
         and not await db.tasks.find_one(resume._tasks_of(candidate_id, status={"$in": resume._IN_FLIGHT}), {"_id": 1})
     )
     if person:
-        await asyncio.to_thread(resume._remove_stored_file, candidate.get("filename"))
-        others = resume._tasks_of(candidate_id)
-        await resume.delete_task_files(others)
-        await db.tasks.update_many(others, {"$unset": {"filename": "", "original_filename": "", "cover_letter_text": ""}})
-        await db.candidates.replace_one({"_id": candidate["_id"]}, {
-            **_pick(candidate, ("_id", "candidate_id", "org_id", "owner_uid", "uploaded_at")),
-            "parsed": {"personal_info": {"full_name": ANONYMISED_NAME}}, "anonymized_at": now})
-        async for v in db.verification_data.find({"$or": [{"candidateId": candidate_id}, {"candidate_id": candidate_id}]}):
+        clean &= await _delete_files([candidate.get("filename")])
+        clean &= await _scrub_task_files(resume._tasks_of(candidate_id))
+        async for v in db.verification_data.find({"$or": [{"candidateId": candidate_id}, {"candidate_id": candidate_id}],
+                                                  "anonymized_at": None}):  # a retry skips the ones already done
             await db.verification_data.replace_one({"_id": v["_id"]}, anonymised_verification(v, now))
+        if clean:  # last: the candidate keeps its file name for the retry until the file is gone
+            await db.candidates.replace_one({"_id": candidate["_id"]}, {
+                **_pick(candidate, ("_id", "candidate_id", "org_id", "owner_uid", "uploaded_at")),
+                "parsed": {"personal_info": {"full_name": ANONYMISED_NAME}}, "anonymized_at": now})
+    if not clean:
+        raise CleanupIncomplete(f"{candidate_id} in job {job_id}")
+    await db.applications.update_one({"_id": app["_id"]}, {"$set": {"anonymized_at": now}, "$unset": {"anonymize_pending": ""}})
     return {"status": "anonymised", "candidate_anonymised": person}
 
 
@@ -192,11 +254,16 @@ async def apply_policy(org_id: str, policy: dict, now: datetime) -> dict:
     for app in await due_applications(org_id, policy, now):
         job_id, cid = app["job_id"], app["candidate_id"]
         try:
+            # The scan is a snapshot: act only if the application and the policy still say so
+            expect = await _still_due(app, org_id, policy["action"], now)
+            if not expect:
+                counts["skipped"] += 1
+                continue
             if policy["action"] == "delete":
-                await resume.remove_candidate(job_id, cid, org_id)
+                await resume.remove_candidate(job_id, cid, org_id, expect=expect)
                 counts["removed"] += 1
             else:
-                await anonymise_candidate(job_id, cid, org_id)
+                await anonymise_candidate(job_id, cid, org_id, expect=expect)
                 counts["anonymised"] += 1
         except HTTPException as exc:
             counts["skipped" if exc.status_code == 409 else "failed"] += 1
