@@ -58,7 +58,7 @@ RESUME_WORKERS=0 uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2
 RESUME_WORKERS=8 python -m app.worker
 ```
 
-Uploaded files are stored in MongoDB until processed (`RESUMES_DIR` is only a local cache), so the API and the workers can run on different machines with nothing shared but the database.
+Uploaded files are stored in MongoDB until processed (workers use a temporary copy, removed after each task), so the API and the workers can run on different machines with nothing shared but the database.
 
 ---
 

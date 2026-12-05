@@ -1,6 +1,7 @@
 """Several backend instances sharing one database: uploads, rate limits, provider keys, task claims."""
 import asyncio
 import os
+import tempfile
 from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -15,49 +16,125 @@ PDF = b"%PDF-1.4 fictional resume"
 
 # ── Uploaded files ───────────────────────────────────────────────────────
 class TestUploadStore:
-    async def test_another_instance_reads_the_upload_from_the_database(self, mock_db, tmp_path):
-        a, b = tmp_path / "a", tmp_path / "b"
-        a.mkdir(), b.mkdir()
-        await upload_store.save("t1_cv.pdf", PDF, str(a))
-        assert (a / "t1_cv.pdf").read_bytes() == PDF
+    @pytest.fixture
+    def hosts(self, tmp_path, monkeypatch):
+        """Separate disks for two instances, and a temp dir we can inspect for leftovers."""
+        a, b, tmp = tmp_path / "host_a", tmp_path / "host_b", tmp_path / "tmp"
+        for d in (a, b, tmp):
+            d.mkdir()
+        monkeypatch.setattr(tempfile, "tempdir", str(tmp))
+        return a, b, tmp
+
+    @staticmethod
+    def _files(*dirs):
+        return [p for d in dirs for p in d.rglob("*")]
+
+    async def test_upload_is_kept_only_in_the_database(self, mock_db, hosts):
+        a, b, tmp = hosts
+        await upload_store.save("t1_cv.pdf", PDF)
         assert (await mock_db.upload_files.find_one({"_id": "t1_cv.pdf"}))["expires_at"] > datetime.utcnow()
-        path = await upload_store.fetch("t1_cv.pdf", str(b))  # empty disk: e.g. after a redeploy
-        assert open(path, "rb").read() == PDF
+        async with upload_store.local_copy("t1_cv.pdf", str(b)) as path:  # another instance, empty disk
+            assert open(path, "rb").read() == PDF
+        assert self._files(a, b, tmp) == []
+
+    async def test_temporary_copy_is_removed_when_the_block_raises(self, mock_db, hosts):
+        a, b, tmp = hosts
+        await upload_store.save("t1_cv.pdf", PDF)
+        with pytest.raises(RuntimeError):
+            async with upload_store.local_copy("t1_cv.pdf", str(b)) as path:
+                assert os.path.exists(path)
+                raise RuntimeError("parser crashed")
+        assert self._files(tmp) == []
+        assert await mock_db.upload_files.count_documents({}) == 1  # kept for the retry
 
     async def test_file_saved_on_disk_before_the_change_is_still_found(self, mock_db, tmp_path):
         (tmp_path / "old.pdf").write_bytes(PDF)
-        assert await upload_store.fetch("old.pdf", str(tmp_path)) == os.path.join(str(tmp_path), "old.pdf")
+        async with upload_store.local_copy("old.pdf", str(tmp_path)) as path:
+            assert path == os.path.join(str(tmp_path), "old.pdf")
+        await upload_store.delete("old.pdf", str(tmp_path))
+        assert not (tmp_path / "old.pdf").exists()
 
     async def test_missing_everywhere(self, mock_db, tmp_path):
-        with pytest.raises(FileNotFoundError):
-            await upload_store.fetch("gone.pdf", str(tmp_path))
+        with pytest.raises(upload_store.UploadMissing):
+            async with upload_store.local_copy("gone.pdf", str(tmp_path)):
+                pass
 
-    async def test_delete_removes_both_copies(self, mock_db, tmp_path):
-        await upload_store.save("t1_cv.pdf", PDF, str(tmp_path))
+    async def test_delete_is_idempotent(self, mock_db, tmp_path):
+        await upload_store.save("t1_cv.pdf", PDF)
         await upload_store.delete("t1_cv.pdf", str(tmp_path))
         await upload_store.delete("t1_cv.pdf", str(tmp_path))  # twice is fine
-        assert await mock_db.upload_files.count_documents({}) == 0 and not (tmp_path / "t1_cv.pdf").exists()
+        assert await mock_db.upload_files.count_documents({}) == 0
 
-    async def test_upload_route_stores_files_in_the_database(self, client, mock_db, owned_job_id):
+    async def test_upload_route_stores_files_in_the_database(self, client, mock_db, owned_job_id, hosts):
+        from app.routes import resume
+        a, b, tmp = hosts
         files = [("files", (f"r{i}.pdf", PDF, "application/pdf")) for i in range(2)]
-        saved = (await client.post(f"/api/v1/jobs/{owned_job_id}/upload", files=files)).json()["saved"]
+        with patch.object(resume, "RESUMES_DIR", str(a)):
+            saved = (await client.post(f"/api/v1/jobs/{owned_job_id}/upload", files=files)).json()["saved"]
         stored = {d["_id"] async for d in mock_db.upload_files.find()}
         assert stored == {s["stored_as"] for s in saved}
+        assert self._files(a, tmp) == []  # nothing on the upload host's disk
 
-    async def test_task_runs_on_an_instance_without_the_file_on_disk(self, mock_db, tmp_path, owned_job_id):
+    async def test_task_runs_on_an_instance_without_the_file_on_disk(self, mock_db, hosts, owned_job_id):
         from app.routes import resume
+        a, b, tmp = hosts
         await mock_db.upload_files.insert_one({"_id": "t1_cv.pdf", "data": PDF})
         seen = {}
 
         async def prepare(task, path):
             seen["content"] = open(path, "rb").read()
             return {"kind": "cover_letter"}
-        with patch.object(resume.cover_letter_service, "prepare_upload", prepare), \
+        with patch.object(resume, "RESUMES_DIR", str(b)), \
+                patch.object(resume.cover_letter_service, "prepare_upload", prepare), \
                 patch.object(resume.cover_letter_service, "after_resume", AsyncMock()):
             await resume.process_resume_task({"job_id": owned_job_id, "filename": "t1_cv.pdf", "task_id": "t1"})
         assert seen["content"] == PDF
-        # A cover letter keeps its text on the task; the file is gone from both places
-        assert await mock_db.upload_files.count_documents({}) == 0 and not (tmp_path / "t1_cv.pdf").exists()
+        # A cover letter keeps its text on the task; the file is gone from the database and every disk
+        assert await mock_db.upload_files.count_documents({}) == 0 and self._files(a, b, tmp) == []
+
+    @pytest.mark.parametrize("outcome", ["success", "parse_failure", "exception"])
+    async def test_upload_process_erase_leaves_no_copy_on_any_host(self, client, mock_db, owned_job_id, hosts,
+                                                                   outcome):
+        """Upload on host A, process on host B, delete the job: no file is left anywhere."""
+        from app.routes import resume
+        a, b, tmp = hosts
+        content = b"" if outcome == "parse_failure" else b"Jane Example, Python developer"
+        with patch.object(resume, "RESUMES_DIR", str(a)):
+            saved = (await client.post(f"/api/v1/jobs/{owned_job_id}/upload",
+                                       files=[("files", ("cv.txt", content or b" ", "text/plain"))])).json()["saved"]
+        name = saved[0]["stored_as"]
+        if outcome == "parse_failure":  # an empty file: text extraction fails and the task is marked failed
+            await mock_db.upload_files.update_one({"_id": name}, {"$set": {"data": b""}})
+        task = await mock_db.tasks.find_one({"filename": name})
+        seen = {}
+
+        async def parse_ok(*args, path=None, **kw):
+            seen["path"] = path
+            assert os.path.exists(path)
+            if outcome == "exception":
+                raise RuntimeError("worker crashed mid-task")
+            await resume.remove_stored_file(args[0])
+
+        prepare = AsyncMock(return_value={"kind": "resume", "resume_text": None, "letter_text": None})
+        with patch.object(resume, "RESUMES_DIR", str(b)), \
+                patch.object(resume.cover_letter_service, "prepare_upload", prepare), \
+                patch.object(resume.cover_letter_service, "after_resume", AsyncMock()), \
+                patch.object(resume, "_run_unified_verification", AsyncMock()):
+            if outcome == "parse_failure":
+                await resume.process_resume_task(task)
+                assert (await mock_db.tasks.find_one({"task_id": task["task_id"]}))["status"] == "failed"
+            else:
+                with patch.object(resume, "_parse_and_verify", parse_ok):
+                    if outcome == "exception":
+                        with pytest.raises(RuntimeError):
+                            await resume.process_resume_task(task)
+                    else:
+                        await resume.process_resume_task(task)
+                assert seen["path"].startswith(str(tmp))
+        assert self._files(a, b, tmp) == []
+        assert (await client.delete(f"/api/jobs/{owned_job_id}")).status_code == 200
+        assert await mock_db.upload_files.count_documents({}) == 0
+        assert self._files(a, b, tmp) == []
 
     async def test_task_whose_file_was_lost_fails_clearly(self, mock_db, owned_job_id):
         from app.routes import resume
@@ -69,8 +146,8 @@ class TestUploadStore:
         assert task["status"] == "failed" and "Re-upload" in task["error"]
         prepare.assert_not_called()
 
-    async def test_deleting_the_job_removes_stored_files(self, client, mock_db, owned_job_id, tmp_path):
-        await upload_store.save("t1_cv.pdf", PDF, str(tmp_path))
+    async def test_deleting_the_job_removes_stored_files(self, client, mock_db, owned_job_id):
+        await upload_store.save("t1_cv.pdf", PDF)
         await mock_db.tasks.insert_one({"task_id": "t1", "job_id": owned_job_id, "status": "queued", "filename": "t1_cv.pdf"})
         assert (await client.delete(f"/api/jobs/{owned_job_id}")).status_code == 200
         assert await mock_db.upload_files.count_documents({}) == 0

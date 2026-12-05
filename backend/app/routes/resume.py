@@ -262,15 +262,16 @@ def _read_bytes(path: str) -> bytes:
 
 
 async def _parse_and_store(filename: str, task_id: str, owner_uid: str | None = None, org_id: str | None = None,
-                           text: str | None = None) -> str:
+                           text: str | None = None, path: str | None = None) -> str:
     """Background task to parse resume and store in candidates collection. Returns the resolved candidate ID.
 
     org_id is the workspace of the job the resume was uploaded to; duplicates are matched within it.
     text, when given, is the resume part of a combined cover letter + resume PDF.
+    path is the worker's temporary copy of the upload; without it the file is read from RESUMES_DIR.
     """
     candidate_id = task_id
     try:
-        filepath = os.path.join(RESUMES_DIR, filename)
+        filepath = path or os.path.join(RESUMES_DIR, filename)
         
         # Open and read in a thread to avoid blocking the event loop
         content = await asyncio.to_thread(_read_bytes, filepath)
@@ -764,7 +765,8 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
 
 
 async def _parse_and_verify(filename: str, task_id: str, job_id: str, owner_uid: str | None = None,
-                            resolved_candidate_id: str | None = None, text: str | None = None):
+                            resolved_candidate_id: str | None = None, text: str | None = None,
+                            path: str | None = None):
     """Combined background task: parse resume, then run verification"""
     # A task re-queued after a crash during verification was already parsed and its file deleted
     if resolved_candidate_id:
@@ -775,7 +777,7 @@ async def _parse_and_verify(filename: str, task_id: str, job_id: str, owner_uid:
         except Exception:
             job = None
         real_candidate_id = await _parse_and_store(filename, task_id, owner_uid, (job or {}).get("org_id"),
-                                                   **({"text": text} if text is not None else {}))
+                                                   **({"text": text} if text is not None else {}), path=path)
     # The candidate is stored (or the parse failed for good): the file isn't needed any more.
     # Not in a finally, so a cancelled task keeps its file for the retry.
     await remove_stored_file(filename)
@@ -804,25 +806,27 @@ async def process_resume_task(task: dict):
         # A retried task was already classified and parsed, and its file is gone.
         # ponytail: a letter split from a combined PDF is lost on that rare retry;
         # store letter_text on the task if it ever matters.
-        doc = {"kind": "resume", "resume_text": None, "letter_text": None}
-    else:
-        # Uploads live in the database, so any instance can run the task (app.services.upload_store)
-        try:
-            path = await upload_store.fetch(task["filename"], RESUMES_DIR)
-        except FileNotFoundError:
-            await db.tasks.update_one({"task_id": task["task_id"]}, {"$set": {
-                "status": "failed", "completed_at": datetime.utcnow(),
-                "error": "The uploaded file is no longer available (the server restarted before it was processed). "
-                         "Re-upload this resume."}})
-            return
-        doc = await cover_letter_service.prepare_upload(task, path)
-    if doc["kind"] == "cover_letter":
-        await remove_stored_file(task["filename"])  # the letter text is on the task
+        await _parse_and_verify(task["filename"], task["task_id"], task["job_id"], task.get("owner_uid"), resolved)
         await cover_letter_service.after_resume(task, None)
         return
-    split = {"text": doc["resume_text"]} if doc["resume_text"] else {}
-    await _parse_and_verify(task["filename"], task["task_id"], task["job_id"], task.get("owner_uid"),
-                            resolved, **split)
+    # Uploads live in the database, so any instance can run the task; the local copy is
+    # temporary and removed when this block ends (app.services.upload_store)
+    try:
+        async with upload_store.local_copy(task["filename"], RESUMES_DIR) as path:
+            doc = await cover_letter_service.prepare_upload(task, path)
+            if doc["kind"] == "cover_letter":
+                await remove_stored_file(task["filename"])  # the letter text is on the task
+                await cover_letter_service.after_resume(task, None)
+                return
+            split = {"text": doc["resume_text"]} if doc["resume_text"] else {}
+            await _parse_and_verify(task["filename"], task["task_id"], task["job_id"], task.get("owner_uid"),
+                                    path=path, **split)
+    except upload_store.UploadMissing:
+        await db.tasks.update_one({"task_id": task["task_id"]}, {"$set": {
+            "status": "failed", "completed_at": datetime.utcnow(),
+            "error": "The uploaded file is no longer available (the server restarted before it was processed). "
+                     "Re-upload this resume."}})
+        return
     await cover_letter_service.after_resume(task, doc["letter_text"])
 
 
@@ -863,9 +867,9 @@ async def upload_resumes(
         candidate_id = str(uuid.uuid4())
         safe_name = os.path.basename(file.filename)
         unique_name = f"{candidate_id}_{safe_name}"
-        # In the database (any instance can process it), and on this instance's disk as a cache
+        # In the database only, so any instance can process it and deleting it there deletes it everywhere
         content = await file.read()
-        await upload_store.save(unique_name, content, RESUMES_DIR)
+        await upload_store.save(unique_name, content)
         
         tasks.append({
             "task_id": candidate_id,

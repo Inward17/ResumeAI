@@ -96,7 +96,7 @@ Indexes for every hot query are created at startup (`database.ensure_indexes`).
 | `app/mcp_server.py` | MCP endpoint at `/mcp` for AI assistants, API-key auth ([MCP.md](MCP.md)) |
 | `app/routes/scorecard_routes.py`, `app/services/scorecards.py` | Interview scorecards: template, submissions, independent review, evidence summary |
 | `app/services/task_queue.py` | Durable MongoDB queue |
-| `app/services/upload_store.py` | Uploaded files in MongoDB, with `RESUMES_DIR` as a local cache |
+| `app/services/upload_store.py` | Uploaded files in MongoDB; workers read them through a temporary copy removed after each task (`RESUMES_DIR` only for files saved before) |
 | `app/services/parser.py` | Gemini / langextract resume parsing |
 | `app/services/unified_verification.py` | Runs and merges GitHub, LinkedIn and web verification |
 | `app/services/github_services_v2/` | 15-step GitHub authenticity pipeline (matching, code/README similarity, behaviour, signal fusion) |

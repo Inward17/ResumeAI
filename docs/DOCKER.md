@@ -22,7 +22,7 @@
 |---|---|---|
 | `PORT` (backend) | `8000` | The image defaults to 7860 for Hugging Face. |
 | `CORS_ORIGINS`, `APP_URL` | `http://localhost:3000` | Where the browser loads the app. Override them in your shell or the `--env-file` when you serve on another address. |
-| `RESUMES_DIR` (backend) | `/home/user/resumes` | The `resumes` volume, a local cache of uploads (the copy that counts is in MongoDB). Overrides `RESUMES_DIR=resumes` copied from `.env.example`. |
+| `RESUMES_DIR` (backend) | `/home/user/resumes` | The `resumes` volume. Uploads are kept only in MongoDB; this holds files saved before that change, until processed. Overrides `RESUMES_DIR=resumes` copied from `.env.example`. |
 | `RESUME_WORKERS` (backend) | `${API_RESUME_WORKERS:-8}` | Resume-processing slots in the API process. Set `API_RESUME_WORKERS=0` with the worker profile (below). |
 | `VITE_API_URL` | `http://localhost:8000` | Unless your env file sets it. |
 
@@ -72,7 +72,7 @@ There's no model-cache volume any more: a volume mounted over `/home/user/.cache
 
 ## Data
 
-- Uploaded resumes: stored in MongoDB (`upload_files`) until processed, then deleted. The `resumes` volume is only a local cache; losing it loses nothing.
+- Uploaded resumes: stored in MongoDB (`upload_files`) until processed, then deleted. Workers use a temporary copy while processing and remove it afterwards; the `resumes` volume only holds files saved before that change.
 
 `docker compose down` keeps the volumes; `docker compose down -v` deletes them.
 
