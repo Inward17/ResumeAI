@@ -32,6 +32,9 @@ export const revokeApiKey = (id) => call(`/api/org/api-keys/${id}`, send('DELETE
 
 export const getUsage = (refresh = false) => call(`/api/org/usage${refresh ? '?refresh=true' : ''}`);
 
+// Operators only: 404 when GRAFANA_URL is unset, 403 for everyone not in OBSERVABILITY_ADMIN_EMAILS
+export const getObservabilityConfig = () => call('/api/observability/config');
+
 // AI usage and integrations return camelCase (feature names too: interviewQuestions, factChecker, ...)
 export const camelize = (v) => {
     if (Array.isArray(v)) return v.map(camelize);

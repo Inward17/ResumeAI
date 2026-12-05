@@ -93,16 +93,46 @@ Telemetry may hold ids (job, candidate, task, workspace), counts, statuses, prov
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.observability.yml --env-file frontend/.env up --build
 # with the worker split:
-API_RESUME_WORKERS=0 docker compose -f docker-compose.yml -f docker-compose.observability.yml --env-file frontend/.env --profile worker up --build
+docker compose -f docker-compose.yml -f docker-compose.worker.yml -f docker-compose.observability.yml -f docker-compose.observability.worker.yml --env-file frontend/.env up --build
 ```
 
-Open Grafana at http://localhost:3300 (admin / admin). Then:
+Open Grafana at http://localhost:3300. It opens on the **ResumeAI** dashboard (read-only without signing in; admin / admin to edit). Only this dashboard and the Prometheus, Tempo and Loki data sources are loaded: the image's sample JVM/RED dashboards and Pyroscope are replaced by the files in `observability/grafana/`.
+
+The dashboard, top to bottom (each panel's (i) icon explains it):
+
+| Row | Panels |
+|---|---|
+| Overview | requests per minute, server error % (5xx), p95 response time, requests in progress; requests by status class; p95 by route |
+| Screening queue | waiting, being processed, finished, failed; queue over time; finished tasks by outcome; time per resume (p95, median) |
+| AI and outside services | AI calls, AI failure %, verification failure %, calendar/mail/Slack errors; AI calls by provider; AI p95; verification checks by source; requests refused by quota or rate limit; integration errors by provider |
+| Database | MongoDB p95 by command; commands per minute (failed ones apart) |
+| Browser errors | count; by kind and error type |
+| Recent warnings and errors | Loki log lines at warning or above, each linked to its trace (needs `OTEL_LOGS_EXPORTER=otlp`) |
+| Slow or failed requests | Tempo traces that errored or took over 1 s |
+
+Panels say what an empty result means ("No AI calls in this time range", "Backend not reporting"). To change the dashboard, edit `observability/grafana/dashboards/resumeai.json` (or edit in Grafana as admin, then *Export > JSON* into that file); Grafana reloads the file within a minute.
+
+For ad-hoc questions:
 
 - **Explore > Tempo**: search service `resumeai-backend`; open an upload request to see its resume tasks under it.
 - **Explore > Prometheus**: e.g. `sum by (http_route) (rate(http_server_request_duration_seconds_count[5m]))`.
 - **Explore > Loki**: `{service_name="resumeai-backend"}` (the override turns log export on).
 
 A backend run outside Docker can use the same container: start only it (`docker compose -f docker-compose.yml -f docker-compose.observability.yml up lgtm`) and set `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318`. The stack keeps data only while the container exists.
+
+## Dashboard in Settings
+
+The app can show the dashboard under **Settings > Observability** (an iframe in Grafana's kiosk mode, following the app's light/dark theme, with time range buttons and links to Grafana, logs and traces). It is for the people who run the service: the data covers every workspace and logs can quote candidate data, so workspace owners and admins do not see it.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `GRAFANA_URL` | unset | Grafana base URL as the browser reaches it, e.g. `http://localhost:3300`. Unset: no tab, `GET /api/observability/config` returns 404. |
+| `OBSERVABILITY_ADMIN_EMAILS` | empty | Comma-separated emails that see the tab. Must be verified sign-ins; API keys never qualify. Empty: nobody (except the local `AUTH_DISABLED` dev user). Everyone else gets 403. |
+
+**The gate only hides the tab.** The iframe loads Grafana directly in the browser, so Grafana decides who sees the data:
+
+- The local compose file turns on anonymous read-only access (`GF_AUTH_ANONYMOUS_ENABLED`, role Viewer, `GF_USERS_VIEWERS_CAN_EDIT` so Explore works without saving) and embedding (`GF_SECURITY_ALLOW_EMBEDDING`), with the ports bound to 127.0.0.1. Never use those settings on a reachable Grafana.
+- A deployed Grafana (Grafana Cloud or your own) must require its own login. Embedding then needs `allow_embedding = true` and a session cookie the iframe can send (Grafana on the same site as the app, or `cookie_samesite = none` over HTTPS); otherwise use the "Open in Grafana" link.
 
 ## Hosted backends (free tiers)
 

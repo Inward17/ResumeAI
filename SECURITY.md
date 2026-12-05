@@ -76,6 +76,7 @@ Resumes, and everything fetched about a candidate (GitHub repositories, READMEs,
 - Candidate data sent to a new third-party service, or stored in new browser storage, needs a stated reason in the pull request.
 - Test data and fixtures must be fictional (`example.com` addresses).
 - Telemetry (`app/telemetry.py`, [OBSERVABILITY.md](docs/OBSERVABILITY.md#privacy-rules)) carries ids, counts, statuses and error types only: never names, emails, resume text, file names, prompts, query strings, URL paths of outgoing calls, exception messages or database statements. Log export to the telemetry backend stays off by default.
+- Telemetry covers every workspace. The Settings > Observability tab (`GET /api/observability/config`) appears only for verified emails in `OBSERVABILITY_ADMIN_EMAILS` (never API keys), but that only hides the iframe: Grafana must enforce its own login. Anonymous Grafana access exists only in `docker-compose.observability.yml`, bound to 127.0.0.1.
 
 ### Browser and transport
 

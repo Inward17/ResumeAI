@@ -1,0 +1,12 @@
+# Replaces the otel-lgtm image's file of the same name, so its sample JVM and RED
+# dashboards are not loaded. Only the ResumeAI dashboard (also the home page).
+apiVersion: 1
+
+providers:
+  - name: ResumeAI
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    options:
+      path: /otel-lgtm/resumeai-dashboards
+      foldersFromFilesStructure: false
