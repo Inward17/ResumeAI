@@ -206,9 +206,11 @@ class UnifiedVerificationService:
             return result
             
         except Exception as e:
+            # Returned by the verification API: plain words; the exception goes to the log
+            logger.warning("GitHub check failed for %s: %r", candidate_id, e)
             error_result = {
                 "success": False,
-                "error": str(e),
+                "error": "The GitHub check couldn't be completed",
                 "score": 0,
                 "redFlags": ["GitHub verification failed"]
             }
@@ -237,7 +239,9 @@ class UnifiedVerificationService:
                 return error_result
                 
         except Exception as e:
-            error_result = {"error": str(e), "status": "failed"}
+            # Returned by the verification API: plain words; the exception goes to the log
+            logger.warning("LinkedIn check failed for %s: %r", candidate_id, e)
+            error_result = {"error": "The LinkedIn check couldn't be completed", "status": "failed"}
             target_cache.set(candidate_id, "linkedin", error_result)
             return error_result
     
@@ -255,7 +259,9 @@ class UnifiedVerificationService:
             return result
             
         except Exception as e:
-            error_result = {"error": str(e), "status": "failed"}
+            # Returned by the verification API: plain words; the exception goes to the log
+            logger.warning("web check failed for %s: %r", candidate_id, e)
+            error_result = {"error": "The web check couldn't be completed", "status": "failed"}
             target_cache.set(candidate_id, "webSearch", error_result)
             return error_result
     

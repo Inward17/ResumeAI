@@ -10,7 +10,7 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from app.auth import AuthUser, get_current_user, require_job_action, require_job_owner
+from app.auth import AuthUser, get_current_user, refuse_sample, require_job_action, require_job_owner
 from app.database import db
 from app.org import RESTRICTED_ROLES, ensure_org, role_label
 from app.routes.evaluation_routes import EARLY_STATUSES
@@ -70,6 +70,7 @@ async def save_template(body: sc.TemplateIn, job: dict = Depends(require_job_act
 @router.post("/{job_id}/scorecard/suggest")
 async def suggest_template(job: dict = Depends(require_job_action("job.edit")), user: AuthUser = Depends(get_current_user)):
     """AI draft of competencies and anchors from the job description. Not saved: the recruiter edits it first."""
+    refuse_sample(job.get("is_sample"))
     rate_limit(user.uid, "ai")
     await use_quota(await ensure_org(user), "ai_call", feature="scorecards", user=user)
     try:
