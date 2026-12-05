@@ -2,7 +2,7 @@ import { test, expect, expectNoHorizontalScroll } from './fixtures.js';
 
 test('homepage loads and links signed-in users to the dashboard', async ({ page, api }) => {
   await page.goto('/');
-  await expect(page.getByRole('heading', { level: 1 })).toContainText('Screen resumes with');
+  await expect(page.getByRole('heading', { level: 1 })).toContainText('Hire on evidence');
   await page.getByRole('link', { name: 'Open dashboard' }).first().click();
   await expect(page).toHaveURL(/\/dashboard$/);
   await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
