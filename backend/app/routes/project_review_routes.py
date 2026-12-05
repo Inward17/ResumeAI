@@ -137,7 +137,7 @@ async def start_project_reviews(job_id: str, candidate_id: str, retry: bool = Fa
         claim = {"candidate_id": candidate_id, "project_review.projects.review_status": "ai_unavailable", "$or": not_running}
     else:
         if not visit.configured():
-            raise HTTPException(503, "Firecrawl not configured, so deployed projects can't be visited.")
+            raise HTTPException(503, "Website checks aren't set up yet, so deployed projects can't be visited.")
         selected = discovery.select(discovery.all_projects(candidate, verification), job, max_projects())
         if not selected:
             raise HTTPException(400, "No deployed project links were found for this candidate.")

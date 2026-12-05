@@ -16,7 +16,7 @@ from app.services.unified_verification import unified_verification_service
 from app.services.coding_profiles import detect_claims, extract_coding_profiles, profile_url
 from app.services import portfolios as portfolio_checks
 from app.services.project_reviews import from_resume as project_links_from_resume
-from app.utils.file_utils import read_file, content_matches_type
+from app.utils.file_utils import UnreadableDocument, content_matches_type, extract_document, hidden_text_flag
 from app.services.quota import rate_limit, use_quota
 from app.org import ensure_org, reject_api_key
 from app.services.skill_matching.pipeline import run_unified_skill_scoring
@@ -276,12 +276,18 @@ async def _parse_and_store(filename: str, task_id: str, owner_uid: str | None = 
         # Open and read in a thread to avoid blocking the event loop
         content = await asyncio.to_thread(_read_bytes, filepath)
         
+        # ponytail: on timeout the extraction thread can't be killed and runs on
+        # in the background; move parsing to a subprocess if that ever bites.
+        extracted = await asyncio.wait_for(asyncio.to_thread(extract_document, filename, content),
+                                           TEXT_EXTRACT_TIMEOUT_SECONDS)
+        # Hidden text (invisible, white, tiny) is never parsed or scored; it is shown as a warning
+        hidden_text = hidden_text_flag(extracted.hidden)
+        # The check couldn't run, so hidden text may be in what's parsed: no automated scores (_create_application)
+        hidden_text_unchecked = not extracted.checked
         if text is None:
-            # ponytail: on timeout the extraction thread can't be killed and runs on
-            # in the background; move parsing to a subprocess if that ever bites.
-            text = await asyncio.wait_for(asyncio.to_thread(read_file, filename, content), TEXT_EXTRACT_TIMEOUT_SECONDS)
-        if not text:
-            raise ValueError("Empty file")
+            text = extracted.text
+        if not text.strip():
+            raise UnreadableDocument("No readable text was found in this file. Upload a text PDF or DOCX.")
         
         print(f"Parsing resume for {candidate_id}...")
         parsed = await parse_resume(text)
@@ -396,6 +402,8 @@ async def _parse_and_store(filename: str, task_id: str, owner_uid: str | None = 
                         "portfolios": portfolios,
                         "portfolio_claims": portfolio_claims,
                         "project_links": project_links,
+                        "hidden_text": hidden_text,
+                        "hidden_text_unchecked": hidden_text_unchecked,
                         "education": education,
                         "experience_companies": experience_companies,
                         "universities": parsed.get("university") or [],
@@ -427,6 +435,9 @@ async def _parse_and_store(filename: str, task_id: str, owner_uid: str | None = 
             "portfolios": portfolios,
             "portfolio_claims": portfolio_claims,
             "project_links": project_links,
+            # {"chars", "excerpt"} when the file had text a reader can't see, else None
+            "hidden_text": hidden_text,
+            "hidden_text_unchecked": hidden_text_unchecked,
             # Store education and experience for verification
             "education": education,
             "experience_companies": experience_companies,
@@ -458,14 +469,16 @@ async def _parse_and_store(filename: str, task_id: str, owner_uid: str | None = 
         )
 
 
+VERIFICATION_FAILED = "Some checks couldn't be completed, so the candidate was saved without them."
+
+
 def _parse_error_message(e: Exception) -> str:
+    """Plain words for the upload list; the exception itself goes to the server log only."""
+    if isinstance(e, UnreadableDocument):
+        return str(e)
     if isinstance(e, asyncio.TimeoutError):
-        hint = "Reading the file took too long; it may be damaged or very large"
-    elif str(e) == "Empty file":
-        hint = "No text could be read from the file; scanned images aren't supported"
-    else:
-        hint = "Check the file opens normally"
-    return f"Could not parse this resume ({type(e).__name__}). {hint}, then re-upload it."
+        return "Reading this file took too long. It may be damaged or very large; check it opens normally and upload it again."
+    return "This resume couldn't be processed. Check the file opens normally and upload it again."
 
 
 def _remove_stored_file(filename: str | None):
@@ -609,8 +622,8 @@ async def _run_unified_verification(candidate_id: str, job_id: str, task_id: str
     except Exception as e:
         print(f"[VERIFY] Verification failed for {candidate_id}: {e}")
         traceback.print_exc()
-        # str(e) is empty for exceptions like TimeoutError()
-        verification_error = str(e) or type(e).__name__
+        # The tasks API returns this: plain words only, the detail is in the log above
+        verification_error = VERIFICATION_FAILED
         # The application is still created, with scores re-read from the DB
         verification_dict = None
 
@@ -630,7 +643,7 @@ async def _run_unified_verification(candidate_id: str, job_id: str, task_id: str
         await db.tasks.update_one(
             {"task_id": task_id},
             {"$set": {"status": "failed", "completed_at": datetime.utcnow(),
-                      "error": f"Could not save this candidate to the job ({type(e).__name__}). Re-upload the resume to retry."}}
+                      "error": "Could not save this candidate to the job. Re-upload the resume to retry."}}
         )
         return
 
@@ -648,6 +661,10 @@ async def _run_unified_verification(candidate_id: str, job_id: str, task_id: str
 
 class JobDeleted(Exception):
     """The job was deleted while its resume was being screened."""
+
+
+UNCHECKED_SCORE_NOTE = ("Not scored: the check for hidden text in this file couldn't run, so read the resume "
+                        "itself before deciding.")
 
 
 async def _create_application(candidate_id: str, job_id: str, verification_data: dict = None):
@@ -716,7 +733,8 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
     preferred_skills = job_doc.get("preferred_skills", [])
 
     # ── Step 4: Unified skill evidence scoring ────────────────────────
-    scoring_result = await run_unified_skill_scoring(
+    unchecked = bool(candidate_doc and candidate_doc.get("hidden_text_unchecked"))
+    scoring_result = {"skill_scores": [], "jd_match_score": None} if unchecked else await run_unified_skill_scoring(
         required_skills=required_skills,
         preferred_skills=preferred_skills,
         parsed=parsed_resume,
@@ -728,7 +746,7 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
     # FALLBACK: if the embedding pipeline couldn't score (None) or scored 0, use the
     # fuzzy keyword matcher. A job with no skills keeps None: "not available", never 0
     all_skills = required_skills + preferred_skills
-    if not jd_match_score and all_skills:
+    if not jd_match_score and all_skills and not unchecked:
         fallback_results = compute_skill_matches(all_skills, parsed_resume)
         if fallback_results:
             skill_scores = fallback_results
@@ -744,6 +762,11 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
         "jd_match_score": jd_match_score,
         "skill_matches": skill_scores,
     }
+    if unchecked:
+        # The hidden-text check failed, so the parsed text may include text a reader can't see:
+        # the candidate stays for people to review, with no automated scores
+        score_details.update(overall_score=None, skills_match_score=None, experience_match_score=None,
+                             verification_bonus=0, score_source="unchecked", score_note=UNCHECKED_SCORE_NOTE)
     now = datetime.utcnow()
     # One atomic upsert, safe to retry: scores refresh, but the recruiter's
     # status and notes on an existing application are left alone
@@ -1112,7 +1135,7 @@ async def get_job_candidates(job_id: str, skip: int = 0, limit: int = 1000):
             {"candidate_id": {"$in": candidate_ids}},
             {"candidate_id": 1, "parsed.personal_info": 1, "parsed.skills": 1, "parsed.education": 1,
              "parsed.experience": 1, "filename": 1, "github_username": 1, "linkedin_url": 1,
-             "coding_profiles": 1, "portfolios": 1},
+             "coding_profiles": 1, "portfolios": 1, "hidden_text": 1},
         )
     }
     job_doc = await db.jobs.find_one({"_id": ObjectId(job_id)}, {"required_skills": 1})
@@ -1177,6 +1200,10 @@ async def get_job_candidates(job_id: str, skip: int = 0, limit: int = 1000):
             "portfolio_skill_evidence": portfolio_checks.skill_evidence(portfolios, required_skills),
             "skill_matches": skill_matches,  # NEW: Real skill matches
             "has_cover_letter": bool(app.get("cover_letter")),
+            # Text in the resume file a reader can't see; it was left out of parsing and scoring
+            "hidden_text": (candidate or {}).get("hidden_text"),
+            # Why there are no scores (the hidden-text check couldn't run), else None
+            "score_note": score_details.get("score_note"),
         })
     
     return {"job_id": job_id, "candidates": result}
