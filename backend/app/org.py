@@ -25,6 +25,7 @@ import httpx
 from bson import ObjectId
 from fastapi import HTTPException
 
+from app import telemetry
 from app.database import db
 from app.services.provider_keys import key_for
 
@@ -204,10 +205,12 @@ async def send_email(to: str, subject: str, body_html: str) -> Optional[str]:
         data = resp.json() if resp.content else {}
         if resp.status_code >= 400 or data.get("successful") is False:
             err = data.get("error") or data.get("message") or f"HTTP {resp.status_code}"
+            telemetry.m.integration_errors.add(1, {"provider": "composio", "operation": "send_email"})
             return err if isinstance(err, str) else str(err)
         return None
     except (httpx.HTTPError, ValueError) as exc:
         logger.warning("Composio email failed: %s", exc)
+        telemetry.m.integration_errors.add(1, {"provider": "composio", "operation": "send_email"})
         return "Could not reach the email service"
 
 

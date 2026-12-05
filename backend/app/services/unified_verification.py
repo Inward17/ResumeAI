@@ -9,7 +9,7 @@ from datetime import datetime
 
 from rapidfuzz import fuzz
 
-from app import database
+from app import database, telemetry
 from app.services.linkedinScraper import scrape_linkedin_profiles
 from app.services.verifier import verify_profile, _clean_company_name, _clean_education_name
 from app.services.github_services_v2 import verify_github, GitHubVerificationResult
@@ -137,29 +137,29 @@ class UnifiedVerificationService:
         if github_username:
             # Pass the full parsed resume (not just the web-search stub)
             # so that projects reach the resume→repo matching stage.
-            tasks.append(self._verify_github(candidate_id, github_username, parsed_resume, cache=run_cache))
+            tasks.append(telemetry.verification_source("github", self._verify_github(candidate_id, github_username, parsed_resume, cache=run_cache)))
             task_names.append("github")
         else:
             run_cache.set(candidate_id, "github", None)
         
         if linkedin_url:
-            tasks.append(self._verify_linkedin(candidate_id, linkedin_url, cache=run_cache))
+            tasks.append(telemetry.verification_source("linkedin", self._verify_linkedin(candidate_id, linkedin_url, cache=run_cache)))
             task_names.append("linkedin")
         else:
             run_cache.set(candidate_id, "linkedin", None)
         
         if profile_data:
-            tasks.append(self._verify_web_search(candidate_id, profile_data, cache=run_cache))
+            tasks.append(telemetry.verification_source("webSearch", self._verify_web_search(candidate_id, profile_data, cache=run_cache)))
             task_names.append("webSearch")
         else:
             run_cache.set(candidate_id, "webSearch", None)
 
         if coding_profiles:
-            tasks.append(self._verify_coding_profiles(candidate_id, coding_profiles, cache=run_cache))
+            tasks.append(telemetry.verification_source("codingProfiles", self._verify_coding_profiles(candidate_id, coding_profiles, cache=run_cache)))
             task_names.append("codingProfiles")
 
         if portfolios:
-            tasks.append(self._verify_portfolios(candidate_id, portfolios, cache=run_cache))
+            tasks.append(telemetry.verification_source("portfolios", self._verify_portfolios(candidate_id, portfolios, cache=run_cache)))
             task_names.append("portfolios")
         
         # Execute all tasks concurrently

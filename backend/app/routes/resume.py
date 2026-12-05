@@ -7,6 +7,7 @@ from bson import ObjectId
 from typing import List, Dict, Any
 from datetime import datetime
 from fastapi import APIRouter, Depends, File, UploadFile, HTTPException
+from app import telemetry
 from app.auth import AuthUser, get_current_user, require_job_action, require_job_owner
 from app.database import db
 from app.services.parser import parse_resume
@@ -260,6 +261,7 @@ def _read_bytes(path: str) -> bytes:
         return f.read()
 
 
+@telemetry.traced("resume.parse")
 async def _parse_and_store(filename: str, task_id: str, owner_uid: str | None = None, org_id: str | None = None,
                            text: str | None = None) -> str:
     """Background task to parse resume and store in candidates collection. Returns the resolved candidate ID.
@@ -518,6 +520,7 @@ def _verification_entities(parsed: Dict[str, Any]) -> tuple[List[str], List[str]
     return list(dict.fromkeys(universities)), list(dict.fromkeys(companies))
 
 
+@telemetry.traced("resume.verify")
 async def _run_unified_verification(candidate_id: str, job_id: str, task_id: str = None):
     """Background task to run unified verification after parsing"""
     if not task_id:
@@ -648,6 +651,7 @@ class JobDeleted(Exception):
     """The job was deleted while its resume was being screened."""
 
 
+@telemetry.traced("resume.score")
 async def _create_application(candidate_id: str, job_id: str, verification_data: dict = None):
     """Create application record linking candidate to job with scores.
 
@@ -809,7 +813,8 @@ async def process_resume_task(task: dict):
         # store letter_text on the task if it ever matters.
         doc = {"kind": "resume", "resume_text": None, "letter_text": None}
     else:
-        doc = await cover_letter_service.prepare_upload(task, os.path.join(RESUMES_DIR, task["filename"]))
+        with telemetry.span("resume.extract"):  # text extraction + resume / cover letter split
+            doc = await cover_letter_service.prepare_upload(task, os.path.join(RESUMES_DIR, task["filename"]))
     if doc["kind"] == "cover_letter":
         await cover_letter_service.after_resume(task, None)
         return
@@ -876,7 +881,9 @@ async def upload_resumes(
             "type": "parse_and_verify",
             "status": "queued",
             "attempts": 0,
-            "created_at": datetime.utcnow()
+            "created_at": datetime.utcnow(),
+            # The worker's spans join this upload's trace
+            "trace_context": telemetry.trace_carrier(),
         })
         saved.append({
             "filename": file.filename, 

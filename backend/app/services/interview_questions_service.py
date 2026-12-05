@@ -8,6 +8,7 @@ import httpx
 
 from app.services.project_reviews import interview_context as project_review_context
 from app.utils.text_utils import UNTRUSTED_NOTE, as_data
+from app import telemetry
 from app.services.provider_keys import key_for
 
 
@@ -125,6 +126,7 @@ Return ONLY a valid JSON array with exactly this structure:
 Return ONLY the JSON array, no markdown, no explanation."""
 
 
+@telemetry.ai_call("groq", GROQ_MODEL)
 async def generate_interview_questions(
     job: dict,
     candidate: dict,
@@ -165,6 +167,7 @@ async def generate_interview_questions(
             return None
 
         data = resp.json()
+        telemetry.ai_usage("groq", data.get("usage"))
         text = (
             data.get("choices", [{}])[0]
             .get("message", {})

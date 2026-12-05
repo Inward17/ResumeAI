@@ -7,6 +7,8 @@ from pymongo import ASCENDING, DESCENDING
 from pymongo.errors import PyMongoError
 from dotenv import load_dotenv
 
+from app.telemetry import mongo_listener
+
 load_dotenv()
 
 logger = logging.getLogger(__name__)
@@ -27,6 +29,8 @@ def _client_options(url: str) -> dict:
         "connectTimeoutMS": int(os.getenv("MONGO_CONNECT_TIMEOUT_MS", "10000")),
         "retryWrites": True,
         "appname": "resumeai-backend",
+        # Command timings and spans while OpenTelemetry is on (a no-op otherwise)
+        "event_listeners": [mongo_listener],
     }
     lowered = url.lower()
     # Hosted clusters use TLS; ship a CA bundle so it works on machines

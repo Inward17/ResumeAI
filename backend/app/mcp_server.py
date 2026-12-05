@@ -25,6 +25,7 @@ from starlette.responses import JSONResponse
 from typing_extensions import Annotated
 
 from app.auth import AUTH_DISABLED, AuthUser, get_current_user, visible_job
+from app import telemetry
 from app.database import db
 from app.org import API_KEY_PREFIX, access, hash_secret, job_filter, require_action
 from app.routes import job_routes, resume
@@ -72,10 +73,16 @@ def _tool(annotations: ToolAnnotations):
     def decorator(fn):
         @functools.wraps(fn)
         async def wrapper(*args, **kwargs) -> str:
-            try:
-                result = await fn(*args, **kwargs)
-            except HTTPException as exc:
-                raise ToolError(str(exc.detail)) from None
+            outcome = "error"
+            with telemetry.span("mcp.tool", **{"resumeai.mcp.tool": fn.__name__}):
+                try:
+                    result = await fn(*args, **kwargs)
+                    outcome = "ok"
+                except HTTPException as exc:
+                    outcome = f"http_{exc.status_code}"
+                    raise ToolError(str(exc.detail)) from None
+                finally:
+                    telemetry.m.mcp_calls.add(1, {"tool": fn.__name__, "outcome": outcome})
             return json.dumps(result, default=str, ensure_ascii=False, separators=(",", ":"))
         wrapper.__annotations__["return"] = str
         mcp.tool(annotations=annotations, structured_output=False)(wrapper)

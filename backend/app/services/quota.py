@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import HTTPException
 from pymongo import ReturnDocument
 
+from app import telemetry
 from app.database import db
 
 # kind: (env var, default per day, what the limit counts)
@@ -70,6 +71,7 @@ async def use_quota(org_id: str, kind: str, amount: int = 1, feature: str = None
         upsert=True, return_document=ReturnDocument.AFTER,
     )
     if doc["count"] > limit:
+        telemetry.m.quota_rejections.add(1, {"kind": kind})
         await refund_quota(org_id, kind, amount, feature)
         used = doc["count"] - amount
         raise HTTPException(429, (
@@ -111,6 +113,7 @@ def rate_limit(uid: str, bucket: str):
     while hits and now - hits[0] >= 60:
         hits.popleft()
     if len(hits) >= limit:
+        telemetry.m.rate_limited.add(1, {"bucket": bucket})
         wait = int(60 - (now - hits[0])) + 1
         raise HTTPException(429, f"Too many requests: at most {limit} per minute. Try again in {wait} seconds.",
                             headers={"Retry-After": str(wait)})

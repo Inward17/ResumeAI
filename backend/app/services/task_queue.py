@@ -19,6 +19,7 @@ Because claiming is atomic, any number of backend processes (or dedicated
 import os
 import uuid
 import socket
+import time
 import asyncio
 import logging
 from datetime import datetime, timedelta
@@ -26,6 +27,7 @@ from typing import Awaitable, Callable, Optional
 
 from pymongo import ReturnDocument
 
+from app import telemetry
 from app.database import db
 
 logger = logging.getLogger(__name__)
@@ -134,21 +136,29 @@ class TaskQueue:
     async def _run(self, task: dict):
         task_id = task["task_id"]
         heartbeat = asyncio.create_task(self._heartbeat(task_id))
-        try:
-            await self._handler(task)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            logger.exception("Task %s crashed", task_id)
-            await db.tasks.update_one(
-                {"task_id": task_id},
-                # Exception type only: the tasks API returns this; the detail is in the log above
-                {"$set": {"status": "failed", "completed_at": datetime.utcnow(),
-                          "error": f"Processing failed ({type(exc).__name__}). Re-upload the resume to retry."}},
-            )
-        finally:
-            heartbeat.cancel()
-            self._slots.release()
+        started, outcome, error_type = time.monotonic(), "cancelled", None
+        # Continues the trace of the upload request that queued the task (app.telemetry)
+        with telemetry.task_span(task) as span:
+            try:
+                await self._handler(task)
+                outcome = await _final_status(task_id)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                outcome, error_type = "crashed", type(exc).__name__
+                telemetry.record_error(span, exc)
+                logger.exception("Task %s crashed", task_id)
+                await db.tasks.update_one(
+                    {"task_id": task_id},
+                    # Exception type only: the tasks API returns this; the detail is in the log above
+                    {"$set": {"status": "failed", "completed_at": datetime.utcnow(),
+                              "error": f"Processing failed ({type(exc).__name__}). Re-upload the resume to retry."}},
+                )
+            finally:
+                if outcome != "cancelled":
+                    telemetry.task_finished(span, outcome, time.monotonic() - started, error_type)
+                heartbeat.cancel()
+                self._slots.release()
 
     async def _heartbeat(self, task_id: str):
         while True:
@@ -160,6 +170,14 @@ class TaskQueue:
                 )
             except Exception:
                 logger.warning("Heartbeat failed for task %s", task_id, exc_info=True)
+
+
+async def _final_status(task_id: str) -> str:
+    """How the handler left the task (done, failed, verification_failed...), for task metrics only."""
+    if not telemetry.enabled:
+        return "done"
+    doc = await db.tasks.find_one({"task_id": task_id}, {"status": 1})
+    return (doc or {}).get("status") or "unknown"
 
 
 async def recover_stale_tasks():

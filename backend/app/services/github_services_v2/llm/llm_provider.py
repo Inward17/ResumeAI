@@ -21,6 +21,7 @@ import logging
 import os
 from typing import Any, Dict, Optional
 
+from app import telemetry
 from app.utils.text_utils import as_data
 from app.services.provider_keys import key_for
 from ..config import (
@@ -138,6 +139,7 @@ async def _call_llm(user_message: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+@telemetry.ai_call("gemini", "gemini-2.5-flash")
 async def _call_gemini(api_key: str, user_message: str) -> Optional[Dict[str, Any]]:
     """Call Gemini via REST (httpx)."""
     import httpx
@@ -178,6 +180,7 @@ async def _call_gemini(api_key: str, user_message: str) -> Optional[Dict[str, An
         return None
 
 
+@telemetry.ai_call("groq", os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"))
 async def _call_groq(api_key: str, user_message: str) -> Optional[Dict[str, Any]]:
     """Call Groq via REST (httpx)."""
     import httpx
@@ -208,6 +211,7 @@ async def _call_groq(api_key: str, user_message: str) -> Optional[Dict[str, Any]
             return None
 
         data = resp.json()
+        telemetry.ai_usage("groq", data.get("usage"))
         text = data.get("choices", [{}])[0].get("message", {}).get("content", "")
         return _parse_json(text)
     except Exception as exc:

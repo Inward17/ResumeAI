@@ -22,6 +22,7 @@ from typing import Any, Dict, Optional, List
 
 import httpx
 
+from app import telemetry
 from app.database import db
 from app.services.coding_profiles import summary_line
 from app.services.portfolios import summary_line as portfolio_summary
@@ -98,6 +99,7 @@ class AIServiceUnavailable(Exception):
     """Groq is unreachable or not configured, so the fact checker can't answer."""
 
 
+@telemetry.ai_call("groq", GROQ_MODEL)
 async def _call_groq(system: str, user: str, temperature: float = 0.3) -> Optional[str]:
     """Make a single Groq chat completion call. Returns the assistant text; raises AIServiceUnavailable."""
     api_key = key_for("groq")
@@ -126,6 +128,7 @@ async def _call_groq(system: str, user: str, temperature: float = 0.3) -> Option
             logger.error("[FactChecker] Groq HTTP %d: %s", resp.status_code, resp.text[:300])
             raise AIServiceUnavailable(f"Groq returned HTTP {resp.status_code}")
         data = resp.json()
+        telemetry.ai_usage("groq", data.get("usage"))
         return (
             data.get("choices", [{}])[0]
             .get("message", {})

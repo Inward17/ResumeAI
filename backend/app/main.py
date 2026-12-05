@@ -22,8 +22,8 @@ from app.auth import AUTH_DISABLED, AuthUser, get_current_user
 from app.services import provider_keys
 from app.database import client, ensure_indexes, ping_database
 from app.services.task_queue import RESUME_WORKERS, task_queue
-from app import mcp_server
-from app.routes import resume, unified_verification_routes, job_routes, interview_questions_routes, evaluation_routes, fact_checker_routes, auth_routes, org_routes, cover_letter_routes, project_review_routes, scorecard_routes, integration_routes, scheduling_routes, jd_routes, reports
+from app import mcp_server, telemetry
+from app.routes import resume, unified_verification_routes, job_routes, interview_questions_routes, evaluation_routes, fact_checker_routes, auth_routes, org_routes, cover_letter_routes, project_review_routes, scorecard_routes, integration_routes, scheduling_routes, jd_routes, reports, client_error_routes
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger(__name__)
@@ -51,6 +51,8 @@ def check_auth_disabled_allowed():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     check_auth_disabled_allowed()
+    # OpenTelemetry, when OTEL_EXPORTER_OTLP_ENDPOINT or OTEL_ENABLED is set (docs/OBSERVABILITY.md)
+    telemetry.setup(app)
     if AUTH_DISABLED:
         logger.warning("AUTH_DISABLED=true — API is open to anyone. Never use this in production.")
     if await ping_database():
@@ -62,6 +64,7 @@ async def lifespan(app: FastAPI):
     await task_queue.stop()
     # Close MongoDB connection on shutdown
     client.close()
+    telemetry.shutdown()
 
 
 # Create app
@@ -73,6 +76,7 @@ app = FastAPI(
     docs_url="/docs" if _docs else None,
     redoc_url="/redoc" if _docs else None,
     openapi_url="/openapi.json" if _docs else None,
+    telemetry=telemetry.FASTAPI_TELEMETRY,
 )
 
 
@@ -126,6 +130,8 @@ app.add_route("/mcp", mcp_server.endpoint, include_in_schema=False)
 # signed, single-use state) and the candidate's scheduling page (by its random, hashed, expiring link)
 app.include_router(integration_routes.public_router, prefix="/api")
 app.include_router(scheduling_routes.public_router, prefix="/api")
+# Browser error reports: sign-in optional (errors also happen on the public pages); rate-limited per IP
+app.include_router(client_error_routes.router, prefix="/api")
 
 # MCP for AI assistants: workspace API keys only, checked inside the endpoint (app.mcp_server)
 app.add_route("/mcp", mcp_server.endpoint, include_in_schema=False)
