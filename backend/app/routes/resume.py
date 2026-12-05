@@ -1017,6 +1017,8 @@ async def delete_candidate(job_id: str, candidate_id: str, job: dict = Depends(r
 
 
 async def _remove(job: dict, job_id: str, candidate_id: str, pair: dict, token: str | None) -> tuple:
+    if token:  # fenced: stop if our lease expired and something else took the application over
+        await erasure.renew_removal(job_id, candidate_id, token)
     if await _upcoming_interview(job_id, candidate_id):
         raise HTTPException(409, _UPCOMING_MSG)
     # Close open self-scheduling links first, so no pick can book once we've looked;
@@ -1029,7 +1031,11 @@ async def _remove(job: dict, job_id: str, candidate_id: str, pair: dict, token: 
 
     # The application first: the candidate leaves the pipeline. Evaluation and scorecard
     # writes that checked for it earlier undo themselves (erasure.undo_if_removed).
-    removed = {"applications": (await db.applications.delete_one(pair)).deleted_count}
+    # Only while the lease is still ours; once the application is gone nothing else can take it over
+    removed = {"applications": (await db.applications.delete_one(
+        erasure.owned(job_id, candidate_id, token) if token else pair)).deleted_count}
+    if token and not removed["applications"]:
+        raise HTTPException(409, erasure.LOST_LEASE)
     removed["evaluations"] = (await db.evaluations.delete_many(pair)).deleted_count
     removed["scorecards"] = (await db.scorecards.delete_many(pair)).deleted_count
     # Past and cancelled interviews; upcoming ones were refused above. A cancelled one whose

@@ -6,12 +6,16 @@ a single atomic update:
 
 - ``removing``: set by the removal while it runs. Booking won't start, and evaluation and
   scorecard writes are refused, while it is set.
-- ``booking``: set by a signed-in booking (or self-scheduling link) while it creates its
-  interview and calendar event. Removal won't start while it is set.
+- ``booking``: set around every calendar change for the candidate (booking, self-scheduling
+  link, reschedule, cancel, a candidate's pick; ``booking()``). Removal won't start while it is set.
 
-Both expire after LEASE_SECONDS, so a crashed request can't block the candidate for good.
-Writers that check first and upsert later (evaluations, scorecards) re-check after writing
-and undo their own write if a removal started meanwhile (``undo_if_removed``).
+Both expire after LEASE_SECONDS, so a crashed request can't block the candidate for good. The
+removal is fenced: it re-checks and renews its lease before acting (``renew_removal``) and deletes
+the application only while the lease is still its own (``owned``), so a removal whose lease
+expired and was taken over stops instead of deleting.
+Writers that check first and upsert later (evaluations, scorecards) re-check after writing and
+undo the record only if they inserted it while a removal ran (``undo_if_removed``); an existing
+record they updated is left for the removal to delete, or to keep if the removal is refused.
 
 Resume files that can't be deleted are kept in ``file_cleanup`` (absolute path only) and
 retried by every removal and by the task dispatcher's periodic sweep.
@@ -20,6 +24,7 @@ import asyncio
 import logging
 import os
 import secrets
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 
 from fastapi import HTTPException
@@ -52,11 +57,16 @@ async def require_active(job_id: str, candidate_id: str, projection: dict | None
     return app
 
 
-async def undo_if_removed(job_id: str, candidate_id: str, collection: str, key: dict) -> None:
-    """After an upsert: if a removal started meanwhile, delete what we wrote and say the candidate is gone."""
-    if not await db.applications.find_one(active(job_id, candidate_id), {"_id": 1}):
-        await db[collection].delete_one(key)
-        raise HTTPException(404, "Candidate not found")
+async def undo_if_removed(job_id: str, candidate_id: str, collection: str, result) -> None:
+    """After an upsert (``result`` is its UpdateResult): if it inserted a record while a removal ran,
+    delete that record. An update to an existing record stays: a removal that goes ahead deletes it,
+    one that is refused must not lose it."""
+    if result.upserted_id is None or await db.applications.find_one(active(job_id, candidate_id), {"_id": 1}):
+        return
+    await db[collection].delete_one({"_id": result.upserted_id})
+    if await db.applications.find_one({"job_id": job_id, "candidate_id": candidate_id}, {"_id": 1}):
+        raise HTTPException(409, "This candidate is being removed right now, so this wasn't saved.")
+    raise HTTPException(404, "Candidate not found")
 
 
 async def start_removal(job_id: str, candidate_id: str, by: str) -> str | None:
@@ -73,6 +83,25 @@ async def start_removal(job_id: str, candidate_id: str, by: str) -> str | None:
     if app.get("removing"):
         raise HTTPException(409, "This candidate is already being removed.")
     raise HTTPException(409, "An interview for this candidate is being booked right now. Try again in a moment.")
+
+
+LOST_LEASE = ("Removing this candidate took too long and another change to them started meanwhile, "
+              "so the removal stopped. Try again.")
+
+
+def owned(job_id: str, candidate_id: str, token: str) -> dict:
+    """Filter for the application while this removal still holds its lease: same token, not expired,
+    and no booking took the application over after the lease expired."""
+    return {"job_id": job_id, "candidate_id": candidate_id, "removing.token": token,
+            "removing.at": {"$gte": _stale()}, "$and": [_free("booking")]}
+
+
+async def renew_removal(job_id: str, candidate_id: str, token: str) -> None:
+    """Extend the removal lease if it is still ours; 409 (the removal must stop) if it isn't."""
+    got = await db.applications.update_one(owned(job_id, candidate_id, token),
+                                           {"$set": {"removing.at": datetime.utcnow()}})
+    if not got.matched_count:
+        raise HTTPException(409, LOST_LEASE)
 
 
 async def end_removal(job_id: str, candidate_id: str, token: str) -> None:
@@ -96,6 +125,16 @@ async def start_booking(job_id: str, candidate_id: str) -> str:
 async def end_booking(job_id: str, candidate_id: str, token: str) -> None:
     await db.applications.update_one({"job_id": job_id, "candidate_id": candidate_id, "booking.token": token},
                                      {"$unset": {"booking": ""}})
+
+
+@asynccontextmanager
+async def booking(job_id: str, candidate_id: str):
+    """Hold the booking lease around a calendar change (book, link, reschedule, cancel, pick)."""
+    token = await start_booking(job_id, candidate_id)
+    try:
+        yield
+    finally:
+        await end_booking(job_id, candidate_id, token)
 
 
 # ── Files ───────────────────────────────────────────────────────────────

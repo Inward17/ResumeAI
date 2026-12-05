@@ -60,13 +60,13 @@ async def submit_evaluation(job_id: str, candidate_id: str, evaluation: Evaluati
     }
 
     # Upsert: one evaluation per candidate+job pair
-    await db.evaluations.update_one(
+    result = await db.evaluations.update_one(
         {"job_id": job_id, "candidate_id": candidate_id},
         {"$set": doc},
         upsert=True,
     )
     # A removal that started after the check above must not leave this behind
-    await erasure.undo_if_removed(job_id, candidate_id, "evaluations", {"job_id": job_id, "candidate_id": candidate_id})
+    await erasure.undo_if_removed(job_id, candidate_id, "evaluations", result)
 
     # An interviewed candidate is at the Interview stage; later stages are left alone
     _, moved = await set_status(job_id, candidate_id, "Interview", user.uid, only_from=EARLY_STATUSES)
