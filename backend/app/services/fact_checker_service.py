@@ -59,6 +59,7 @@ def _fuzzy_match(query: str, target: str) -> bool:
 
 logger = logging.getLogger(__name__)
 from app.services.provider_keys import key_for
+from app.services.http_retry import with_retry
 
 # ── Groq config ─────────────────────────────────────────────────────
 # Groq retires models; override with GROQ_MODEL when this one goes
@@ -121,7 +122,7 @@ async def _call_groq(system: str, user: str, temperature: float = 0.3) -> Option
 
     try:
         async with httpx.AsyncClient(timeout=30) as client:
-            resp = await client.post(GROQ_URL, json=payload, headers=headers)
+            resp = await with_retry(lambda: client.post(GROQ_URL, json=payload, headers=headers), attempts=2)
         if resp.status_code != 200:
             logger.error("[FactChecker] Groq HTTP %d: %s", resp.status_code, resp.text[:300])
             raise AIServiceUnavailable(f"Groq returned HTTP {resp.status_code}")

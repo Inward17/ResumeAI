@@ -55,7 +55,9 @@ const CredibilityCell = ({ candidate, prefs }) => {
   const low = candidate.verificationScore != null && candidate.verificationScore < prefs.verificationThreshold;
   return (
     <div className="flex items-center gap-1.5">
-      <ScoreBar value={candidate.verificationScore} strong={prefs.verificationThreshold} label="Credibility" className="flex-1" />
+      {candidate.verificationState === 'not_checked'
+        ? <span className="flex-1 text-xs text-ink-3">Not checked yet</span>
+        : <ScoreBar value={candidate.verificationScore} strong={prefs.verificationThreshold} label="Credibility" className="flex-1" />}
       {low && (
         <span title={`Below your ${prefs.verificationThreshold}% review threshold`}>
           <AlertTriangle className="h-4 w-4 shrink-0 text-warning" aria-label="Needs manual review" />
@@ -525,6 +527,7 @@ const CandidatePipeline = () => {
         onStatusUpdate={canMove ? handleStatusUpdate : undefined}
         onTakeInterview={(c) => navigate(`/jobs/${jobId}/candidates/${c.id}/interview`)}
         onRemove={canDelete ? setRemoving : undefined}
+        onRefresh={() => fetchCandidates(true)}
       />
       <ConfirmDialog open={!!removing} onOpenChange={(o) => !o && setRemoving(null)}
         title={`Remove ${removing?.name || 'this candidate'} from this job?`}

@@ -164,6 +164,10 @@ const transformCandidateFromAPI = (c) => ({
     githubScore: c.github_score == null ? null : pct(c.github_score),
     // null = no source could be checked (shown as "—", not 0%)
     verificationScore: c.verification_score == null ? null : pct(c.verification_score),
+    // 'not_checked': shortlist mode left the external checks for later (Verify runs them)
+    verificationState: c.verification_state || null,
+    sourcesUsed: strings(c.sources_used),
+    missingRequiredSkills: strings(c.missing_required_skills),
     interviewScore: c.interview_score == null ? null : pct(c.interview_score),
     interviewedAt: c.interviewed_at || null,
     scoreDetails: c.score_details || {},
@@ -526,6 +530,26 @@ export const getProjectReviews = async (jobId, candidateId) => {
         } : null,
         discrepancies: (Array.isArray(d.discrepancies) ? d.discrepancies : []).map(transformDiscrepancy).filter(Boolean),
     };
+};
+
+/** Verify one candidate again; by default only the sources that couldn't be checked (POST .../verify) */
+export const startVerification = async (jobId, candidateId, { full = false } = {}) => {
+    const response = await apiFetch(
+        `/api/v1/jobs/${jobId}/candidates/${candidateId}/verify${full ? '?full=true' : ''}`,
+        { method: 'POST' },
+    );
+    if (!response.ok) {
+        const err = await response.json().catch(() => ({}));
+        throw new Error(typeof err.detail === 'string' ? err.detail : 'Could not start verification');
+    }
+    return response.json();
+};
+
+/** State of the candidate's latest Verify run: { status, error } (GET .../verify) */
+export const getVerificationProgress = async (jobId, candidateId) => {
+    const response = await apiFetch(`/api/v1/jobs/${jobId}/candidates/${candidateId}/verify`);
+    if (!response.ok) throw new Error('Could not check verification progress');
+    return response.json();
 };
 
 /** Start a review, or with retry re-run only the AI step (POST .../project-reviews) */

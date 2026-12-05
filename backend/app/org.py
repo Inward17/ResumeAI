@@ -104,6 +104,24 @@ async def membership(user) -> dict:
     return {"org_id": org_id, "role": member["role"] if member else "member"}
 
 
+# Workspace verification mode (Settings > Workspace, owners/admins):
+#   "all"       every upload runs the external checks (GitHub, LinkedIn, web) right away
+#   "shortlist" uploads are only parsed and skill-scored; the external checks run for
+#               candidates whose role match reaches the threshold with no required skill
+#               missing, or when someone clicks Verify on the candidate
+VERIFICATION_MODES = ("all", "shortlist")
+DEFAULT_VERIFICATION = {"mode": "all", "threshold": 60}
+
+
+async def verification_settings(org_id: Optional[str]) -> dict:
+    """{mode, threshold} for the workspace (defaults when unset)."""
+    try:
+        doc = await db.orgs.find_one({"_id": ObjectId(org_id)}, {"verification": 1}) if org_id else None
+    except Exception:  # not an ObjectId
+        doc = None
+    return {**DEFAULT_VERIFICATION, **((doc or {}).get("verification") or {})}
+
+
 def can(role: str, action: str) -> bool:
     return action in PERMISSIONS.get(role, ())
 
