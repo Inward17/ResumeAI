@@ -278,8 +278,11 @@ async def _notify_slack(iv: dict, what: str) -> dict:
     return await integrations.slack_notify(iv["org_id"], text, [i.get("email") for i in iv.get("interviewers", [])])
 
 
-async def _book(iv: dict, start: datetime, by: Optional[str], tz: Optional[str] = None) -> dict:
-    """Create the calendar event for an interview doc, mark it scheduled, email + Slack, move the candidate."""
+async def _book(iv: dict, start: datetime, user: Optional[AuthUser], tz: Optional[str] = None) -> dict:
+    """Create the calendar event for an interview doc, mark it scheduled, email + Slack, move the candidate.
+
+    ``user`` is the organizer booking it, or None when the candidate picked a time through the link."""
+    by = user.uid if user else None
     end = start + timedelta(minutes=iv["duration_minutes"])
     conn = await integrations.calendar_connection(iv["organizer_uid"], iv["org_id"])
     if not conn:
@@ -296,7 +299,8 @@ async def _book(iv: dict, start: datetime, by: Optional[str], tz: Optional[str] 
     iv = await db.interviews.find_one_and_update({"_id": iv["_id"]}, {"$set": update, **_history("scheduled", by)},
                                                  return_document=ReturnDocument.AFTER)
     # Same path as other status changes, so the move lands in the status history reports read
-    _, moved = await set_status(iv["job_id"], iv["candidate_id"], "Interview", by, only_from=EARLY_STATUSES)
+    _, moved = await set_status(iv["job_id"], iv["candidate_id"], "Interview", user or "system", source="system",
+                                only_from=EARLY_STATUSES)
     return {"interview": _out(iv), "email": await _email_candidate(iv, "scheduled", tz),
             "slack": await _notify_slack(iv, "booked"), "candidate_status": "Interview" if moved else None}
 
@@ -367,7 +371,7 @@ async def book(job_id: str, candidate_id: str, body: BookIn,
         raise HTTPException(409, f"That time is no longer free for {', '.join(busy)}")
     iv = await _new_interview(job, candidate_id, body, m, user, "booking")
     try:
-        return await _book(iv, start, user.uid)
+        return await _book(iv, start, user)
     except ProviderError as exc:
         await db.interviews.delete_one({"_id": iv["_id"]})
         raise _provider_error(exc)

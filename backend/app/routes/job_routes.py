@@ -11,6 +11,7 @@ from app.auth import AuthUser, get_current_user, require_job_action, visible_job
 from app.database import db
 from app.org import access, job_filter, require_action
 from app.routes.resume import delete_task_files
+from app.services import audit
 
 # Everyone who made it past screening, so hiring someone doesn't lower the shortlist rate
 SHORTLISTED_STATUSES = ["Shortlisted", "Interview", "Offer", "Hired"]
@@ -173,13 +174,16 @@ async def create_job(job: JobCreate, user: AuthUser = Depends(get_current_user))
     job_data["jd_embedding"] = await asyncio.to_thread(generate_embedding, jd_text)
     
     result = await db.jobs.insert_one(job_data)
-    
+    await audit.record(user, "job.created", acc["org_id"], target={"job_id": str(result.inserted_id)},
+                       details={"job_title": job_data.get("job_title")})
+
     created_job = await db.jobs.find_one({"_id": result.inserted_id})
     return job_helper(created_job)
 
 
 @router.put("/{job_id}", response_model=JobResponse)
-async def update_job(job_id: str, job: JobUpdate, existing_job: dict = Depends(require_job_action("job.edit"))):
+async def update_job(job_id: str, job: JobUpdate, existing_job: dict = Depends(require_job_action("job.edit")),
+                     user: AuthUser = Depends(get_current_user)):
     """Update an existing job posting"""
     obj_id = existing_job["_id"]
 
@@ -204,24 +208,32 @@ async def update_job(job_id: str, job: JobUpdate, existing_job: dict = Depends(r
 
     if update_data:
         await db.jobs.update_one({"_id": obj_id}, {"$set": update_data})
+        changed = sorted(k for k, v in update_data.items() if k != "jd_embedding" and v != existing_job.get(k))
+        if changed:
+            await audit.record(user, "job.updated", existing_job.get("org_id"), target={"job_id": job_id},
+                               details={"job_title": update_data.get("job_title") or existing_job.get("job_title"), "fields": changed})
     
     updated_job = await db.jobs.find_one({"_id": obj_id})
     return (await _with_candidate_counts([job_helper(updated_job)]))[0]
 
 
 @router.put("/{job_id}/team", response_model=JobResponse)
-async def set_job_team(job_id: str, body: TeamUpdate, job: dict = Depends(require_job_action("job.assign_team"))):
+async def set_job_team(job_id: str, body: TeamUpdate, job: dict = Depends(require_job_action("job.assign_team")),
+                       user: AuthUser = Depends(get_current_user)):
     """Set the job's hiring team. Every uid must be a member of the job's workspace."""
     uids = list(dict.fromkeys(body.team_uids))
     found = set(await db.org_members.distinct("uid", {"org_id": job["org_id"], "uid": {"$in": uids}}))
     if set(uids) - found:
         raise HTTPException(status_code=400, detail="Everyone on the hiring team must be a member of this workspace")
     await db.jobs.update_one({"_id": job["_id"]}, {"$set": {"team_uids": uids}})
+    await audit.record(user, "job.team_changed", job["org_id"], target={"job_id": job_id},
+                       details={"team_uids": uids, "previous_team_uids": job.get("team_uids") or []})
     return (await _with_candidate_counts([job_helper({**job, "team_uids": uids})]))[0]
 
 
 @router.delete("/{job_id}")
-async def delete_job(job_id: str, job: dict = Depends(require_job_action("job.delete"))):
+async def delete_job(job_id: str, job: dict = Depends(require_job_action("job.delete")),
+                     user: AuthUser = Depends(get_current_user)):
     """Delete a job posting"""
     result = await db.jobs.delete_one({"_id": job["_id"]})
 
@@ -242,5 +254,7 @@ async def delete_job(job_id: str, job: dict = Depends(require_job_action("job.de
     # updates then find nothing, and _create_application won't save to a deleted job.
     # Waiting cover letters hold the letter text, so they go too.
     await db.tasks.delete_many({"job_id": job_id})
+    await audit.record(user, "job.deleted", job.get("org_id"), target={"job_id": job_id},
+                       details={"job_title": job.get("job_title")})
 
     return {"message": "Job deleted successfully"}

@@ -60,7 +60,7 @@ Interview questions (`GET /api/jobs/{job}/candidates/{candidate}/interview-quest
 | `jobs` | Job posting | `org_id`, `owner_uid`, `status` (Active/Draft/Closed), `required_skills`, `jd_embedding` |
 | `tasks` | Uploaded file | `job_id`, `status` (queued/processing/done/failed), `attempts`, heartbeat |
 | `candidates` | Parsed resume | `candidate_id`, `parsed.personal_info`, `parsed.skills/education/experience`, `github_username`, `linkedin_url` |
-| `applications` | Candidate × job | `status`, `status_history` (every change, newest 50), `score_details` (`jd_match_score` 0–10, `overall_score`, `skill_matches`), `interview_questions` |
+| `applications` | Candidate × job | `status`, `status_history` (every change, newest 50: `status`, `at`, `by`, `source` human/ai/system), `score_details` (`jd_match_score` 0–10, `overall_score`, `skill_matches`), `interview_questions` |
 | `verification_data` | Candidate | `verificationStatus` (github / linkedin / webCheck), source details, discrepancies |
 | `evaluations` | Submitted interview | per-question covered points, total score |
 | `scorecards` | Job × candidate × interviewer | `status` (requested/draft/submitted), `ratings` (1–4 + evidence per competency), `recommendation`, `history`; the template is `jobs.scorecard` |
@@ -71,6 +71,7 @@ Interview questions (`GET /api/jobs/{job}/candidates/{candidate}/interview-quest
 | `user_connections` | Person × workspace × provider (Google, Microsoft) | `email`, `scopes`, encrypted `access_token`/`refresh_token`, `expires_at`, `status` (active/expired) |
 | `slack_connections` | Workspace | encrypted `bot_token` or `webhook`, `team`, `channel_id` |
 | `oauth_states` | Pending OAuth sign-in | PKCE `verifier`, `uid`, `org_id`, `provider`, `expires_at` (TTL) |
+| `audit_events` | Recorded action (append-only, best-effort: written after the change, a failed write is logged, not raised; TTL `AUDIT_RETENTION_DAYS`, default 730) | `org_id`, `at`, `actor` (user / api_key with `key_prefix` / system / ai, with role and name, no email), `action`, `target` (job_id, candidate_id, uid, invite_id...), `details` (ids and names only, never resume text or email addresses; uploads list `task_ids`), `request_id` |
 | `interviews` | Scheduled or proposed interview | `org_id`, `job_id`, `candidate_id`, `interviewer_uids`, `organizer_uid`, `provider`, `start`/`end` (UTC), `status` (proposed/booking/scheduled/cancelled), `provider_event_id`, `join_url`, `token_hash` + `offered_slots` + `token_expires_at`, `history` |
 
 Indexes for every hot query are created at startup (`database.ensure_indexes`).
@@ -87,6 +88,7 @@ Indexes for every hot query are created at startup (`database.ensure_indexes`).
 | `app/routes/org_routes.py` | Workspace, members, invitations, API keys, plan & usage |
 | `app/routes/integration_routes.py`, `app/services/integrations.py` | Per-user Google/Microsoft OAuth connections (signed state, PKCE, encrypted tokens, refresh) and the workspace Slack app or webhook |
 | `app/routes/scheduling_routes.py`, `app/services/scheduling.py` | Free/busy, common free slots, booking, self-scheduling links (public page), reschedule, cancel |
+| `app/services/audit.py`, `app/routes/activity_routes.py` | Audit log: `audit.record(...)` (awaited, never raises), request ids, retention; the owner/admin Activity page with filters and CSV export |
 | `app/routes/reports.py` | Hiring reports: funnel, time in stage, stuck candidates, job health, pain points, CSV export |
 | `app/routes/interview_questions_routes.py`, `evaluation_routes.py`, `fact_checker_routes.py` | Interview kit |
 | `app/mcp_server.py` | MCP endpoint at `/mcp` for AI assistants, API-key auth ([MCP.md](MCP.md)) |

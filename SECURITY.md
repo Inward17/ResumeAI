@@ -31,6 +31,7 @@ Flag any change that breaks these rules. Severity guidance is in [AGENTS.md](AGE
 ### Roles and invitations
 
 - Changing the workspace, members, invites or API keys requires an owner or admin (`require_manager`). The one exception: members may remove themselves.
+- Candidate access and decisions, job, member, invite, key and settings changes are written to the audit log with `audit.record(...)` (`backend/app/services/audit.py`). A new route that reads candidate data in bulk or changes any of these must record an event. Events hold ids and names only, never resume text or contact details: no email addresses (members and invites are stored by uid / invite id and their emails are looked up when the log is read). Nothing in the app updates or deletes them. Events are written after the change they describe and a failed write never fails the request, so the log is best-effort activity history, not a guaranteed or tamper-proof compliance record. Only owners and admins may read the log (`audit.view`); API keys never can.
 - What each role may do with jobs and candidates is one table, `PERMISSIONS` in `backend/app/org.py`:
 
   | Role (stored value) | Sees | May also |
