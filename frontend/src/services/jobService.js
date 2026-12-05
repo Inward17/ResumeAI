@@ -6,7 +6,7 @@
  * Transform functions bridge the gap at the service boundary.
  */
 
-import { apiFetch } from './api';
+import { apiFetch, errorDetail } from './api';
 import { normalizeStatus } from '../lib/statuses';
 
 /* ─────────────────────────────────────────────────────────────
@@ -81,7 +81,7 @@ export const createJob = async (jobData) => {
     });
     if (!response.ok) {
         const err = await response.json().catch(() => ({}));
-        throw new Error(err.detail || 'Failed to create job');
+        throw new Error(errorDetail(err.detail) || 'Failed to create job');
     }
     const rawJob = await response.json();
     return transformJobFromAPI(rawJob);
@@ -96,7 +96,7 @@ export const updateJob = async (jobId, jobData) => {
     });
     if (!response.ok) {
         const err = await response.json().catch(() => ({}));
-        throw new Error(err.detail || 'Failed to update job');
+        throw new Error(errorDetail(err.detail) || 'Failed to update job');
     }
     const rawJob = await response.json();
     return transformJobFromAPI(rawJob);
@@ -116,7 +116,7 @@ export const deleteCandidate = async (jobId, candidateId) => {
     const response = await apiFetch(`/api/v1/jobs/${jobId}/candidates/${candidateId}`, { method: 'DELETE' });
     if (!response.ok) {
         const err = await response.json().catch(() => ({}));
-        throw new Error(err.detail || 'Failed to remove candidate');
+        throw new Error(errorDetail(err.detail) || 'Failed to remove candidate');
     }
     return response.json();
 };
@@ -130,7 +130,7 @@ export const setJobTeam = async (jobId, teamUids) => {
     });
     if (!response.ok) {
         const err = await response.json().catch(() => ({}));
-        throw new Error(err.detail || 'Failed to update the hiring team');
+        throw new Error(errorDetail(err.detail) || 'Failed to update the hiring team');
     }
     return transformJobFromAPI(await response.json());
 };
@@ -278,7 +278,7 @@ export const uploadResumes = async (jobId, files, onProgress) => {
         });
         if (!response.ok) {
             const err = await response.json().catch(() => ({}));
-            throw new Error(err.detail || `Upload failed after ${saved.length} of ${list.length} files`);
+            throw new Error(errorDetail(err.detail) || `Upload failed after ${saved.length} of ${list.length} files`);
         }
         const data = await response.json();
         saved.push(...(data.saved || []));
@@ -306,7 +306,7 @@ export const updateCandidateStatus = async (jobId, candidateId, status) => {
     );
     if (!response.ok) {
         const err = await response.json().catch(() => ({}));
-        throw new Error(err.detail || 'Failed to update status');
+        throw new Error(errorDetail(err.detail) || 'Failed to update status');
     }
     return response.json();
 };
@@ -322,7 +322,7 @@ export const getInterviewQuestions = async (jobId, candidateId, regenerate = fal
     );
     if (!response.ok) {
         const err = await response.json().catch(() => ({}));
-        throw new Error(err.detail || 'Failed to fetch interview questions');
+        throw new Error(errorDetail(err.detail) || 'Failed to fetch interview questions');
     }
     return response.json();
 };
@@ -356,12 +356,14 @@ export const factCheck = async (candidateId, message, candidateName) => {
         {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ message, candidate_name: candidateName }),
+            // The backend caps candidate_name at 120 characters, counted by code point
+            // (Python len); Array.from splits by code point so emoji aren't cut in half
+            body: JSON.stringify({ message, candidate_name: Array.from(candidateName || '').slice(0, 120).join('') }),
         }
     );
     if (!response.ok) {
         const err = await response.json().catch(() => ({}));
-        throw new Error(err.detail || 'Something went wrong while checking that claim. Please try again.');
+        throw new Error(errorDetail(err.detail) || 'Something went wrong while checking that claim. Please try again.');
     }
     return response.json();
 };
@@ -383,9 +385,7 @@ export const generateJobDescription = async ({ title, seniority, location, emplo
     });
     if (!response.ok) {
         const err = await response.json().catch(() => ({}));
-        // 422 detail is a list of field errors
-        const detail = Array.isArray(err.detail) ? `Check the inputs: ${err.detail[0]?.msg || 'invalid value'}` : err.detail;
-        throw new Error(detail || 'Could not write the job description. Please try again.');
+        throw new Error(errorDetail(err.detail) || 'Could not write the job description. Please try again.');
     }
     const d = await response.json();
     return {
@@ -429,7 +429,7 @@ const coverLetterRequest = async (path, options, fallback) => {
     const response = await apiFetch(path, options);
     if (!response.ok) {
         const err = await response.json().catch(() => ({}));
-        throw new Error(err.detail || fallback);
+        throw new Error(errorDetail(err.detail) || fallback);
     }
     return transformCoverLetter((await response.json()).cover_letter);
 };
@@ -543,7 +543,7 @@ export const startProjectReviews = async (jobId, candidateId, { retry = false } 
     );
     if (!response.ok) {
         const err = await response.json().catch(() => ({}));
-        throw new Error(err.detail || 'Could not start the project review');
+        throw new Error(errorDetail(err.detail) || 'Could not start the project review');
     }
     return response.json();
 };

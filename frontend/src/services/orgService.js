@@ -1,5 +1,5 @@
 /** Organization, team invites, workspace API keys, AI usage, integrations and usage (backend: app/routes/org_routes.py) */
-import { apiFetch } from './api';
+import { apiFetch, errorDetail } from './api';
 
 export const call = async (path, options = {}) => {
     const response = await apiFetch(path, {
@@ -8,7 +8,7 @@ export const call = async (path, options = {}) => {
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
-        const detail = Array.isArray(data.detail) ? data.detail.map((d) => d.msg).join(', ') : data.detail;
+        const detail = errorDetail(data.detail);
         throw new Error(detail || `Request failed (${response.status})`);
     }
     return data;
