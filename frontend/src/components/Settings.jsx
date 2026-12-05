@@ -7,7 +7,7 @@ import { useTheme } from '../lib/theme';
 import { cn } from '../lib/utils';
 import { DEFAULT_PREFERENCES, loadPreferences, savePreferences } from '../lib/preferences';
 import { Card, CardHeader, PageContainer, PageHeader, Button } from './common';
-import { TeamSettings, AiSettings, IntegrationsSettings, ApiKeysSettings, UsageSettings } from './WorkspaceSettings';
+import { TeamSettings, AiSettings, IntegrationsSettings, ApiKeysSettings, UsageSettings, RetentionSettings } from './WorkspaceSettings';
 
 const THRESHOLDS = [
   {
@@ -117,6 +117,7 @@ const SECTIONS = [
   { id: 'integrations', label: 'Integrations', description: 'Your calendar and email, Slack, and the services ResumeAI runs on with their live limits and this workspace’s own keys.', Component: IntegrationsSettings },
   { id: 'api-keys', label: 'API keys', description: 'Keys for calling the ResumeAI API.', Component: ApiKeysSettings },
   { id: 'usage', label: 'Plan & usage', description: 'Plan and workspace counts.', Component: UsageSettings },
+  { id: 'retention', label: 'Data retention', description: 'How long candidate data is kept after a final decision.', Component: RetentionSettings },
 ];
 
 const Settings = () => {

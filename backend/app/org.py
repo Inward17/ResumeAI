@@ -39,7 +39,7 @@ RESTRICTED_ROLES = ("hiring_manager", "interviewer")
 # "member" is shown as "Recruiter". Restricted roles act only on jobs they are assigned to.
 _VIEW = {"candidate.view", "interview.questions", "evaluation.write", "fact_check"}
 _RECRUITER = _VIEW | {"job.create", "job.edit", "job.delete", "job.assign_team", "candidate.upload",
-                      "candidate.delete", "candidate.status", "candidate.verify", "ai.run"}
+                      "candidate.delete", "candidate.export", "candidate.status", "candidate.verify", "ai.run"}
 PERMISSIONS = {
     "owner": _RECRUITER,
     "admin": _RECRUITER,
