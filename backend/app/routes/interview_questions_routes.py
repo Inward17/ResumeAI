@@ -5,10 +5,11 @@ Uses Groq API, caches results in the applications collection.
 from fastapi import APIRouter, Depends, HTTPException
 from app.auth import AuthUser, get_current_user, refuse_sample, require_job_action
 from app.org import ensure_org
-from app.services.quota import rate_limit, use_quota
+from app.services.quota import rate_limit, refund_quota, use_quota
 from bson import ObjectId
 
 from app.database import db
+from app.services import blind
 from app.services.interview_questions_service import generate_interview_questions
 
 router = APIRouter(prefix="/jobs", tags=["interview-questions"])
@@ -24,7 +25,7 @@ async def get_interview_questions(job_id: str, candidate_id: str, regenerate: bo
     Cached questions are "stale" when the cover letter analysis changed since they
     were generated; they are only regenerated when the caller asks (regenerate=true).
     """
-    rate_limit(user.uid, "ai")
+    await rate_limit(user.uid, "ai")
 
     # ── 1. Check cache ───────────────────────────────────────────────────
     application = await db.applications.find_one({
@@ -38,9 +39,12 @@ async def get_interview_questions(job_id: str, candidate_id: str, regenerate: bo
     letter = application.get("cover_letter") or {}
     letter_at = letter.get("analyzed_at") if letter.get("analysis_status") == "done" else None
     cached = application.get("interview_questions")
+    # Blind screening: questions shown masked, and generated without the name, school or contact details
+    masker = await blind.masker(job_id, candidate_id)
+    hide = masker.redact if masker else (lambda v: v)
     if cached and not regenerate:
         stale = application.get("interview_questions_cover_letter_at") != letter_at
-        return {"status": "success", "questions": cached, "cached": True, "stale": stale}
+        return {"status": "success", "questions": hide(cached), "cached": True, "stale": stale}
 
     # ── 2. Fetch context data ────────────────────────────────────────────
     # Job
@@ -67,14 +71,19 @@ async def get_interview_questions(job_id: str, candidate_id: str, regenerate: bo
     # ── 3. Generate questions via Groq ───────────────────────────────────
     # Only uncached requests reach Groq, so only they count against the daily quota
     refuse_sample(application.get("is_sample"))
-    await use_quota(await ensure_org(user), "ai_call", feature="interview_questions", user=user)
+    org_id = await ensure_org(user)
+    await use_quota(org_id, "ai_call", feature="interview_questions", user=user)
     print(f"[InterviewQ] Generating questions for candidate={candidate_id}, job={job_id}...")
-    questions = await generate_interview_questions(
-        job=dict(job),
-        candidate=dict(candidate),
-        verification=dict(verification) if verification else None,
-        cover_letter=letter.get("analysis") if letter_at else None,
-    )
+    try:
+        questions = await generate_interview_questions(
+            job=dict(job),
+            candidate=hide(dict(candidate)),
+            verification=dict(verification) if verification else None,
+            cover_letter=letter.get("analysis") if letter_at else None,
+        )
+    except Exception:
+        await refund_quota(org_id, "ai_call", feature="interview_questions")
+        raise
 
     if questions:
         # ── 4. Cache on the existing application (never create one) ──────
@@ -83,6 +92,7 @@ async def get_interview_questions(job_id: str, candidate_id: str, regenerate: bo
             {"$set": {"interview_questions": questions, "interview_questions_cover_letter_at": letter_at}},
         )
         print(f"[InterviewQ] ✅ Cached {len(questions)} questions for {candidate_id}")
-        return {"status": "success", "questions": questions, "cached": False, "stale": False}
+        return {"status": "success", "questions": hide(questions), "cached": False, "stale": False}
     # No made-up fallback: the interviewer should know the AI part isn't working
+    await refund_quota(org_id, "ai_call", feature="interview_questions")
     raise HTTPException(503, "The AI service is down, so interview questions can't be generated right now. Try again later.")

@@ -13,6 +13,7 @@ import json
 import os
 import re
 import zipfile
+from contextlib import AsyncExitStack
 from datetime import datetime
 
 from bson import ObjectId
@@ -22,7 +23,7 @@ from fastapi.responses import Response
 from app.auth import AuthUser, get_current_user, require_job_action
 from app.database import db
 from app.org import access, job_filter, membership, reject_api_key, require_manager
-from app.services import retention
+from app.services import blind, retention, upload_store
 from app.services.retention import RetentionPolicy
 
 router = APIRouter(tags=["data protection"])
@@ -79,6 +80,8 @@ async def export_candidate(job_id: str, candidate_id: str, job: dict = Depends(r
     from app.routes.resume import RESUMES_DIR, _tasks_of
 
     job_ids = [str(j["_id"]) async for j in db.jobs.find(job_filter(await access(user)), {"_id": 1})]
+    if await blind.masked_pairs((jid, candidate_id) for jid in job_ids):
+        raise HTTPException(403, "Reveal this candidate’s identity before exporting their data.")
     titles = {str(j["_id"]): j.get("job_title") async for j in db.jobs.find(
         {"_id": {"$in": [ObjectId(j) for j in job_ids]}}, {"job_title": 1})}
     in_ours = {"candidate_id": candidate_id, "job_id": {"$in": job_ids}}
@@ -101,12 +104,15 @@ async def export_candidate(job_id: str, candidate_id: str, job: dict = Depends(r
         "interviews": [_clean(i, ("token_hash",)) async for i in db.interviews.find(in_ours)],
         "uploads": [_clean(t, ("worker_id",)) for t in tasks],
     }
-    files = {}
-    for name in [candidate.get("filename"), *(t.get("filename") for t in tasks)]:
-        if name:
-            base = os.path.basename(name)
-            files[base] = os.path.join(RESUMES_DIR, base)
-    content = await asyncio.to_thread(_zip, data, files)
+    names = dict.fromkeys(name for name in [candidate.get("filename"), *(t.get("filename") for t in tasks)] if name)
+    async with AsyncExitStack() as copies:
+        files = {}
+        for name in names:
+            try:
+                files[os.path.basename(name)] = await copies.enter_async_context(upload_store.local_copy(name, RESUMES_DIR))
+            except upload_store.UploadMissing:
+                continue
+        content = await asyncio.to_thread(_zip, data, files)
     safe = re.sub(r"[^A-Za-z0-9_-]", "", candidate_id)[:64] or "candidate"
     return Response(content, media_type="application/zip", headers={
         "Content-Disposition": f'attachment; filename="candidate-{safe}.zip"', "Cache-Control": "no-store"})

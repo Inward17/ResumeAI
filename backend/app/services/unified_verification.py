@@ -9,12 +9,13 @@ from datetime import datetime
 
 from rapidfuzz import fuzz
 
-from app import database
+from app import database, telemetry
 from app.services.linkedinScraper import scrape_linkedin_profiles
 from app.services.verifier import verify_profile, _clean_company_name, _clean_education_name
 from app.services.github_services_v2 import verify_github, GitHubVerificationResult
 from app.services.coding_profiles import fetch_all as fetch_coding_profiles, check_profiles
 from app.services.portfolios import fetch_all as fetch_portfolios, check_portfolios
+from app.services.http_retry import source_status
 from app.models.verification_data_model import (
     VerificationDataModel,
     GitHubDataModel,
@@ -106,6 +107,7 @@ class UnifiedVerificationService:
         coding_claims: Optional[List[dict]] = None,
         portfolios: Optional[Dict[str, str]] = None,
         portfolio_claims: Optional[List[dict]] = None,
+        previous: Optional[dict] = None,
     ) -> VerificationDataModel:
         """
         Run all verifications concurrently and store results.
@@ -119,6 +121,8 @@ class UnifiedVerificationService:
             coding_claims: claims about those profiles found in the resume text
             portfolios: {platform: handle} for Behance, Dribbble, Kaggle, Stack Overflow, plus "website": url
             portfolio_claims: claims about those found in the resume text
+            previous: the candidate's stored verification doc; sources it checked fine are
+                reused instead of re-run (Retry re-runs only the ones that failed)
             
         Returns:
             Complete verification data model
@@ -133,35 +137,49 @@ class UnifiedVerificationService:
         run_cache.set(candidate_id, "resume", parsed_resume or {})
         run_cache.set(candidate_id, "codingClaims", coding_claims or [])
         run_cache.set(candidate_id, "portfolioClaims", portfolio_claims or [])
+        reused = _reusable(previous)
+        if "github" in reused:
+            github_username = None
+        if "linkedin" in reused:
+            linkedin_url = None
+        if "webSearch" in reused:
+            profile_data = None
+        if "codingProfiles" in reused:
+            coding_profiles = None
+        if "portfolios" in reused:
+            portfolios = None
         
         if github_username:
             # Pass the full parsed resume (not just the web-search stub)
             # so that projects reach the resume→repo matching stage.
-            tasks.append(self._verify_github(candidate_id, github_username, parsed_resume, cache=run_cache))
+            tasks.append(telemetry.verification_source("github", self._verify_github(candidate_id, github_username, parsed_resume, cache=run_cache)))
             task_names.append("github")
         else:
             run_cache.set(candidate_id, "github", None)
         
         if linkedin_url:
-            tasks.append(self._verify_linkedin(candidate_id, linkedin_url, cache=run_cache))
+            tasks.append(telemetry.verification_source("linkedin", self._verify_linkedin(candidate_id, linkedin_url, cache=run_cache)))
             task_names.append("linkedin")
         else:
             run_cache.set(candidate_id, "linkedin", None)
         
         if profile_data:
-            tasks.append(self._verify_web_search(candidate_id, profile_data, cache=run_cache))
+            tasks.append(telemetry.verification_source("webSearch", self._verify_web_search(candidate_id, profile_data, cache=run_cache)))
             task_names.append("webSearch")
         else:
             run_cache.set(candidate_id, "webSearch", None)
 
         if coding_profiles:
-            tasks.append(self._verify_coding_profiles(candidate_id, coding_profiles, cache=run_cache))
+            tasks.append(telemetry.verification_source("codingProfiles", self._verify_coding_profiles(candidate_id, coding_profiles, cache=run_cache)))
             task_names.append("codingProfiles")
 
         if portfolios:
-            tasks.append(self._verify_portfolios(candidate_id, portfolios, cache=run_cache))
+            tasks.append(telemetry.verification_source("portfolios", self._verify_portfolios(candidate_id, portfolios, cache=run_cache)))
             task_names.append("portfolios")
         
+        for key, value in reused.items():
+            run_cache.set(candidate_id, key, value)
+
         # Execute all tasks concurrently
         if tasks:
             results = await asyncio.gather(*tasks, return_exceptions=True)
@@ -212,7 +230,8 @@ class UnifiedVerificationService:
                 "success": False,
                 "error": "The GitHub check couldn't be completed",
                 "score": 0,
-                "redFlags": ["GitHub verification failed"]
+                "redFlags": ["GitHub verification failed"],
+                "source_status": source_status(e),
             }
             target_cache.set(candidate_id, "github", error_result)
             return error_result
@@ -234,14 +253,15 @@ class UnifiedVerificationService:
                 target_cache.set(candidate_id, "linkedin", linkedin_data)
                 return linkedin_data
             else:
-                error_result = {"error": "LinkedIn scraping failed", "status": "failed"}
+                error_result = {"error": "No LinkedIn profile found", "status": "failed"}
                 target_cache.set(candidate_id, "linkedin", error_result)
                 return error_result
                 
         except Exception as e:
             # Returned by the verification API: plain words; the exception goes to the log
             logger.warning("LinkedIn check failed for %s: %r", candidate_id, e)
-            error_result = {"error": "The LinkedIn check couldn't be completed", "status": "failed"}
+            error_result = {"error": "The LinkedIn check couldn't be completed", "status": "failed",
+                            "source_status": source_status(e)}
             target_cache.set(candidate_id, "linkedin", error_result)
             return error_result
     
@@ -261,7 +281,8 @@ class UnifiedVerificationService:
         except Exception as e:
             # Returned by the verification API: plain words; the exception goes to the log
             logger.warning("web check failed for %s: %r", candidate_id, e)
-            error_result = {"error": "The web check couldn't be completed", "status": "failed"}
+            error_result = {"error": "The web check couldn't be completed", "status": "failed",
+                            "source_status": source_status(e)}
             target_cache.set(candidate_id, "webSearch", error_result)
             return error_result
     
@@ -513,7 +534,8 @@ class UnifiedVerificationService:
             )
             discrepancies.extend(Discrepancy(**d) for d in portfolio_discrepancies)
 
-        # Build verification status
+        # Build verification status. "sources" says whether each check could run at all
+        # (ok / failed / rate_limited / unavailable / skipped), so partial results are visible.
         verification_status = VerificationStatusModel(
             linkedin=linkedin_status,
             github=github_status,
@@ -521,13 +543,14 @@ class UnifiedVerificationService:
             codingProfiles=coding_status,
             portfolios=portfolio_status,
             discrepancies=discrepancies,
+            sources={"github": _source_status(gh_cached), "linkedin": _source_status(cached.get("linkedin")),
+                     "webCheck": _source_status(cached.get("webSearch"))},
         )
         
         # Calculate match scores. Coding profiles and portfolios are extra evidence only: they never
         # change credibility, and alone they give no score (the UI shows "not verified").
-        match_score = None
-        if any(cached.get(k) is not None for k in ("github", "linkedin", "webSearch")):
-            match_score = self._calculate_match_scores(github_data, linkedin_match, web_search_data)
+        # None when no source could be used: "couldn't check" is not "0% credible".
+        match_score = self._calculate_match_scores(github_data, linkedin_match, web_search_data)
         
         # Create verification data model
         verification_data = VerificationDataModel(
@@ -553,8 +576,8 @@ class UnifiedVerificationService:
         github_data: Optional[GitHubDataModel],
         linkedin_match: Optional[float],
         web_search_data: Optional[WebSearchDataModel]
-    ) -> MatchScoreModel:
-        """Calculate credibility match scores.
+    ) -> Optional[MatchScoreModel]:
+        """Calculate credibility match scores (None when no source could be used).
 
         Each source only takes part in the weighted average when it actually
         had something to check, so a missing source never drags the score down.
@@ -580,16 +603,19 @@ class UnifiedVerificationService:
         # GitHub (50%) + LinkedIn presence (20%) + Web verification (30%)
         overall = 0
         weights = 0
+        used: List[str] = []
         
         github_score = github_data.score100 if (github_data and github_data.score100) else (github_data.score if github_data else 0)
         if github_data and github_data.success:
             overall += github_score * 0.5
             weights += 0.5
+            used.append("github")
         
         # LinkedIn scores by agreement with the resume, not mere existence
         if linkedin_match is not None:
             overall += linkedin_match * 0.2
             weights += 0.2
+            used.append("linkedin")
         
         if web_scores:
             # The web check only shows the organisations exist, not that the
@@ -597,14 +623,19 @@ class UnifiedVerificationService:
             avg_web = min(sum(web_scores) / len(web_scores), WEB_CHECK_MAX)
             overall += avg_web * 0.3
             weights += 0.3
-        
-        overall_credibility = round(overall / weights, 2) if weights > 0 else 0
+            used.append("webCheck")
+
+        # Sources that failed or were unavailable are left out and the weights re-normalised
+        if not used:
+            return None
+        overall_credibility = round(overall / weights, 2)
         
         return MatchScoreModel(
             experienceMatch=experience_match,
             skillsMatch=skills_match,
             linkedinMatch=round(linkedin_match, 2) if linkedin_match is not None else 0,
-            overallCredibility=overall_credibility
+            overallCredibility=overall_credibility,
+            sourcesUsed=used,
         )
     
     async def _persist_to_db(self, verification_data: VerificationDataModel):
@@ -625,6 +656,59 @@ class UnifiedVerificationService:
             update,
             upsert=True
         )
+
+
+def _source_status(value) -> str:
+    """ok / failed / rate_limited / unavailable / skipped for one cached source result."""
+    if value is None:
+        return "skipped"
+    if hasattr(value, "to_mongo_dict"):  # GitHubVerificationResult (or a reused one)
+        status = getattr(value, "sourceStatus", None)
+        return status if isinstance(status, str) and status else "ok"
+    if isinstance(value, dict) and (value.get("error") or value.get("success") is False):
+        return value.get("source_status") or "failed"
+    return "ok"
+
+
+class _StoredGitHub:
+    """A GitHub result from an earlier run, in the shape _build_and_persist reads."""
+
+    sourceStatus = None
+
+    def __init__(self, d: dict):
+        self.success = bool(d.get("success"))
+        self.username = d.get("username")
+        self.score100 = d.get("score100") or d.get("score") or 0
+        self.score40 = d.get("score40") or 0
+        self.confidenceLevel = d.get("confidenceLevel") or "LOW"
+        self.redFlags = d.get("redFlags") or []
+        self._v2 = d.get("github_v2_data") or {}
+
+    def to_mongo_dict(self) -> dict:
+        return self._v2
+
+
+def _reusable(previous: Optional[dict]) -> Dict[str, Any]:
+    """Cache entries from a stored verification doc for the sources that were checked fine.
+
+    Docs from before per-source statuses existed reuse nothing (everything re-runs).
+    """
+    if not previous:
+        return {}
+    sources = (previous.get("verificationStatus") or {}).get("sources") or {}
+    out: Dict[str, Any] = {}
+    if sources.get("github") == "ok" and previous.get("githubData"):
+        out["github"] = _StoredGitHub(previous["githubData"])
+    if sources.get("linkedin") == "ok" and previous.get("linkedinData"):
+        out["linkedin"] = previous["linkedinData"]  # same field names as the scraped profile
+    web_results = (previous.get("webSearchData") or {}).get("results") or []
+    if sources.get("webCheck") == "ok" and web_results:
+        out["webSearch"] = web_results[0]  # same shape verify_profile returns
+    if sources and previous.get("codingProfilesData"):
+        out["codingProfiles"] = previous["codingProfilesData"]
+    if sources and previous.get("portfoliosData"):
+        out["portfolios"] = previous["portfoliosData"]
+    return out
 
 
 def _resume_companies(parsed: dict) -> List[str]:

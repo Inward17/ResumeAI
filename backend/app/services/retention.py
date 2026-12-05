@@ -36,6 +36,7 @@ from pydantic import BaseModel, Field
 from pymongo.errors import DuplicateKeyError
 
 from app.database import db
+from app.services import upload_store
 
 logger = logging.getLogger(__name__)
 
@@ -140,9 +141,7 @@ async def _delete_files(filenames) -> bool:
     ok = True
     for name in dict.fromkeys(f for f in filenames if f):
         try:
-            await asyncio.to_thread(os.remove, os.path.join(resume.RESUMES_DIR, os.path.basename(name)))
-        except FileNotFoundError:
-            pass
+            await upload_store.delete(name, resume.RESUMES_DIR)
         except OSError as e:
             logger.warning("Retention could not delete a stored resume file: %s", type(e).__name__)
             ok = False

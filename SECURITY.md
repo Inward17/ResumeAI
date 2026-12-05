@@ -31,6 +31,7 @@ Flag any change that breaks these rules. Severity guidance is in [AGENTS.md](AGE
 ### Roles and invitations
 
 - Changing the workspace, members, invites or API keys requires an owner or admin (`require_manager`). The one exception: members may remove themselves.
+- Candidate access and decisions, job, member, invite, key and settings changes are written to the audit log with `audit.record(...)` (`backend/app/services/audit.py`). A new route that reads candidate data in bulk or changes any of these must record an event. Events hold ids and names only, never resume text or contact details: no email addresses (members and invites are stored by uid / invite id and their emails are looked up when the log is read). Nothing in the app updates or deletes them. Events are written after the change they describe and a failed write never fails the request, so the log is best-effort activity history, not a guaranteed or tamper-proof compliance record. Only owners and admins may read the log (`audit.view`); API keys never can.
 - What each role may do with jobs and candidates is one table, `PERMISSIONS` in `backend/app/org.py`:
 
   | Role (stored value) | Sees | May also |
@@ -41,6 +42,7 @@ Flag any change that breaks these rules. Severity guidance is in [AGENTS.md](AGE
 
   Every role can view candidates, generate interview questions, submit evaluations and use the fact checker on the jobs it sees.
 - Job queries for listings must use `job_filter(access(user))`, so hiring managers and interviewers never see unassigned jobs, in lists or aggregates. Routes that change something use `require_job_action("<action>")`; an unassigned job is a 404, a job the role may see but not change is a 403.
+- Blind screening (`app/services/blind.py`): when it is on for a job, candidate identity (name, contacts, profile handles and links, resume file name, schools, graduation years) is masked in API responses until a reveal is recorded on the application (`identity_revealed`: who, when, why). Only two things record it: an owner/admin's "Reveal identity" (`blind.manage`), or the first move to Interview, Offer or Hired by someone allowed to change the stage (`candidate.status`; interviews need the name and email for calendar invites). Stage history on its own never reveals. While masked, scheduling responses and Slack notices use the pseudonym and report only whether the candidate email went (no address, text or provider error). Masking happens on the server, so every surface that returns candidate data for a job (list, dossier pieces, interview questions, cover letters, project reviews, fact checker, verification data, reports and CSV, interviews list, MCP) must go through it. Recruiters and API keys can't change the setting or use Reveal.
 - Workspace API keys always act with Recruiter (`member`) rights, whatever the creator's current role; they stop working when the creator leaves. They can't remove candidates or schedule interviews.
 - The workspace owner can't be removed or demoted.
 - Invites must stay random, expiring, single-use and bound to the invited email address: accepting needs a signed-in account with that address.
@@ -52,6 +54,7 @@ Flag any change that breaks these rules. Severity guidance is in [AGENTS.md](AGE
 - Workspace API keys are stored only as hashes and shown once, at creation.
 - Calendar, email and Slack tokens (and Slack webhook URLs) are Fernet-encrypted with `PROVIDER_KEYS_SECRET` and never returned by the API. OAuth scopes stay minimal, and after sign-in the browser is redirected only to `APP_URL`. Slack webhooks must be `https://hooks.slack.com/services/…`. A person's calendar and mail connections act only while they are a member of that workspace: removing or leaving deletes and revokes them.
 - Keys must not appear in logs, error messages, API responses or URLs. Send them in headers where the provider allows it.
+- `OTEL_EXPORTER_OTLP_HEADERS` holds the telemetry backend's API key: keep it in the host's secrets like any other key.
 - Deploy secrets stay in GitHub Actions and Hugging Face settings. Workflows must not print them, or expose them to pull requests from forks.
 
 ### Untrusted input
@@ -71,11 +74,13 @@ Resumes, and everything fetched about a candidate (GitHub repositories, READMEs,
 
 - Don't log resume contents or contact details. Log candidate ids instead.
 - Deleting a job must also remove its applications and evaluations.
-- Removing a candidate from a job (`DELETE /api/v1/jobs/{job_id}/candidates/{candidate_id}`, `candidate.delete`) must remove everything stored for that application, and the candidate's resume and verification data once no job holds them. It is permanent, so workspace API keys can't call it, even though they otherwise act with Recruiter rights.
+- Removing a candidate from a job (`DELETE /api/v1/jobs/{job_id}/candidates/{candidate_id}`, `candidate.delete`) must remove everything stored for that application, and the candidate's resume and verification data once no job holds them. It is permanent, so workspace API keys can't call it, even though they otherwise act with Recruiter rights. A write that can recreate candidate data (bookings, evaluations, scorecards) must go through the application's removal guard in `app/services/erasure.py`, and a resume file that can't be deleted must stay in `file_cleanup` until it is.
 - Retention policies (`orgs.retention`, owner/admin only, off by default) delete or anonymise candidates some months after a final status, with the same refusals as a manual removal. Anonymising must leave nothing that identifies the person (name, contacts, links, resume text or file, cover letter, interview notes, raw verification data); only status, dates, history and scores stay for reports.
 - The candidate data export (`GET /api/v1/jobs/{job_id}/candidates/{candidate_id}/export`, `candidate.export`: owners, admins, recruiters) returns only this workspace's records and never secrets such as scheduling-link hashes. It is a bulk copy of personal data, so workspace API keys can't call it.
 - Candidate data sent to a new third-party service, or stored in new browser storage, needs a stated reason in the pull request.
 - Test data and fixtures must be fictional (`example.com` addresses).
+- Telemetry (`app/telemetry.py`, [OBSERVABILITY.md](docs/OBSERVABILITY.md#privacy-rules)) carries ids, counts, statuses and error types only: never names, emails, resume text, file names, prompts, query strings, URL paths of outgoing calls, exception messages or database statements. Log export to the telemetry backend stays off by default.
+- Telemetry covers every workspace. The Settings > Observability tab (`GET /api/observability/config`) appears only for verified emails in `OBSERVABILITY_ADMIN_EMAILS` (never API keys), but that only hides the iframe: Grafana must enforce its own login. Anonymous Grafana access exists only in `docker-compose.observability.yml`, bound to 127.0.0.1.
 
 ### Browser and transport
 

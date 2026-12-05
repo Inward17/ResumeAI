@@ -135,6 +135,8 @@ class GitHubVerificationResult:
     # Metadata
     error: Optional[str] = None
     analyzedAt: Optional[str] = None
+    # Why the check couldn't run ("rate_limited" / "unavailable"); None when GitHub answered
+    sourceStatus: Optional[str] = None
 
     # ─────────────────────────────────────────────────────────────
     # Mongo serialisation

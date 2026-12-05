@@ -9,7 +9,7 @@ import {
 import { useToast } from '../hooks/use-toast';
 import { cn } from '../lib/utils';
 import {
-  getOrg, renameOrg, changeMemberRole, removeMember, inviteMember, revokeInvite,
+  getOrg, renameOrg, setBlindScreening, setVerificationSettings, changeMemberRole, removeMember, inviteMember, revokeInvite,
   listApiKeys, createApiKey, revokeApiKey, getUsage,
   getAiUsage, getIntegrations, testIntegration, saveProviderKey, removeProviderKey,
   getRetention, saveRetention, previewRetention,
@@ -46,6 +46,41 @@ const ErrorCard = ({ error, onRetry }) => (
 );
 
 /* ── Team ──────────────────────────────────────────────────────────── */
+
+/** When GitHub, LinkedIn and web checks run: on every upload, or only for shortlisted candidates. */
+const VerificationCard = ({ settings = { mode: 'all', threshold: 60 }, manager, onSave }) => {
+  const [mode, setMode] = useState(settings.mode);
+  const [threshold, setThreshold] = useState(String(settings.threshold));
+  useEffect(() => { setMode(settings.mode); setThreshold(String(settings.threshold)); }, [settings.mode, settings.threshold]);
+  const value = Number(threshold);
+  const valid = Number.isInteger(value) && value >= 0 && value <= 100;
+  const changed = mode !== settings.mode || value !== settings.threshold;
+  return (
+    <Card>
+      <CardHeader title="Verification" subtitle="GitHub, LinkedIn and web checks cost time and paid lookups. Choose when they run." />
+      <form className="space-y-4 p-5" onSubmit={(e) => { e.preventDefault(); if (valid) onSave(mode, value); }}>
+        <Field label="Run the checks" htmlFor="verify-mode">
+          <Select id="verify-mode" value={mode} onChange={(e) => setMode(e.target.value)} disabled={!manager}>
+            <option value="all">For every uploaded resume</option>
+            <option value="shortlist">Only for shortlisted candidates</option>
+          </Select>
+        </Field>
+        {mode === 'shortlist' && (
+          <Field label="Shortlist at role match of (%)" htmlFor="verify-threshold">
+            <Input id="verify-threshold" type="number" inputMode="numeric" min={0} max={100} className="w-28"
+              value={threshold} onChange={(e) => setThreshold(e.target.value)} disabled={!manager} aria-describedby="verify-help" />
+          </Field>
+        )}
+        <p id="verify-help" className="text-xs leading-relaxed text-ink-3">
+          {mode === 'shortlist'
+            ? 'Every resume is still parsed and scored against the job. Candidates at or above this role match, with no required skill missing, are checked automatically; for the rest, credibility shows "Not checked yet" until someone clicks Verify.'
+            : 'Every resume is checked as soon as it is uploaded.'}
+        </p>
+        {manager && <Button type="submit" variant="secondary" disabled={!valid || !changed}>Save</Button>}
+      </form>
+    </Card>
+  );
+};
 
 export const TeamSettings = () => {
   const { toast } = useToast();
@@ -116,6 +151,29 @@ export const TeamSettings = () => {
           {manager && <Button type="submit" variant="secondary" disabled={!name.trim() || name.trim() === org.name}>Save</Button>}
         </form>
       </Card>
+
+      <Card>
+        <CardHeader title="Blind screening"
+          subtitle="Hide candidates' names, contact details, links, schools and graduation years until they reach Interview. Scores don't change." />
+        <div className="p-5 text-sm">
+          {manager ? (
+            <label className="flex cursor-pointer items-start gap-3">
+              <input type="checkbox" className="mt-0.5 h-4 w-4 accent-primary" checked={!!org.blind_screening}
+                onChange={(e) => run(() => setBlindScreening(e.target.checked),
+                  e.target.checked ? 'Blind screening is on' : 'Blind screening is off')()} />
+              <span>
+                <span className="block text-ink">Use blind screening for every job</span>
+                <span className="block text-ink-3">Each job can override this. Owners and admins can reveal a candidate early; the reveal is recorded.</span>
+              </span>
+            </label>
+          ) : (
+            <p className="text-ink-3">Blind screening is {org.blind_screening ? 'on' : 'off'} for this workspace. Owners and admins can change it.</p>
+          )}
+        </div>
+      </Card>
+
+      <VerificationCard settings={org.verification} manager={manager}
+        onSave={(mode, threshold) => run(() => setVerificationSettings(mode, threshold), 'Verification setting saved')()} />
 
       {manager && (
         <Card>
@@ -531,7 +589,7 @@ export const AiSettings = () => {
       <Card>
         <CardHeader title="Today's usage" subtitle={`Daily limits for this workspace. They reset at 00:00 UTC (${resets.toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })} your time).`} />
         <div className="grid grid-cols-1 gap-5 p-5 sm:grid-cols-2">
-          {['aiCall', 'resumeUpload'].map((kind) => {
+          {['aiCall', 'resumeUpload', 'verification'].filter((kind) => data.today[kind]).map((kind) => {
             const q = data.today[kind];
             return <MetricRow key={kind} m={{ label: q.label[0].toUpperCase() + q.label.slice(1), used: q.used, limit: q.limit, unit: 'today' }} />;
           })}

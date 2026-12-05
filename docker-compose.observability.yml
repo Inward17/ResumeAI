@@ -1,0 +1,52 @@
+# Local observability stack: Grafana with Tempo (traces), Prometheus/Mimir (metrics)
+# and Loki (logs) in one container, receiving OpenTelemetry from the backend.
+# Guide: docs/OBSERVABILITY.md
+#
+#   docker compose -f docker-compose.yml -f docker-compose.observability.yml --env-file frontend/.env up --build
+#
+# With the API and worker split, also add the worker files (in this order):
+#   -f docker-compose.worker.yml -f docker-compose.observability.worker.yml
+#
+# Grafana -> http://localhost:3300 (opens on the ResumeAI dashboard; read-only without
+#            signing in, admin / admin to edit; the frontend keeps port 3000)
+# OTLP    -> http://localhost:4318 also takes data from a backend run outside Docker
+#            (set OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 in backend/.env)
+# Data lives in the container and is gone when it is removed.
+
+services:
+  lgtm:
+    image: grafana/otel-lgtm:0.42.0
+    ports:
+      # Only this machine can reach them (anonymous access below)
+      - "127.0.0.1:3300:3000"
+      - "127.0.0.1:4318:4318"
+    volumes:
+      # Only the ResumeAI dashboard (home page) and Prometheus/Tempo/Loki: replaces the
+      # image's sample dashboards and the unused Pyroscope data source
+      - ./observability/grafana/dashboards:/otel-lgtm/resumeai-dashboards:ro
+      - ./observability/grafana/provisioning/dashboards/grafana-dashboards.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/grafana-dashboards.yaml:ro
+      - ./observability/grafana/provisioning/datasources/grafana-datasources.yaml:/otel-lgtm/grafana/conf/provisioning/datasources/grafana-datasources.yaml:ro
+    environment:
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /otel-lgtm/resumeai-dashboards/resumeai.json
+      # LOCAL DEVELOPMENT ONLY. Anyone who can reach this port sees every workspace's
+      # metrics, traces and logs without signing in (read-only), and the app's
+      # Settings > Observability tab can show it in an iframe. A deployed Grafana must
+      # use its own login: turn anonymous access off and never expose this container.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_SECURITY_ALLOW_EMBEDDING: "true"
+      GF_USERS_VIEWERS_CAN_EDIT: "true"   # lets the anonymous viewer use Explore (cannot save)
+    restart: unless-stopped
+
+  backend:
+    environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://lgtm:4318
+      OTEL_SERVICE_NAME: resumeai-backend
+      DEPLOYMENT_ENVIRONMENT: local
+      OTEL_METRIC_EXPORT_INTERVAL: "15000"
+      # Logs are off by default (they can quote candidate data); fine on your own machine
+      OTEL_LOGS_EXPORTER: otlp
+      # Settings > Observability; also set OBSERVABILITY_ADMIN_EMAILS in backend/.env
+      GRAFANA_URL: http://localhost:3300
+    depends_on:
+      - lgtm
