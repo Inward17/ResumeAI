@@ -247,8 +247,8 @@ async def get_usage(refresh: bool = False, user: AuthUser = Depends(get_current_
     reject_api_key(user)
     m = await membership(user)
     month_start = datetime.utcnow().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    # Restricted roles count only the jobs they are assigned to
-    jobs = job_filter({**m, "uid": user.uid})
+    # Restricted roles count only the jobs they are assigned to; the sample job doesn't count
+    jobs = {**job_filter({**m, "uid": user.uid}), "is_sample": {"$ne": True}}
     job_ids = [str(j["_id"]) async for j in db.jobs.find(jobs, {"_id": 1})]
     workspace = {
         "jobs": len(job_ids),
@@ -328,7 +328,7 @@ async def save_provider_key(pid: str, body: ProviderKeyIn, user: AuthUser = Depe
     rate_limit(user.uid, "provider_keys")
     _provider(pid)
     if not provider_keys.enabled():
-        raise HTTPException(400, "Set PROVIDER_KEYS_SECRET on the server to allow workspace keys")
+        raise HTTPException(400, "Saving keys isn't turned on for this ResumeAI server. Ask whoever runs it to enable workspace keys.")
     row = await check(pid, key=body.key, refresh=True)
     if row["status"] != "ok":
         raise HTTPException(400, f"{row['name']} didn't accept this key: {row.get('error') or 'check failed'}. Nothing was saved.")

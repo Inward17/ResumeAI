@@ -95,7 +95,7 @@ class TestKeyStorage:
     async def test_no_secret_means_no_workspace_keys(self, client, monkeypatch, provider_http):
         monkeypatch.delenv("PROVIDER_KEYS_SECRET")
         resp = await client.put("/api/org/integrations/groq", json={"key": WS_KEY})
-        assert resp.status_code == 400 and "PROVIDER_KEYS_SECRET" in resp.json()["detail"]
+        assert resp.status_code == 400 and "isn't turned on" in resp.json()["detail"] and "PROVIDER_KEYS_SECRET" not in resp.json()["detail"]
         assert (await client.get("/api/org/integrations")).json()["keys_enabled"] is False
 
     async def test_only_owner_or_admin_can_change_keys(self, client, mock_db, provider_http):

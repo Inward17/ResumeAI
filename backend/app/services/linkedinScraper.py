@@ -40,7 +40,7 @@ async def scrape_linkedin_profiles(urls: list) -> dict:
     """Look up LinkedIn profiles; Firecrawl first, Apify for any it couldn't resolve."""
     fc_key, apify = key_for("firecrawl"), _apify_client()
     if not fc_key and not apify:
-        raise Exception("LinkedIn lookup not configured (set FIRECRAWL_API_KEY or APIFY_TOKEN)")
+        raise Exception("LinkedIn lookup is not configured on this server")
 
     results, missing = [], list(urls)
     if fc_key:

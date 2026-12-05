@@ -4,6 +4,7 @@ import {
   Upload, Clock, Users, MapPin, FileText, AlertTriangle, Search, Briefcase, ArrowDown, ArrowUp, Loader2, ChevronRight, Trash2,
 } from 'lucide-react';
 import { useToast } from '../hooks/use-toast';
+import usePolling from '../hooks/usePolling';
 import CandidateModal from './CandidateModal';
 import { ConfirmDialog } from './Modal';
 import HiringTeam from './HiringTeam';
@@ -21,6 +22,7 @@ import {
   Segmented, SearchInput, Tag, Skeleton, StatusSelect, IconButton,
 } from './common';
 import { SkeletonRegion, RowsSkeleton } from './ui/skeleton';
+import { SampleBanner } from './OnboardingChecklist';
 
 const ACCEPTED_TYPES = '.pdf,.docx,.doc,.txt';
 
@@ -72,12 +74,13 @@ const CandidatePipeline = () => {
   const { toast } = useToast();
   const prefs = useMemo(loadPreferences, []);
   const { can } = usePermissions();
-  const canUpload = can('candidate.upload');
   const canMove = can('candidate.status');
   const canDelete = can('candidate.delete');
   const [removing, setRemoving] = useState(null); // candidate waiting for the remove confirmation
 
   const [job, setJob] = useState(null);
+  // The sample job takes no uploads (the API refuses them too)
+  const canUpload = can('candidate.upload') && !job?.isSample;
   const [jobError, setJobError] = useState(null);
   const [candidates, setCandidates] = useState([]);
   const [scorecardCounts, setScorecardCounts] = useState({}); // { [candidateId]: { submitted, total } }
@@ -129,29 +132,21 @@ const CandidatePipeline = () => {
 
   // Poll resume processing status while anything is queued/processing and
   // refresh the list as candidates finish (they appear once verified).
-  useEffect(() => {
-    let cancelled = false;
-    let timer = null;
-    const tick = async () => {
-      try {
-        const { counts, unpaired_cover_letters: unpaired = 0, tasks = [] } = await getJobTasks(jobId);
-        if (cancelled) return;
-        setTaskCounts(counts);
-        setUnpairedLetters({
-          count: unpaired,
-          files: tasks.filter((t) => t.status === 'cover_letter_unpaired').map((t) => t.original_filename).filter(Boolean),
-        });
-        const finished = counts.done + counts.failed;
-        if (lastFinished.current !== null && finished !== lastFinished.current) fetchCandidates(true);
-        lastFinished.current = finished;
-        if (counts.queued + counts.processing > 0) timer = setTimeout(tick, 3000);
-      } catch {
-        if (!cancelled) timer = setTimeout(tick, 10000);
-      }
-    };
-    tick();
-    return () => { cancelled = true; clearTimeout(timer); };
+  // A new upload (pollKey) starts polling again.
+  const pollTasks = useCallback(async (signal) => {
+    const { counts, unpaired_cover_letters: unpaired = 0, tasks = [] } = await getJobTasks(jobId, { signal });
+    setTaskCounts(counts);
+    setUnpairedLetters({
+      count: unpaired,
+      files: tasks.filter((t) => t.status === 'cover_letter_unpaired').map((t) => t.original_filename).filter(Boolean),
+    });
+    const finished = counts.done + counts.failed;
+    if (lastFinished.current !== null && finished !== lastFinished.current) fetchCandidates(true);
+    lastFinished.current = finished;
+    const active = counts.queued + counts.processing;
+    return active > 0 ? `${counts.queued}/${counts.processing}/${finished}/${unpaired}` : null;
   }, [jobId, pollKey, fetchCandidates]);
+  usePolling(pollTasks);
 
   const uploadFiles = async (fileList) => {
     const files = Array.from(fileList || []);
@@ -296,6 +291,8 @@ const CandidatePipeline = () => {
             </Button>
           )}
         />
+
+        {job?.isSample && <SampleBanner />}
 
         {/* Upload / screening progress */}
         {(uploading || activeTasks > 0 || newFailures > 0 || newUnpaired > 0) && (
