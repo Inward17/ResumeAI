@@ -6,7 +6,7 @@
  * Transform functions bridge the gap at the service boundary.
  */
 
-import { apiFetch } from './api';
+import { apiFetch, errorDetail } from './api';
 import { normalizeStatus } from '../lib/statuses';
 
 /* ─────────────────────────────────────────────────────────────
@@ -33,6 +33,7 @@ const transformJobFromAPI = (job) => ({
     teamUids: job.team_uids || [],
     // Blind screening override: true/false, or null to follow the workspace setting
     blindScreening: job.blind_screening ?? null,
+    isSample: !!job.is_sample,
 });
 
 /* ─────────────────────────────────────────────────────────────
@@ -83,7 +84,7 @@ export const createJob = async (jobData) => {
     });
     if (!response.ok) {
         const err = await response.json().catch(() => ({}));
-        throw new Error(err.detail || 'Failed to create job');
+        throw new Error(errorDetail(err.detail) || 'Failed to create job');
     }
     const rawJob = await response.json();
     return transformJobFromAPI(rawJob);
@@ -98,7 +99,7 @@ export const updateJob = async (jobId, jobData) => {
     });
     if (!response.ok) {
         const err = await response.json().catch(() => ({}));
-        throw new Error(err.detail || 'Failed to update job');
+        throw new Error(errorDetail(err.detail) || 'Failed to update job');
     }
     const rawJob = await response.json();
     return transformJobFromAPI(rawJob);
@@ -118,7 +119,7 @@ export const deleteCandidate = async (jobId, candidateId) => {
     const response = await apiFetch(`/api/v1/jobs/${jobId}/candidates/${candidateId}`, { method: 'DELETE' });
     if (!response.ok) {
         const err = await response.json().catch(() => ({}));
-        throw new Error(err.detail || 'Failed to remove candidate');
+        throw new Error(errorDetail(err.detail) || 'Failed to remove candidate');
     }
     return response.json();
 };
@@ -132,7 +133,7 @@ export const setJobTeam = async (jobId, teamUids) => {
     });
     if (!response.ok) {
         const err = await response.json().catch(() => ({}));
-        throw new Error(err.detail || 'Failed to update the hiring team');
+        throw new Error(errorDetail(err.detail) || 'Failed to update the hiring team');
     }
     return transformJobFromAPI(await response.json());
 };
@@ -175,7 +176,8 @@ export const getJobCandidates = async (jobId) => {
     return (data.candidates || []).map(transformCandidateFromAPI);
 };
 
-const pct = (v) => Math.max(0, Math.min(100, Math.round(Number(v) || 0)));
+// null (shown as "—") for anything that isn't a number: a missing score is not 0%
+const pct = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Math.max(0, Math.min(100, Math.round(Number(v)))));
 const strings = (v) => (Array.isArray(v) ? v.filter(Boolean).map(String) : []);
 
 const transformCandidateFromAPI = (c) => ({
@@ -186,11 +188,11 @@ const transformCandidateFromAPI = (c) => ({
     status: normalizeStatus(c.status),
     applicationDate: c.application_date,
     // All scores are 0–100
-    jdMatchScore: c.jd_match_score == null ? null : pct(c.jd_match_score),
-    githubScore: c.github_score == null ? null : pct(c.github_score),
+    jdMatchScore: pct(c.jd_match_score),
+    githubScore: pct(c.github_score),
     // null = no source could be checked (shown as "—", not 0%)
-    verificationScore: c.verification_score == null ? null : pct(c.verification_score),
-    interviewScore: c.interview_score == null ? null : pct(c.interview_score),
+    verificationScore: pct(c.verification_score),
+    interviewScore: pct(c.interview_score),
     interviewedAt: c.interviewed_at || null,
     scoreDetails: c.score_details || {},
     filename: c.filename,
@@ -207,6 +209,12 @@ const transformCandidateFromAPI = (c) => ({
     // Blind screening: the server already masked name, contacts, links and schools
     identityHidden: !!c.identity_hidden,
     identityRevealed: c.identity_revealed || null,
+    // Resume text a reader can't see (invisible, white or tiny); left out of parsing and scoring
+    hiddenText: c.hidden_text && Number(c.hidden_text.chars) > 0
+        ? { chars: Number(c.hidden_text.chars), excerpt: String(c.hidden_text.excerpt || '') }
+        : null,
+    // Set when the hidden-text check couldn't run, so nothing was scored automatically
+    scoreNote: c.score_note ? String(c.score_note) : null,
     codingProfiles: Array.isArray(c.coding_profiles) ? c.coding_profiles.map(transformCodingProfile) : [],
     portfolios: Array.isArray(c.portfolios) ? c.portfolios.map(transformPortfolio) : [],
     portfolioSkillEvidence: Array.isArray(c.portfolio_skill_evidence)
@@ -307,7 +315,7 @@ export const uploadResumes = async (jobId, files, onProgress) => {
         });
         if (!response.ok) {
             const err = await response.json().catch(() => ({}));
-            throw new Error(err.detail || `Upload failed after ${saved.length} of ${list.length} files`);
+            throw new Error(errorDetail(err.detail) || `Upload failed after ${saved.length} of ${list.length} files`);
         }
         const data = await response.json();
         saved.push(...(data.saved || []));
@@ -317,8 +325,8 @@ export const uploadResumes = async (jobId, files, onProgress) => {
 };
 
 /** Resume processing progress (GET /api/v1/jobs/:id/tasks) */
-export const getJobTasks = async (jobId) => {
-    const response = await apiFetch(`/api/v1/jobs/${jobId}/tasks`);
+export const getJobTasks = async (jobId, { signal } = {}) => {
+    const response = await apiFetch(`/api/v1/jobs/${jobId}/tasks`, { signal });
     if (!response.ok) throw new Error('Failed to fetch processing status');
     return response.json();
 };
@@ -335,7 +343,7 @@ export const updateCandidateStatus = async (jobId, candidateId, status) => {
     );
     if (!response.ok) {
         const err = await response.json().catch(() => ({}));
-        throw new Error(err.detail || 'Failed to update status');
+        throw new Error(errorDetail(err.detail) || 'Failed to update status');
     }
     return response.json();
 };
@@ -351,7 +359,7 @@ export const getInterviewQuestions = async (jobId, candidateId, regenerate = fal
     );
     if (!response.ok) {
         const err = await response.json().catch(() => ({}));
-        throw new Error(err.detail || 'Failed to fetch interview questions');
+        throw new Error(errorDetail(err.detail) || 'Failed to fetch interview questions');
     }
     return response.json();
 };
@@ -385,12 +393,14 @@ export const factCheck = async (candidateId, message, candidateName) => {
         {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ message, candidate_name: candidateName }),
+            // The backend caps candidate_name at 120 characters, counted by code point
+            // (Python len); Array.from splits by code point so emoji aren't cut in half
+            body: JSON.stringify({ message, candidate_name: Array.from(candidateName || '').slice(0, 120).join('') }),
         }
     );
     if (!response.ok) {
         const err = await response.json().catch(() => ({}));
-        throw new Error(err.detail || 'Something went wrong while checking that claim. Please try again.');
+        throw new Error(errorDetail(err.detail) || 'Something went wrong while checking that claim. Please try again.');
     }
     return response.json();
 };
@@ -412,9 +422,7 @@ export const generateJobDescription = async ({ title, seniority, location, emplo
     });
     if (!response.ok) {
         const err = await response.json().catch(() => ({}));
-        // 422 detail is a list of field errors
-        const detail = Array.isArray(err.detail) ? `Check the inputs: ${err.detail[0]?.msg || 'invalid value'}` : err.detail;
-        throw new Error(detail || 'Could not write the job description. Please try again.');
+        throw new Error(errorDetail(err.detail) || 'Could not write the job description. Please try again.');
     }
     const d = await response.json();
     return {
@@ -458,7 +466,7 @@ const coverLetterRequest = async (path, options, fallback) => {
     const response = await apiFetch(path, options);
     if (!response.ok) {
         const err = await response.json().catch(() => ({}));
-        throw new Error(err.detail || fallback);
+        throw new Error(errorDetail(err.detail) || fallback);
     }
     return transformCoverLetter((await response.json()).cover_letter);
 };
@@ -535,8 +543,8 @@ const transformProject = (p) => ({
 });
 
 /** Discovered projects and the latest review (GET /api/v1/jobs/:jobId/candidates/:candidateId/project-reviews) */
-export const getProjectReviews = async (jobId, candidateId) => {
-    const response = await apiFetch(`/api/v1/jobs/${jobId}/candidates/${candidateId}/project-reviews`);
+export const getProjectReviews = async (jobId, candidateId, { signal } = {}) => {
+    const response = await apiFetch(`/api/v1/jobs/${jobId}/candidates/${candidateId}/project-reviews`, { signal });
     if (!response.ok) throw new Error('Could not load project reviews');
     const d = await response.json();
     return {
@@ -557,6 +565,13 @@ export const getProjectReviews = async (jobId, candidateId) => {
     };
 };
 
+/** Review status and a version that changes as projects move on; polled while a review runs */
+export const getProjectReviewStatus = async (jobId, candidateId, { signal } = {}) => {
+    const response = await apiFetch(`/api/v1/jobs/${jobId}/candidates/${candidateId}/project-reviews/status`, { signal });
+    if (!response.ok) throw new Error('Could not load project reviews');
+    return response.json();
+};
+
 /** Start a review, or with retry re-run only the AI step (POST .../project-reviews) */
 export const startProjectReviews = async (jobId, candidateId, { retry = false } = {}) => {
     const response = await apiFetch(
@@ -565,7 +580,7 @@ export const startProjectReviews = async (jobId, candidateId, { retry = false } 
     );
     if (!response.ok) {
         const err = await response.json().catch(() => ({}));
-        throw new Error(err.detail || 'Could not start the project review');
+        throw new Error(errorDetail(err.detail) || 'Could not start the project review');
     }
     return response.json();
 };

@@ -7,12 +7,16 @@ belong to the candidate, not the job); a new run replaces the previous one.
 Evidence only: nothing here touches role match, credibility or any score.
 """
 import asyncio
+import hashlib
+import json
 import logging
 import os
 from datetime import datetime, timedelta
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
 
 from app.auth import AuthUser, get_current_user, require_job_action, require_job_owner
 from app.database import db
@@ -79,6 +83,13 @@ def _public_state(state: dict | None, job_id: str) -> dict | None:
             "requested_at": state.get("requested_at"), "reviewed_at": state.get("reviewed_at"), "projects": projects}
 
 
+# Candidate data and screenshots: never kept in the browser cache
+NO_STORE = {"Cache-Control": "no-store"}
+# Only what changes while a review runs: never the screenshots or page text
+_STATUS_FIELDS = ["status", "error", "started_at", "reviewed_at",
+                  "projects.state", "projects.site_status", "projects.review_status"]
+
+
 @router.get("/{job_id}/candidates/{candidate_id}/project-reviews")
 async def get_project_reviews(job_id: str, candidate_id: str, job: dict = Depends(require_job_owner)):
     candidate, verification = await _context(job_id, candidate_id)
@@ -94,8 +105,28 @@ async def get_project_reviews(job_id: str, candidate_id: str, job: dict = Depend
     masker = await blind.masker(job_id, candidate_id)
     if masker:
         out = masker.redact(out, frozenset({"url"}))
-    return {"firecrawl_configured": visit.configured(), "max_projects": max_projects(),
-            "max_pages": visit.max_pages(), **out}
+    return JSONResponse(jsonable_encoder({
+        "firecrawl_configured": visit.configured(),
+        "max_projects": max_projects(),
+        "max_pages": visit.max_pages(),
+        **out,
+    }), headers=NO_STORE)
+
+
+@router.get("/{job_id}/candidates/{candidate_id}/project-reviews/status", dependencies=[Depends(require_job_owner)])
+async def get_project_review_status(job_id: str, candidate_id: str):
+    """Polled while a review runs: the review's status and a version that changes whenever any
+    project moves on. The frontend fetches the full review only when the version changes."""
+    if not await db.applications.find_one({"job_id": job_id, "candidate_id": candidate_id}, {"_id": 1}):
+        raise HTTPException(404, "Candidate not found")
+    doc = await db.candidates.find_one({"candidate_id": candidate_id},
+                                       {"_id": 0, **{f"project_review.{f}": 1 for f in _STATUS_FIELDS}})
+    if doc is None:
+        raise HTTPException(404, "Candidate not found")
+    state = doc.get("project_review")
+    status = ("failed" if _is_stale(state) else state.get("status")) if state else None
+    version = hashlib.sha1(json.dumps(jsonable_encoder([status, state]), sort_keys=True).encode()).hexdigest()[:16]
+    return JSONResponse({"status": status, "version": version}, headers=NO_STORE)
 
 
 @router.post("/{job_id}/candidates/{candidate_id}/project-reviews", status_code=202)
@@ -114,7 +145,7 @@ async def start_project_reviews(job_id: str, candidate_id: str, retry: bool = Fa
         claim = {"candidate_id": candidate_id, "project_review.projects.review_status": "ai_unavailable", "$or": not_running}
     else:
         if not visit.configured():
-            raise HTTPException(503, "Firecrawl not configured, so deployed projects can't be visited.")
+            raise HTTPException(503, "Website checks aren't set up yet, so deployed projects can't be visited.")
         selected = discovery.select(discovery.all_projects(candidate, verification), job, max_projects())
         if not selected:
             raise HTTPException(400, "No deployed project links were found for this candidate.")

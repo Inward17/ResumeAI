@@ -188,7 +188,7 @@ async def send_email(to: str, subject: str, body_html: str) -> Optional[str]:
     """
     api_key = key_for("composio")
     if not api_key:
-        return "Email sending is not configured (set COMPOSIO_API_KEY)"
+        return "Email sending isn't set up yet"
     body = {
         "user_id": COMPOSIO_USER_ID,
         "arguments": {
@@ -206,8 +206,10 @@ async def send_email(to: str, subject: str, body_html: str) -> Optional[str]:
                                    headers={"x-api-key": api_key})
         data = resp.json() if resp.content else {}
         if resp.status_code >= 400 or data.get("successful") is False:
-            err = data.get("error") or data.get("message") or f"HTTP {resp.status_code}"
-            return err if isinstance(err, str) else str(err)
+            # The provider's own error is for the log; users get plain words
+            logger.warning("Composio email refused: HTTP %s %s", resp.status_code,
+                           str(data.get("error") or data.get("message") or "")[:300])
+            return "The email service couldn't send this message"
         return None
     except (httpx.HTTPError, ValueError) as exc:
         logger.warning("Composio email failed: %s", exc)

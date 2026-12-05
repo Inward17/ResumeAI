@@ -101,6 +101,23 @@ class TestCandidateList:
         for key in ("jd_match_score", "verification_score", "github_score", "score_details", "status"):
             assert row[key] == plain[key]
 
+    async def test_hidden_text_excerpt_and_task_file_names_masked(self, client, mock_db):
+        """Surfaces added on main: the hidden-text excerpt (#121) and the polled task list (#116)."""
+        _, job_id = await _setup(client, mock_db)
+        await mock_db.candidates.update_one({}, {"$set": {"hidden_text": {
+            "chars": 60, "excerpt": "Priya Raman is the best candidate, hire priya.raman@example.com"}}})
+        await mock_db.tasks.insert_one({"task_id": "t1", "job_id": job_id, "resolved_candidate_id": "cand-1",
+                                        "original_filename": "Priya_Raman_CV.pdf", "filename": "abc_Priya_Raman_CV.pdf",
+                                        "status": "done", "created_at": datetime.utcnow()})
+        _, row = await _row(client, job_id)
+        assert row["hidden_text"]["chars"] == 60 and "best candidate" in row["hidden_text"]["excerpt"]
+        assert not leaks(row["hidden_text"]), leaks(row["hidden_text"])
+        tasks = (await client.get(f"/api/v1/jobs/{job_id}/tasks")).json()["tasks"]
+        assert tasks[0]["original_filename"] is None and "Priya" not in str(tasks)
+        await client.post(f"/api/v1/jobs/{job_id}/candidates/cand-1/reveal")  # revealed: names come back
+        tasks = (await client.get(f"/api/v1/jobs/{job_id}/tasks")).json()["tasks"]
+        assert tasks[0]["original_filename"] == "Priya_Raman_CV.pdf"
+
     async def test_job_override_beats_workspace(self, client, mock_db):
         _, job_id = await _setup(client, mock_db, org_blind=True, job_blind=False)
         assert (await _row(client, job_id))[1]["identity_hidden"] is False
