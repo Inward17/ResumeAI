@@ -64,6 +64,21 @@ class TestQuota:
         assert (await client.post("/api/fact-checker/c1", json={"message": "a" * 2001})).status_code == 422
         assert await mock_db.usage_quotas.count_documents({}) == 0
 
+    async def test_fact_checker_too_long_422_shape(self, client, mock_db, owned_job_id):
+        """frontend/src/services/api.js errorDetail() reads loc + msg from this list."""
+        await mock_db.applications.insert_one({"job_id": owned_job_id, "candidate_id": "c1"})
+        resp = await client.post("/api/fact-checker/c1", json={"message": "a" * 2001})
+        assert resp.status_code == 422
+        detail = resp.json()["detail"]
+        assert isinstance(detail, list) and len(detail) == 1
+        assert detail[0]["loc"] == ["body", "message"]
+        assert detail[0]["type"] == "string_too_long"
+        assert "2000 characters" in detail[0]["msg"]
+        # Exactly at the limit is accepted
+        with patch("app.routes.fact_checker_routes.fact_check",
+                   AsyncMock(return_value={"response": "ok", "condition": "general_qa", "extracted_query": ""})):
+            assert (await client.post("/api/fact-checker/c1", json={"message": "a" * 2000})).status_code == 200
+
     async def test_cached_interview_questions_use_no_quota(self, client, mock_db, owned_job_id, monkeypatch):
         monkeypatch.setenv("QUOTA_AI_CALLS_PER_DAY", "0")
         await mock_db.applications.insert_one(
@@ -163,7 +178,8 @@ class TestParseStep:
             await process_resume_task(task)
         doc = await mock_db.tasks.find_one({"task_id": "t1"})
         assert doc["status"] == "failed"
-        assert "RuntimeError" in doc["error"] and "internal-host" not in doc["error"]
+        assert "couldn't be processed" in doc["error"]
+        assert "RuntimeError" not in doc["error"] and "internal-host" not in doc["error"]
         assert not (tmp_path / task["filename"]).exists()
 
     async def test_extraction_timeout_fails_task(self, mock_db, tmp_path):
@@ -173,9 +189,10 @@ class TestParseStep:
         def slow_read(*_):
             import time
             time.sleep(0.5)
-            return "text"
+            from app.utils.file_utils import Extracted
+            return Extracted(["text"])
 
-        with patch("app.routes.resume.read_file", side_effect=slow_read), \
+        with patch("app.routes.resume.extract_document", side_effect=slow_read), \
              patch("app.routes.resume.TEXT_EXTRACT_TIMEOUT_SECONDS", 0.05), \
              patch("app.routes.resume.parse_resume", new=AsyncMock()) as parse:
             await process_resume_task(task)

@@ -213,7 +213,7 @@ class TestVisit:
     async def test_not_configured(self, monkeypatch):
         monkeypatch.delenv("FIRECRAWL_API_KEY", raising=False)
         result = await visit.visit(SHOP, _firecrawl_handler())
-        assert result["site_status"] == "not_configured" and "not configured" in result["site_note"]
+        assert result["site_status"] == "not_configured" and "aren't set up" in result["site_note"]
         assert not visit.configured()
 
     async def test_credits_exhausted_is_an_error_not_down(self, firecrawl):
@@ -384,7 +384,7 @@ class TestEndpoints:
         await _setup(mock_db, owned_job_id)
         assert (await client.get(_url(owned_job_id))).json()["firecrawl_configured"] is False
         r = await client.post(_url(owned_job_id))
-        assert r.status_code == 503 and "Firecrawl not configured" in r.json()["detail"]
+        assert r.status_code == 503 and "aren't set up" in r.json()["detail"] and "Firecrawl" not in r.json()["detail"]
 
     async def test_start_then_refuse_concurrent_and_cooldown(self, client, mock_db, owned_job_id, firecrawl, no_run, test_user):
         await _setup(mock_db, owned_job_id)
@@ -457,6 +457,36 @@ class TestEndpoints:
         assert "job relevance" in review.summary_line(done, "another-job")
         assert "job relevance" not in review.summary_line(done, owned_job_id)
         assert "job relevance" not in review.summary_line(done)  # fact checker: no job
+
+    async def test_status_poll_is_small_and_versioned(self, client, mock_db, owned_job_id, firecrawl):
+        running = {"status": "running", "job_id": owned_job_id, "requested_at": datetime.utcnow(),
+                   "started_at": datetime.utcnow(),
+                   "projects": [{**PROJECT, "state": "visiting", "screenshot": "QUJD" * 5000, "pages": [{"text": "x" * 5000}]}]}
+        await _setup(mock_db, owned_job_id, running)
+        r = await client.get(_url(owned_job_id) + "/status")
+        assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
+        body = r.json()
+        assert set(body) == {"status", "version"} and body["status"] == "running" and len(r.content) < 200
+        # Same state, same version; any project moving on changes it
+        assert (await client.get(_url(owned_job_id) + "/status")).json()["version"] == body["version"]
+        await mock_db.candidates.update_one({"candidate_id": CID}, {"$set": {"project_review.projects.0.state": "reviewing"}})
+        moved = (await client.get(_url(owned_job_id) + "/status")).json()
+        assert moved["status"] == "running" and moved["version"] != body["version"]
+        # The full review (candidate data, screenshots) is never kept by the browser
+        full = await client.get(_url(owned_job_id))
+        assert full.headers["cache-control"] == "no-store" and "etag" not in full.headers
+
+    async def test_status_poll_access_and_stale(self, client, mock_db, owned_job_id, firecrawl):
+        other = await create_owned_job(mock_db, owner_uid="someone-else")
+        await _setup(mock_db, other)
+        assert (await client.get(_url(other) + "/status")).status_code == 404
+        assert (await client.get(_url(owned_job_id) + "/status")).status_code == 404  # no application here
+        await mock_db.applications.insert_one({"job_id": owned_job_id, "candidate_id": CID})
+        assert (await client.get(_url(owned_job_id) + "/status")).json()["status"] is None  # never reviewed
+        old = datetime.utcnow() - timedelta(minutes=20)
+        await mock_db.candidates.update_one({"candidate_id": CID}, {"$set": {
+            "project_review": {"status": "running", "started_at": old, "projects": []}}})
+        assert (await client.get(_url(owned_job_id) + "/status")).json()["status"] == "failed"
 
     async def test_no_projects(self, client, mock_db, owned_job_id, firecrawl, no_run):
         await mock_db.applications.insert_one({"job_id": owned_job_id, "candidate_id": CID})

@@ -15,7 +15,6 @@ import argparse
 import asyncio
 import random
 import secrets
-import uuid
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
@@ -25,6 +24,7 @@ load_dotenv()
 
 from app.database import client, db  # noqa: E402
 from app.org import ensure_org  # noqa: E402
+from app.services.sample_data import candidate_docs  # noqa: E402
 
 SEED = {"seed": True}
 NOW = datetime.utcnow()
@@ -55,40 +55,6 @@ JOBS = [
          job_description="Run our infrastructure as code and keep deploys boring. This role has been filled."),
 ]
 
-FIRST = ["Aarav", "Priya", "Rohan", "Sneha", "Vikram", "Ananya", "Karan", "Isha", "Arjun", "Meera", "Kabir", "Diya", "Nikhil",
-         "Tanvi", "Siddharth", "Aditi", "Varun", "Neha", "Rahul", "Pooja", "Aman", "Riya", "Harsh", "Kavya", "Yash", "Sanya",
-         "Dev", "Ira"]
-LAST = ["Mehta", "Sharma", "Kulkarni", "Patil", "Desai", "Iyer", "Joshi", "Nair", "Rao", "Kapoor", "Gupta", "Bose",
-        "Menon", "Reddy", "Chopra", "Shah", "Pillai", "Verma"]
-COMPANIES = ["Acme Corp", "Northwind Labs", "Bluefin Systems", "Kite Analytics", "Orbit Health", "Lumen Retail", "Quill Fintech"]
-SCHOOLS = ["B.E. Computer Engineering, Pune University", "B.Tech Information Technology, VIT Vellore",
-           "B.Des Interaction Design, NID Ahmedabad", "B.Sc Statistics, St. Xavier's College Mumbai",
-           "M.Tech Computer Science, IIIT Hyderabad"]
-STATUS_POOL = ["Under Review"] * 5 + ["Shortlisted"] * 3 + ["Interview"] * 2 + ["Offer", "Rejected", "Rejected"]
-EXTRA_SKILLS = ["Git", "REST APIs", "Agile", "Jira", "Communication", "Node.js", "GraphQL", "Linux"]
-
-
-def _person(rng, used):
-    while True:
-        name = f"{rng.choice(FIRST)} {rng.choice(LAST)}"
-        if name not in used:
-            used.add(name)
-            return name
-
-
-def _questions(job):
-    s = job["required_skills"]
-    return [
-        {"id": 1, "question": f"Walk me through the most complex project where you used {s[0]}. What would you do differently now?",
-         "tags": ["Problem framing", "Trade-offs", "Measurable outcome", s[0]]},
-        {"id": 2, "question": f"How do you decide when {s[1]} is the wrong tool for a problem?",
-         "tags": ["Alternatives considered", "Team constraints", "Concrete example"]},
-        {"id": 3, "question": "Tell me about a time a launch went wrong. How did you find out and what changed afterwards?",
-         "tags": ["Detection", "Ownership", "Root cause", "Follow-up action"]},
-        {"id": 4, "question": f"Your resume mentions {s[-1]}. How would you teach it to a new teammate in their first week?",
-         "tags": ["Fundamentals", "Hands-on exercise", "Common pitfalls"]},
-    ]
-
 
 async def seed(owner, rng):
     org_id = await ensure_org(SimpleNamespace(uid=owner["uid"], email=owner.get("email"), name=owner.get("name"), org_id=None))
@@ -113,53 +79,12 @@ async def seed(owner, rng):
         counts["jobs"] += 1
 
         for i in range(spec["n"]):
-            name = _person(rng, used)
-            cid = f"seed-{uuid.uuid4().hex[:12]}"
-            handle = "example-" + name.lower().replace(" ", "-")
-            strength = rng.betavariate(2.2, 1.6)  # most candidates decent, a few weak
-            skill_scores = [{"skill": s, "score": round(max(0, min(10, strength * 10 + rng.uniform(-2.5, 2))), 1)}
-                            for s in spec["required_skills"]]
-            jd_match = round(sum(x["score"] for x in skill_scores) / len(skill_scores), 2)
-            has_github = rng.random() < 0.75
-            gh_state = ("verified" if rng.random() < 0.8 else "unverified") if has_github else None
-            li_state = "verified" if rng.random() < 0.7 else ("unverified" if rng.random() < 0.6 else None)
-            web_state = "verified" if rng.random() < 0.6 else None
-            credibility = int(min(98, max(25, 35 + strength * 45 + 10 * (gh_state == "verified") + 8 * (li_state == "verified") + rng.uniform(-8, 8))))
-            status = "Hired" if spec["status"] == "Closed" and i == 0 else rng.choice(STATUS_POOL)
-            years = rng.randint(1, 9)
-            companies = rng.sample(COMPANIES, 2)
-
-            await db.candidates.insert_one({
-                **SEED, "candidate_id": cid, "owner_uid": owner["uid"], "filename": f"{name.replace(' ', '_')}_Resume.pdf",
-                "github_username": handle if has_github else None,
-                "linkedin_url": f"https://www.linkedin.com/in/{handle}" if li_state else None,
-                "parsed": {
-                    "personal_info": {"full_name": name, "email": f"{handle.removeprefix('example-').replace('-', '.')}@example.com",
-                                      "phone_number": f"+91 9{rng.randint(100000000, 999999999)}"},
-                    "skills": rng.sample(spec["required_skills"], k=max(2, len(spec["required_skills"]) - rng.randint(0, 2)))
-                              + rng.sample(EXTRA_SKILLS, 3),
-                    "education": [f"{rng.choice(SCHOOLS)} ({NOW.year - years - 4})"],
-                    "experience": [
-                        f"{spec['job_title'].split('(')[0].strip()} at {companies[0]} ({NOW.year - min(years, 3)}–present) — "
-                        f"led {rng.choice(['a platform rewrite', 'the onboarding redesign', 'a migration to AWS', 'search and filtering'])}",
-                        f"{rng.choice(['Engineer', 'Associate', 'Intern'])} at {companies[1]} ({NOW.year - years}–{NOW.year - min(years, 3)})",
-                    ],
-                },
-            })
-            app = {
-                **SEED, "candidate_id": cid, "job_id": job_id, "status": status,
-                "application_date": job["posted_at"] + timedelta(hours=rng.randint(2, 24 * max(1, spec["days"]))),
-                "score_details": {"overall_score": credibility, "skills_match_score": rng.randint(45, 95) if gh_state == "verified" else 0,
-                                  "jd_match_score": jd_match, "skill_matches": skill_scores, "score_source": "seed"},
-                "recruiter_notes": "",
-            }
-            if app["application_date"] > NOW:
-                app["application_date"] = NOW - timedelta(hours=rng.randint(1, 12))
-            if status in ("Shortlisted", "Interview", "Offer"):
-                app["interview_questions"] = _questions(spec)
+            candidate, app, verification = candidate_docs(
+                spec, job_id, job["posted_at"], owner["uid"], rng, used, SEED, NOW, "seed",
+                status="Hired" if spec["status"] == "Closed" and i == 0 else None)
+            await db.candidates.insert_one(candidate)
             await db.applications.insert_one(app)
-            await db.verification_data.insert_one({**SEED, "candidateId": cid, "candidate_id": cid,
-                                                   "verificationStatus": {"github": gh_state, "linkedin": li_state, "webCheck": web_state}})
+            await db.verification_data.insert_one(verification)
             counts["candidates"] += 1
 
     # Two teammates and two pending invitations
