@@ -193,7 +193,7 @@ const Hero = ({ user, loading, paused }) => {
         <div className="grid flex-1 lg:grid-cols-12">
           <div className="flex flex-col justify-between gap-10 px-4 pb-10 pt-10 md:px-8 lg:col-span-7 lg:pb-12 lg:pt-14">
             <h1 id="hero-title" className="font-display text-[clamp(3rem,14vw,9rem)] font-normal uppercase leading-[0.88] tracking-[-0.025em] lg:text-[min(8vw,7.5rem)]">
-              <span className="hc-mask"><span style={{ '--i': 0 }}>Hire on</span></span>
+              <span className="hc-mask"><span style={{ '--i': 0 }}>Hire on</span></span>{' '}
               <span className="hc-mask"><span style={{ '--i': 1 }} className="italic text-hc-accent">evidence.</span></span>
             </h1>
             <div className="grid gap-8 xl:grid-cols-2 xl:items-end">
