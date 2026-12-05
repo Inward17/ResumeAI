@@ -40,6 +40,9 @@ TASK_MAX_QUEUE_AGE_HOURS = int(os.getenv("TASK_MAX_QUEUE_AGE_HOURS", "24"))
 # Statuses written while a task is being worked on (see app/routes/resume.py).
 IN_PROGRESS_STATUSES = ["processing", "parsed", "verifying"]
 TERMINAL_STATUSES = ["done", "failed", "verification_failed"]
+# Verify / Retry runs (type "verify") carry their job_id so job and candidate cleanup removes
+# them, but they aren't uploads: upload progress, reports and cover-letter pairing skip them
+UPLOADS_ONLY = {"type": {"$ne": "verify"}}
 
 TaskHandler = Callable[[dict], Awaitable[None]]
 

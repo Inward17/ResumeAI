@@ -19,7 +19,7 @@ from app.utils.file_utils import read_file, content_matches_type
 from app.services.quota import rate_limit, refund_quota, use_quota
 from app.org import ensure_org, reject_api_key, verification_settings
 from app.services.skill_matching.pipeline import run_unified_skill_scoring
-from app.services.task_queue import task_queue, IN_PROGRESS_STATUSES, TERMINAL_STATUSES
+from app.services.task_queue import task_queue, IN_PROGRESS_STATUSES, TERMINAL_STATUSES, UPLOADS_ONLY
 from app.services import cover_letter_service
 from app.services import provider_keys
 from app.services.status_history import history_entry, set_status
@@ -705,9 +705,8 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
     verification = verification_data  # Use passed-in data if available
     
     if verification is None:
-        # Fallback: query MongoDB (used when called from exception handler)
-        query = {"$or": [{"candidateId": candidate_id}, {"candidate_id": candidate_id}]}
-        verification = await db.verification_data.find_one(query)
+        # Fallback: the stored result, only if it was made for the resume on file
+        verification = await _current_verification(candidate_id)
 
         print(f"[APP] DB fallback query for {candidate_id}: found={'yes' if verification else 'NO'}")
     else:
@@ -854,24 +853,59 @@ def _verify_task_id(candidate_id: str) -> str:
     return f"verify:{candidate_id}"
 
 
+async def _current_verification(candidate_id: str, candidate: dict | None = None) -> dict | None:
+    """The stored verification doc, or None when it predates the resume on file (a replacement
+    upload may list other profiles: its scores must not show the earlier resume's credibility)."""
+    verification = await db.verification_data.find_one(
+        {"$or": [{"candidateId": candidate_id}, {"candidate_id": candidate_id}]})
+    if verification:
+        if candidate is None:
+            candidate = await db.candidates.find_one({"candidate_id": candidate_id}, {"uploaded_at": 1})
+        uploaded = (candidate or {}).get("uploaded_at")
+        if uploaded and (verification.get("updatedAt") or datetime.min) < uploaded:
+            return None
+    return verification
+
+
+async def _verify_origin(task: dict) -> tuple[str | None, str | None]:
+    """(org_id, None) while the job, the application and the workspace the run was started
+    from all still exist; else (None, why). Checked before any provider call, so a queued
+    run never sends data out for a removed job, and never on the server's keys."""
+    job_id, candidate_id = task.get("job_id"), task["resolved_candidate_id"]
+    try:
+        job = await db.jobs.find_one({"_id": ObjectId(job_id)}, {"org_id": 1})
+    except Exception:
+        job = None
+    if not job:
+        return None, "The job this check was started from no longer exists."
+    if not await db.applications.find_one({"job_id": job_id, "candidate_id": candidate_id}, {"_id": 1}):
+        return None, "The candidate is no longer in this job."
+    org_id = job.get("org_id")
+    try:
+        org = org_id and await db.orgs.find_one({"_id": ObjectId(org_id)}, {"_id": 1})
+    except Exception:
+        org = None
+    if not org:
+        return None, "The job's workspace no longer exists."
+    return org_id, None
+
+
 async def process_verify_task(task: dict):
     """Queue handler for Verify / Retry on one candidate: re-runs the external checks
     (only the sources that failed, unless a full run was asked for), then refreshes
     the scores of every application the candidate still has."""
     candidate_id = task["resolved_candidate_id"]
-    error = None
     verification = None
-    candidate = await db.candidates.find_one({"candidate_id": candidate_id})
-    if not candidate:
+    org_id, error = await _verify_origin(task)
+    candidate = None if error else await db.candidates.find_one({"candidate_id": candidate_id})
+    if not error and not candidate:
         error = "The candidate no longer exists."
-    else:
+    if not error:
+        await provider_keys.use_org(org_id)
         previous = None
         if task.get("only_failed"):
-            previous = await db.verification_data.find_one({"candidateId": candidate_id})
             # A result older than the resume on file belongs to an earlier upload: re-run everything
-            uploaded = candidate.get("uploaded_at")
-            if previous and uploaded and (previous.get("updatedAt") or datetime.min) < uploaded:
-                previous = None
+            previous = await _current_verification(candidate_id, candidate)
         await db.tasks.update_one({"task_id": task["task_id"]},
                                   {"$set": {"status": "verifying", "verification_started_at": datetime.utcnow()}})
         try:
@@ -899,7 +933,6 @@ async def process_resume_task(task: dict):
     and are paired with a resume of the same job instead.
     """
     if task.get("type") == "verify":
-        await _use_job_keys(task.get("verify_job_id"))
         await process_verify_task(task)
         return
     await _use_job_keys(task["job_id"])
@@ -1000,7 +1033,7 @@ async def get_job_tasks(job_id: str, limit: int = 200):
     counts = {"queued": 0, "processing": 0, "done": 0, "failed": 0}
     unpaired_letters = 0
     async for row in db.tasks.aggregate([
-        {"$match": {"job_id": job_id}},
+        {"$match": {"job_id": job_id, **UPLOADS_ONLY}},
         {"$group": {"_id": "$status", "n": {"$sum": 1}}},
     ]):
         status = row["_id"]
@@ -1017,7 +1050,7 @@ async def get_job_tasks(job_id: str, limit: int = 200):
             counts["processing"] += row["n"]
 
     recent = await db.tasks.find(
-        {"job_id": job_id},
+        {"job_id": job_id, **UPLOADS_ONLY},
         {"_id": 0, "task_id": 1, "original_filename": 1, "filename": 1, "status": 1,
          "error": 1, "created_at": 1, "completed_at": 1},
     ).sort("created_at", -1).to_list(length=min(max(limit, 1), 1000))
@@ -1148,7 +1181,7 @@ async def start_verification(job_id: str, candidate_id: str, full: bool = False,
         await db.tasks.update_one(
             {"task_id": task_id, "status": {"$in": TERMINAL_STATUSES}},
             {"$set": {"task_id": task_id, "type": "verify", "resolved_candidate_id": candidate_id,
-                      "verify_job_id": job_id, "only_failed": not full, "owner_uid": user.uid,
+                      "job_id": job_id, "only_failed": not full, "owner_uid": user.uid,
                       "status": "queued", "attempts": 0, "created_at": datetime.utcnow(), "error": None},
              "$unset": {"completed_at": "", "worker_id": ""}},
             upsert=True,

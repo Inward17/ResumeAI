@@ -77,6 +77,8 @@ class GitHubClient:
         self.rate_limited = False
         # "rate_limited" / "unavailable" once a request gave up for that reason (None: all fine)
         self.failure: Optional[str] = None
+        # False when a later page of the repo list failed: the list is partial
+        self.repos_complete = True
         # Ensure search cache dir exists
         os.makedirs(SEARCH_CACHE_DIR, exist_ok=True)
 
@@ -160,6 +162,7 @@ class GitHubClient:
                 params={"per_page": 100, "page": page, "type": "all"},
             )
             if resp is None:
+                self.repos_complete = page == 1  # page 1: nothing fetched, reported as such by the caller
                 break
             batch = resp.json()
             if not batch:

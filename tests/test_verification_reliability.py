@@ -113,6 +113,24 @@ class TestGitHubClient:
             result = await github_service.verify_github("c1", {"github_username": "octocat"})
         assert result.success is False and result.sourceStatus == "unavailable"
 
+    async def test_repo_list_failing_after_page_one_is_not_scored(self, monkeypatch):
+        """PR #125 review: a partial repo list is reported as not checked, so Retry checks GitHub again."""
+        from app.services.github_services_v2 import github_client, github_service
+        from app.services.unified_verification import _reusable, _source_status
+        monkeypatch.setattr(github_client.asyncio, "sleep", AsyncMock())
+        page1 = httpx.Response(200, json=[{"name": f"r{i}", "full_name": f"octocat/r{i}", "fork": False}
+                                          for i in range(100)], request=httpx.Request("GET", "https://example.com"))
+
+        async def request(method, path, params=None):
+            return page1 if (params or {}).get("page") == 1 else _resp(503)
+        with patch.object(httpx.AsyncClient, "request", AsyncMock(side_effect=request)):
+            result = await github_service.verify_github("c1", {"github_username": "octocat"})
+        assert result.success is False and result.sourceStatus == "unavailable"
+        assert "part way" in result.error
+        assert _source_status(result) == "unavailable"
+        stored = {"githubData": result.to_mongo_dict(), "verificationStatus": {"sources": {"github": _source_status(result)}}}
+        assert "github" not in _reusable(stored)
+
     async def test_missing_user_is_a_real_answer(self, monkeypatch):
         from app.services.github_services_v2 import github_service
         with patch.object(httpx.AsyncClient, "request", AsyncMock(return_value=_resp(404))):
@@ -350,7 +368,7 @@ class TestVerifyEndpoint:
         await _applied(mock_db, owned_job_id)
         assert (await client.post(_url(owned_job_id, ) + "?full=true")).status_code == 202
         task = await mock_db.tasks.find_one({"task_id": "verify:cand-1"})
-        assert task["only_failed"] is False and "job_id" not in task  # stays out of the job's upload progress
+        assert task["only_failed"] is False and task["job_id"] == owned_job_id  # job cleanup finds it
         model = MagicMock()
         model.matchScore.overallCredibility = 72.0
         model.to_mongo_dict.return_value = {"matchScore": {"overallCredibility": 72.0, "sourcesUsed": ["github"]},
@@ -372,6 +390,66 @@ class TestVerifyEndpoint:
         await client.post(_url(owned_job_id))
         task = await mock_db.tasks.find_one({"task_id": "verify:cand-1"})
         await mock_db.applications.delete_many({})
-        with patch.object(resume.unified_verification_service, "run_unified_verification", AsyncMock(return_value=None)):
+        run = AsyncMock(return_value=None)
+        with patch.object(resume.unified_verification_service, "run_unified_verification", run):
             await resume.process_verify_task(task)
         assert await mock_db.applications.count_documents({}) == 0
+        run.assert_not_awaited()  # nothing sent out for an application that is gone
+
+    async def test_deleting_the_job_cancels_queued_verification(self, client, mock_db, owned_job_id):
+        """PR #125 review: job cleanup removes the run, and a worker already holding it calls no provider."""
+        from app.routes import resume
+        await client.get("/api/org")
+        await _applied(mock_db, owned_job_id)
+        await client.post(_url(owned_job_id))
+        task = await mock_db.tasks.find_one({"task_id": "verify:cand-1"})
+        assert (await client.delete(f"/api/jobs/{owned_job_id}")).status_code == 200
+        assert await mock_db.tasks.count_documents({}) == 0
+        run, keys = AsyncMock(return_value=None), AsyncMock()
+        with patch.object(resume.unified_verification_service, "run_unified_verification", run),              patch.object(resume.provider_keys, "use_org", keys):
+            await resume.process_resume_task(task)
+        run.assert_not_awaited()
+        keys.assert_not_awaited()
+
+    async def test_missing_workspace_never_falls_back_to_server_keys(self, client, mock_db, owned_job_id):
+        from bson import ObjectId
+        from app.routes import resume
+        await client.get("/api/org")
+        await _applied(mock_db, owned_job_id)
+        await client.post(_url(owned_job_id))
+        task = await mock_db.tasks.find_one({"task_id": "verify:cand-1"})
+        job = await mock_db.jobs.find_one({"_id": ObjectId(owned_job_id)})
+        await mock_db.orgs.delete_one({"_id": ObjectId(job["org_id"])})
+        run, keys = AsyncMock(return_value=None), AsyncMock()
+        with patch.object(resume.unified_verification_service, "run_unified_verification", run),              patch.object(resume.provider_keys, "use_org", keys):
+            await resume.process_resume_task(task)
+        run.assert_not_awaited()
+        keys.assert_not_awaited()
+        done = await mock_db.tasks.find_one({"task_id": "verify:cand-1"})
+        assert done["status"] == "verification_failed" and "workspace" in done["error"]
+
+    async def test_shortlist_replacement_upload_does_not_reuse_old_verification(self, client, mock_db, owned_job_id):
+        """PR #125 review: deferred verification must not show the previous resume's credibility."""
+        from datetime import datetime, timedelta
+        from app.routes import resume
+        await _org_with_mode(client, mock_db, "shortlist")
+        await _candidate(mock_db, owned_job_id)
+        old = datetime.utcnow() - timedelta(days=3)
+        await mock_db.verification_data.insert_one({
+            "candidateId": "cand-1", "updatedAt": old,
+            "matchScore": {"overallCredibility": 91.0, "sourcesUsed": ["github"]},
+            "verificationStatus": {"github": "verified", "sources": {"github": "ok"}}})
+        # The replacement resume lists another GitHub account
+        await mock_db.candidates.update_one({"candidate_id": "cand-1"}, {"$set": {
+            "github_username": "someone-else", "uploaded_at": datetime.utcnow()}})
+        run = AsyncMock()
+        with patch.object(resume, "run_unified_skill_scoring", _scoring(4.0)),              patch.object(resume.unified_verification_service, "run_unified_verification", run):
+            await resume._run_unified_verification("cand-1", owned_job_id)
+        run.assert_not_awaited()
+        row = (await client.get(f"/api/v1/jobs/{owned_job_id}/candidates")).json()["candidates"][0]
+        assert row["verification_state"] == "not_checked" and row["verification_score"] is None
+        # A result made after the upload is still used
+        await mock_db.verification_data.update_one({}, {"$set": {"updatedAt": datetime.utcnow() + timedelta(seconds=1)}})
+        await resume._create_application("cand-1", owned_job_id, not_checked=True)
+        row = (await client.get(f"/api/v1/jobs/{owned_job_id}/candidates")).json()["candidates"][0]
+        assert row["verification_score"] == 91.0

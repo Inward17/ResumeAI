@@ -32,6 +32,7 @@ from app.org import access, job_filter, membership, reject_api_key
 from app.routes.job_routes import SHORTLISTED_STATUSES
 from app.routes.resume import normalize_status
 from app.services.quota import usage_today
+from app.services.task_queue import UPLOADS_ONLY
 
 router = APIRouter(prefix="/reports", tags=["reports"])
 
@@ -452,7 +453,7 @@ async def build_report(user, job_id: Optional[str], start: Optional[date], end: 
              "githubData.redFlags": 1, "githubData.success": 1}):
         verification_by_cid.setdefault(v.get("candidateId") or v.get("candidate_id"), v)
 
-    task_match = {"job_id": {"$in": job_ids}, **({"created_at": rng} if rng else {})}
+    task_match = {"job_id": {"$in": job_ids}, **UPLOADS_ONLY, **({"created_at": rng} if rng else {})}
     task_counts = {row["_id"]: row["n"] async for row in db.tasks.aggregate([
         {"$match": task_match}, {"$group": {"_id": "$status", "n": {"$sum": 1}}}])}
     failures = [{"status": row["_id"]["status"], "error": row["_id"]["error"], "count": row["n"]}

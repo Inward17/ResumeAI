@@ -14,7 +14,7 @@ from difflib import SequenceMatcher
 
 from app.database import db
 from app.services.fact_checker_service import AIServiceUnavailable, _call_groq
-from app.services.task_queue import IN_PROGRESS_STATUSES
+from app.services.task_queue import IN_PROGRESS_STATUSES, UPLOADS_ONLY
 from app.utils.file_utils import read_file
 from app.utils.text_utils import as_data
 
@@ -194,7 +194,7 @@ async def _job_resumes(job_id: str) -> list[dict]:
              async for c in db.candidates.find({"candidate_id": {"$in": ids}},
                                                {"candidate_id": 1, "parsed.personal_info.full_name": 1})}
     stems = {}
-    async for t in db.tasks.find({"job_id": job_id, "resolved_candidate_id": {"$in": ids}},
+    async for t in db.tasks.find({"job_id": job_id, "resolved_candidate_id": {"$in": ids}, **UPLOADS_ONLY},
                                  {"resolved_candidate_id": 1, "original_filename": 1}):
         stems.setdefault(t["resolved_candidate_id"], set()).add(filename_stem(t.get("original_filename") or ""))
     out = []
@@ -308,7 +308,7 @@ async def settle_job(job_id: str):
         return
     # Counted before reading resumes: if nothing is in flight now, every resume is saved
     in_flight = await db.tasks.count_documents(
-        {"job_id": job_id, "status": {"$in": ["queued", *IN_PROGRESS_STATUSES]}})
+        {"job_id": job_id, "status": {"$in": ["queued", *IN_PROGRESS_STATUSES]}, **UPLOADS_ONLY})
     resumes = await _job_resumes(job_id)
     async for letter in db.tasks.find({"job_id": job_id, "status": PENDING}):
         cid = match_letter(letter, resumes)
