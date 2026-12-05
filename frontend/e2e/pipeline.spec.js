@@ -107,6 +107,8 @@ test('removes a candidate after confirming', async ({ page, api }) => {
   await expect(confirm).toBeHidden();
   await expect(page.getByRole('row', { name: /Ben Example/ })).toHaveCount(0);
   expect(api.calls).toContainEqual(expect.objectContaining({ method: 'DELETE', path: '/api/v1/jobs/job-1/candidates/c-ben' }));
+  // The Remove button that opened the dialog went with the row: focus lands on the page heading, not <body>
+  await expect(page.locator('main h1')).toBeFocused();
 });
 
 test('cancelling the remove confirmation keeps the candidate', async ({ page, api }) => {

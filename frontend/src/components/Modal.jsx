@@ -11,7 +11,8 @@ import { Button } from './common';
 
 /**
  * Radix only returns focus to a Dialog.Trigger, and these dialogs are opened from plain buttons,
- * so remember what had focus when the dialog opened and go back to it on close.
+ * so remember what had focus when the dialog opened and go back to it on close. When the opener
+ * is gone or can't take focus (say its row was just removed), focus the page heading instead.
  */
 const useReturnFocus = (open) => {
   const opener = useRef(null);
@@ -19,7 +20,13 @@ const useReturnFocus = (open) => {
   useLayoutEffect(() => { if (open) opener.current = document.activeElement; }, [open]);
   return (e) => {
     e.preventDefault();
-    if (opener.current?.isConnected) opener.current.focus();
+    const el = opener.current;
+    if (el?.isConnected) el.focus();
+    if (el && document.activeElement === el) return;
+    const fallback = document.querySelector('main h1') || document.getElementById('main');
+    if (!fallback) return;
+    if (!fallback.hasAttribute('tabindex')) fallback.setAttribute('tabindex', '-1');
+    fallback.focus();
   };
 };
 
