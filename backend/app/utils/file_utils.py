@@ -41,6 +41,7 @@ class UnreadableDocument(ValueError):
 class Extracted:
     pages: list            # visible text, one entry per page (one entry for non-PDFs)
     hidden: str = ""       # text a reader can't see (invisible, white, tiny); never parsed or scored
+    checked: bool = True   # False when the hidden-text check itself failed: the text may include hidden text
 
     @property
     def text(self) -> str:
@@ -149,7 +150,8 @@ def _scan_pdf_page(page) -> tuple[str, str]:
 
 def _tidy(text: str) -> str:
     """Join lines the way pdfplumber does, dropping lines emptied by removed hidden text."""
-    lines = (re.sub(r"[ \t]+", " ", line).strip() for line in text.replace("\r\n", "\n").split("\n"))
+    # pdfium reports some fonts' spaces as no-break spaces (U+00A0): any run of spaces becomes one " "
+    lines = (re.sub(r"[^\S\n]+", " ", line).strip() for line in text.replace("\r\n", "\n").split("\n"))
     return "\n".join(line for line in lines if line)
 
 
@@ -183,9 +185,9 @@ def extract_pdf(content: bytes) -> Extracted:
     try:
         visible, hidden = _scan_pdf(content)
     except Exception:
-        # The hidden-text check is a safeguard; never lose a readable resume because of it
-        logger.warning("Hidden-text check skipped for a PDF", exc_info=True)
-        return Extracted(pages)
+        # Keep the resume for people to read, but it isn't scored automatically (checked=False)
+        logger.warning("Hidden-text check failed for a PDF", exc_info=True)
+        return Extracted(pages, checked=False)
     # pdfplumber's layout is kept for normal files; pdfium's text only when something was hidden
     return Extracted(visible, hidden) if hidden.strip() else Extracted(pages)
 

@@ -361,6 +361,12 @@ const CandidateDossier = ({ candidate, job, prefs = DEFAULT_PREFERENCES, compact
       {/* Right: evidence */}
       <div className={cn('border-t border-line bg-subtle/40', compact ? 'space-y-6 p-4' : 'space-y-7 p-5 md:border-l md:border-t-0 md:p-6')}>
         {candidate.hiddenText && <HiddenTextWarning hidden={candidate.hiddenText} />}
+        {candidate.scoreNote && (
+          <p className="flex items-start gap-2 rounded-lg bg-warning-soft px-3 py-2.5 text-sm text-warning ring-1 ring-inset ring-warning/25">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            {candidate.scoreNote}
+          </p>
+        )}
 
         <section>
           <h3 className="mb-2.5 text-sm font-semibold text-ink">Verification</h3>

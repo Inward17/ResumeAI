@@ -4,6 +4,7 @@ scoring and shown as a warning; scanned PDFs fail with a clear message; user-fac
 errors don't name environment variables or exception types.
 """
 import io
+import os
 from unittest.mock import AsyncMock, patch
 
 import docx
@@ -95,10 +96,90 @@ class TestPdfHiddenText:
             extract_document("scan.pdf", image_only)
         assert str(exc.value) == SCANNED_PDF_MESSAGE
 
-    def test_hidden_check_failure_keeps_the_resume(self):
+    def test_hidden_check_failure_keeps_the_resume_marked_unchecked(self):
         with patch("app.utils.file_utils._scan_pdf", side_effect=RuntimeError("pdfium broke")):
             doc = extract_document("r.pdf", STUFFED)
-        assert "Jane Doe" in doc.text and doc.hidden == ""
+        assert "Jane Doe" in doc.text and doc.hidden == "" and doc.checked is False
+        assert extract_document("r.pdf", STUFFED).checked is True
+
+
+# Real resume exports embed TrueType fonts as CID fonts (Word, Google Docs, Canva), lay text out in
+# columns and put white text on coloured bands; scans carry an invisible OCR layer over an image.
+# pdfium writes PDFs the same way, so these are built with it from a system font.
+_FONTS = ["C:/Windows/Fonts/arial.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+          "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf", "/System/Library/Fonts/Supplemental/Arial.ttf"]
+_FONT = next((f for f in _FONTS if os.path.exists(f)), None)
+BLACK, WHITE, GREY = (0, 0, 0), (255, 255, 255), (110, 110, 110)
+
+
+def export_pdf(items, scanned=False) -> bytes:
+    """One US Letter page: ("rect", x, y, w, h, rgb) fills and (x, y, text, size, rgb[, render mode]) text in an
+    embedded CID TrueType font; scanned=True puts a full-page image underneath."""
+    import ctypes
+    import pypdfium2 as pdfium
+    import pypdfium2.raw as raw
+    from PIL import Image
+    pdf = pdfium.PdfDocument.new()
+    page = pdf.new_page(612, 792)
+    data = open(_FONT, "rb").read()
+    font = raw.FPDFText_LoadFont(pdf.raw, (ctypes.c_uint8 * len(data)).from_buffer_copy(data), len(data),
+                                 raw.FPDF_FONT_TRUETYPE, True)
+    if scanned:
+        img = pdfium.PdfImage.new(pdf)
+        img.set_bitmap(pdfium.PdfBitmap.from_pil(Image.new("RGB", (100, 130), (250, 250, 245))))
+        img.set_matrix(pdfium.PdfMatrix().scale(612, 792))
+        page.insert_obj(img)
+    for item in items:
+        if item[0] == "rect":
+            obj = raw.FPDFPageObj_CreateNewRect(*item[1:5])
+            raw.FPDFPath_SetDrawMode(obj, raw.FPDF_FILLMODE_WINDING, False)
+            rgb = item[5]
+        else:
+            x, y, text, size, rgb, *mode = item
+            obj = raw.FPDFPageObj_CreateTextObj(pdf.raw, font, size)
+            wide = (text + "\0").encode("utf-16-le")
+            raw.FPDFText_SetText(obj, ctypes.cast(ctypes.create_string_buffer(wide, len(wide)), ctypes.POINTER(raw.FPDF_WCHAR)))
+            if mode:
+                raw.FPDFTextObj_SetTextRenderMode(obj, mode[0])
+            raw.FPDFPageObj_Transform(obj, 1, 0, 0, 1, x, y)
+        raw.FPDFPageObj_SetFillColor(obj, *rgb, 255)
+        raw.FPDFPage_InsertObject(page.raw, obj)
+    page.gen_content()
+    out = io.BytesIO()
+    pdf.save(out)
+    return out.getvalue()
+
+
+# Two columns and a navy sidebar with the name and contact details in white
+TWO_COLUMN = [("rect", 0, 0, 190, 792, (30, 50, 90)),
+              (20, 740, "Jane Doe", 20, WHITE), (20, 715, "jane@example.com", 9, WHITE),
+              (20, 690, "Skills: Python, SQL", 9, WHITE),
+              (210, 740, "Experience", 14, BLACK), (210, 720, "Data engineer at Acme Corp, 2021 to 2024", 10, BLACK),
+              (210, 705, "Built ETL pipelines in Airflow", 10, GREY),
+              (400, 740, "Education", 14, BLACK), (400, 720, "B.E. Pune University", 10, BLACK)]
+
+
+@pytest.mark.skipif(_FONT is None, reason="no TrueType font on this machine to embed")
+class TestRealWorldLikePdfs:
+    def test_two_column_export_with_embedded_font_and_white_sidebar_text(self):
+        doc = extract_document("r.pdf", export_pdf(TWO_COLUMN))
+        assert doc.hidden == "" and doc.checked
+        for words in ("Jane Doe", "jane@example.com", "Skills: Python, SQL", "Built ETL pipelines in Airflow",
+                      "B.E. Pune University"):
+            assert words in doc.text, words
+
+    def test_stuffing_in_an_export_is_found_and_the_text_stays_clean(self):
+        doc = extract_document("r.pdf", export_pdf(TWO_COLUMN + [(210, 400, "Kubernetes Terraform expert", 10, WHITE),
+                                                                 (210, 380, "Rust Haskell", 1, BLACK)]))
+        assert "Kubernetes" in doc.hidden and "Haskell" in doc.hidden
+        assert "Kubernetes" not in doc.text and "Haskell" not in doc.text
+        # pdfium's text is used here: plain spaces, and the white sidebar text is still visible
+        assert "Jane Doe" in doc.text and "Data engineer at Acme Corp, 2021 to 2024" in doc.text
+        assert "\xa0" not in doc.text
+
+    def test_ocr_layer_over_a_scanned_page(self):
+        doc = extract_document("r.pdf", export_pdf([(72, 700, "Scanned resume of John Roe", 12, BLACK, 3)], scanned=True))
+        assert doc.text == "Scanned resume of John Roe" and doc.hidden == ""
 
 
 def _docx_bytes(build) -> bytes:
@@ -201,6 +282,35 @@ class TestPipeline:
              patch("app.routes.resume._run_unified_verification", new=AsyncMock()):
             await process_resume_task(task)
         assert (await mock_db.candidates.find_one({"candidate_id": "t1"}))["hidden_text"] is None
+
+    async def test_failed_hidden_text_check_keeps_candidate_unscored(self, client, mock_db, tmp_path, sample_parsed_resume):
+        from app.routes.resume import UNCHECKED_SCORE_NOTE, _create_application, process_resume_task
+        job_id = await create_owned_job(mock_db)
+        task = await _queued_task(mock_db, tmp_path, "t1_resume.pdf", STUFFED)
+        with patch("app.utils.file_utils._scan_pdf", side_effect=RuntimeError("pdfium broke")), \
+             patch("app.routes.resume.parse_resume", new=AsyncMock(return_value=sample_parsed_resume)), \
+             patch("app.services.cover_letter_service.classify", new=AsyncMock(return_value="resume")), \
+             patch("app.services.embedding_service.generate_embedding", return_value=[0.0] * 384), \
+             patch("app.routes.resume._run_unified_verification", new=AsyncMock()):
+            await process_resume_task(task)
+        cand = await mock_db.candidates.find_one({"candidate_id": "t1"})
+        assert cand["hidden_text_unchecked"] is True and cand["parsed"]  # kept for people to read
+
+        # Verification found sources, but nothing from this text is scored
+        verification = {"verificationStatus": {"github": "verified"}, "githubData": {"score": 80},
+                        "matchScore": {"overallCredibility": 77, "experienceMatch": 60}}
+        with patch("app.routes.resume.run_unified_skill_scoring", new=AsyncMock()) as scoring, \
+             patch("app.routes.resume.compute_skill_matches") as fallback:
+            await _create_application("t1", job_id, verification_data=verification)
+        scoring.assert_not_called()
+        fallback.assert_not_called()
+        details = (await mock_db.applications.find_one({"candidate_id": "t1"}))["score_details"]
+        assert details["jd_match_score"] is None and details["overall_score"] is None and details["skill_matches"] == []
+        assert details["score_source"] == "unchecked" and details["score_note"] == UNCHECKED_SCORE_NOTE
+
+        row = (await client.get(f"/api/v1/jobs/{job_id}/candidates")).json()["candidates"][0]
+        assert row["jd_match_score"] is None and row["verification_score"] is None and row["github_score"] is None
+        assert row["score_note"] == UNCHECKED_SCORE_NOTE
 
     async def test_scanned_pdf_fails_with_clear_message(self, mock_db, tmp_path):
         from app.routes.resume import process_resume_task

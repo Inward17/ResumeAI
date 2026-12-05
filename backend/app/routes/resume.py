@@ -280,6 +280,8 @@ async def _parse_and_store(filename: str, task_id: str, owner_uid: str | None = 
                                            TEXT_EXTRACT_TIMEOUT_SECONDS)
         # Hidden text (invisible, white, tiny) is never parsed or scored; it is shown as a warning
         hidden_text = hidden_text_flag(extracted.hidden)
+        # The check couldn't run, so hidden text may be in what's parsed: no automated scores (_create_application)
+        hidden_text_unchecked = not extracted.checked
         if text is None:
             text = extracted.text
         if not text.strip():
@@ -399,6 +401,7 @@ async def _parse_and_store(filename: str, task_id: str, owner_uid: str | None = 
                         "portfolio_claims": portfolio_claims,
                         "project_links": project_links,
                         "hidden_text": hidden_text,
+                        "hidden_text_unchecked": hidden_text_unchecked,
                         "education": education,
                         "experience_companies": experience_companies,
                         "universities": parsed.get("university") or [],
@@ -432,6 +435,7 @@ async def _parse_and_store(filename: str, task_id: str, owner_uid: str | None = 
             "project_links": project_links,
             # {"chars", "excerpt"} when the file had text a reader can't see, else None
             "hidden_text": hidden_text,
+            "hidden_text_unchecked": hidden_text_unchecked,
             # Store education and experience for verification
             "education": education,
             "experience_companies": experience_companies,
@@ -657,6 +661,10 @@ class JobDeleted(Exception):
     """The job was deleted while its resume was being screened."""
 
 
+UNCHECKED_SCORE_NOTE = ("Not scored: the check for hidden text in this file couldn't run, so read the resume "
+                        "itself before deciding.")
+
+
 async def _create_application(candidate_id: str, job_id: str, verification_data: dict = None):
     """Create application record linking candidate to job with scores.
 
@@ -723,7 +731,8 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
     preferred_skills = job_doc.get("preferred_skills", [])
 
     # ── Step 4: Unified skill evidence scoring ────────────────────────
-    scoring_result = await run_unified_skill_scoring(
+    unchecked = bool(candidate_doc and candidate_doc.get("hidden_text_unchecked"))
+    scoring_result = {"skill_scores": [], "jd_match_score": None} if unchecked else await run_unified_skill_scoring(
         required_skills=required_skills,
         preferred_skills=preferred_skills,
         parsed=parsed_resume,
@@ -735,7 +744,7 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
     # FALLBACK: if the embedding pipeline couldn't score (None) or scored 0, use the
     # fuzzy keyword matcher. A job with no skills keeps None: "not available", never 0
     all_skills = required_skills + preferred_skills
-    if not jd_match_score and all_skills:
+    if not jd_match_score and all_skills and not unchecked:
         fallback_results = compute_skill_matches(all_skills, parsed_resume)
         if fallback_results:
             skill_scores = fallback_results
@@ -751,6 +760,11 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
         "jd_match_score": jd_match_score,
         "skill_matches": skill_scores,
     }
+    if unchecked:
+        # The hidden-text check failed, so the parsed text may include text a reader can't see:
+        # the candidate stays for people to review, with no automated scores
+        score_details.update(overall_score=None, skills_match_score=None, experience_match_score=None,
+                             verification_bonus=0, score_source="unchecked", score_note=UNCHECKED_SCORE_NOTE)
     now = datetime.utcnow()
     # One atomic upsert, safe to retry: scores refresh, but the recruiter's
     # status and notes on an existing application are left alone
@@ -1177,6 +1191,8 @@ async def get_job_candidates(job_id: str, skip: int = 0, limit: int = 1000):
             "has_cover_letter": bool(app.get("cover_letter")),
             # Text in the resume file a reader can't see; it was left out of parsing and scoring
             "hidden_text": (candidate or {}).get("hidden_text"),
+            # Why there are no scores (the hidden-text check couldn't run), else None
+            "score_note": score_details.get("score_note"),
         })
     
     return {"job_id": job_id, "candidates": result}

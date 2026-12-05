@@ -182,6 +182,8 @@ const transformCandidateFromAPI = (c) => ({
     hiddenText: c.hidden_text && Number(c.hidden_text.chars) > 0
         ? { chars: Number(c.hidden_text.chars), excerpt: String(c.hidden_text.excerpt || '') }
         : null,
+    // Set when the hidden-text check couldn't run, so nothing was scored automatically
+    scoreNote: c.score_note ? String(c.score_note) : null,
     codingProfiles: Array.isArray(c.coding_profiles) ? c.coding_profiles.map(transformCodingProfile) : [],
     portfolios: Array.isArray(c.portfolios) ? c.portfolios.map(transformPortfolio) : [],
     portfolioSkillEvidence: Array.isArray(c.portfolio_skill_evidence)
