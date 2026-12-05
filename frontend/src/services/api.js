@@ -25,3 +25,18 @@ export const apiFetch = async (path, options = {}) => {
     }
     return response;
 };
+
+/**
+ * Readable text from a FastAPI error `detail`: a string for HTTPException,
+ * or an array of {loc, msg} for request validation errors (422).
+ * Returns '' when there is nothing usable, so callers can fall back.
+ */
+export const errorDetail = (detail) => {
+    if (typeof detail === 'string') return detail;
+    if (!Array.isArray(detail)) return '';
+    return detail.map((d) => {
+        const field = (d?.loc || []).filter((p) => typeof p === 'string' && p !== 'body').pop();
+        const msg = d?.msg || 'Invalid value';
+        return field ? `${field.replace(/_/g, ' ')}: ${msg}` : msg;
+    }).join('; ');
+};

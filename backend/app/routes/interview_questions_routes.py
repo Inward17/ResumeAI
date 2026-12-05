@@ -3,7 +3,7 @@ Interview Questions Routes — API endpoint for generating AI-powered interview 
 Uses Groq API, caches results in the applications collection.
 """
 from fastapi import APIRouter, Depends, HTTPException
-from app.auth import AuthUser, get_current_user, require_job_action
+from app.auth import AuthUser, get_current_user, refuse_sample, require_job_action
 from app.org import ensure_org
 from app.services.quota import rate_limit, refund_quota, use_quota
 from bson import ObjectId
@@ -66,8 +66,8 @@ async def get_interview_questions(job_id: str, candidate_id: str, regenerate: bo
 
     # ── 3. Generate questions via Groq ───────────────────────────────────
     # Only uncached requests reach Groq, so only they count against the daily quota
-    org_id = await ensure_org(user)
-    await use_quota(org_id, "ai_call", feature="interview_questions", user=user)
+    refuse_sample(application.get("is_sample"))
+    await use_quota(await ensure_org(user), "ai_call", feature="interview_questions", user=user)
     print(f"[InterviewQ] Generating questions for candidate={candidate_id}, job={job_id}...")
     try:
         questions = await generate_interview_questions(

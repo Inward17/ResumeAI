@@ -180,13 +180,16 @@ class TestUnifiedVerificationService:
         assert result.candidateId == "cand-li-fail"
         assert result.verificationStatus.linkedin in ("unverified", "pending")
 
+    @patch("app.services.unified_verification.verify_profile", new_callable=AsyncMock)
     @patch("app.services.unified_verification.verify_github", new_callable=AsyncMock)
-    async def test_concurrent_runs_same_candidate_are_isolated(self, mock_gh_verify, mock_db):
-        """Concurrent verification runs for the same candidate_id must not clear each other's cache."""
+    async def test_concurrent_runs_same_candidate_are_isolated(self, mock_gh_verify, mock_verify, mock_db):
+        """A slow run keeps the results it already stored while a faster run for
+        the same candidate_id starts, finishes and clears its own cache."""
         import asyncio
 
         service = self._make_service(mock_db)
-        first_finished = asyncio.Event()
+        slow_web_stored = asyncio.Event()
+        fast_done = asyncio.Event()
 
         def _make_gh(score):
             m = MagicMock()
@@ -199,31 +202,56 @@ class TestUnifiedVerificationService:
             m.to_mongo_dict.return_value = {"username": "testuser", "score100": score}
             return m
 
-        calls = 0
-
-        async def _slow_then_fast(candidate_id, parsed_resume):
-            nonlocal calls
-            calls += 1
-            if calls == 1:
-                await first_finished.wait()
+        async def _github(candidate_id, parsed_resume):
+            if parsed_resume.get("run") == "slow":
+                # Hold the slow run's GitHub check until the fast run has finished
+                await asyncio.wait_for(fast_done.wait(), timeout=5)
                 return _make_gh(90.0)
             return _make_gh(85.0)
 
-        mock_gh_verify.side_effect = _slow_then_fast
+        async def _web(profile_data):
+            # Returns without suspending, so the slow run stores this result
+            # before the test wakes up on the event.
+            slow_web_stored.set()
+            return {
+                "profile_url": "cand-dup",
+                "education": {"details": [], "average_score": 85, "overall_tag": "Verified"},
+                "experience": {"details": [], "average_score": 90, "overall_tag": "Verified"},
+            }
 
-        async def run_first():
-            return await service.run_unified_verification(candidate_id="cand-dup", github_username="testuser")
+        mock_gh_verify.side_effect = _github
+        mock_verify.side_effect = _web
 
-        async def run_second():
-            res = await service.run_unified_verification(candidate_id="cand-dup", github_username="testuser")
-            first_finished.set()
-            return res
+        slow = asyncio.create_task(service.run_unified_verification(
+            candidate_id="cand-dup",
+            github_username="testuser",
+            parsed_resume={"run": "slow"},
+            profile_data={"publicIdentifier": "test", "educations": [], "experiences": []},
+        ))
+        try:
+            # The slow run has stored its web result and is waiting on GitHub
+            await asyncio.wait_for(slow_web_stored.wait(), timeout=5)
 
-        res1, res2 = await asyncio.gather(run_first(), run_second())
-        assert res1.verificationStatus.github == "verified"
-        assert res2.verificationStatus.github == "verified"
-        assert res1.githubData.score == 90.0
-        assert res2.githubData.score == 85.0
+            # A fast run (GitHub only) for the same candidate starts and completes
+            fast_res = await asyncio.wait_for(service.run_unified_verification(
+                candidate_id="cand-dup",
+                github_username="testuser",
+                parsed_resume={"run": "fast"},
+            ), timeout=5)
+            fast_done.set()
+
+            slow_res = await asyncio.wait_for(slow, timeout=5)
+        finally:
+            fast_done.set()
+            if not slow.done():
+                slow.cancel()
+
+        assert fast_res.githubData.score == 85.0
+        assert fast_res.webSearchData is None
+        assert slow_res.githubData.score == 90.0
+        # Stored before the fast run started; must survive the fast run's clear
+        assert slow_res.webSearchData is not None
+        assert slow_res.verificationStatus.webCheck == "verified"
 
 
 # ============================================================================
