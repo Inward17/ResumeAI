@@ -12,6 +12,8 @@ module.exports = {
         sans: ['Geist', 'ui-sans-serif', 'system-ui', 'sans-serif'],
         // Display serif for page titles and headline numbers only
         serif: ['"Instrument Serif"', 'ui-serif', 'Georgia', 'serif'],
+        // HireCert landing page only (loaded by Home.jsx)
+        display: ['"Playfair Display"', 'ui-serif', 'Georgia', 'serif'],
       },
       colors: {
         btn: { DEFAULT: token('btn'), hover: token('btn-hover'), fg: token('btn-fg') },
@@ -31,6 +33,8 @@ module.exports = {
         warning: { DEFAULT: token('warning'), soft: token('warning-soft') },
         danger: { DEFAULT: token('danger'), soft: token('danger-soft') },
         info: { DEFAULT: token('info'), soft: token('info-soft') },
+        // HireCert landing page: set per section by .hc-a / .hc-b (src/index.css)
+        hc: { bg: token('hc-bg'), fg: token('hc-fg'), muted: token('hc-muted'), accent: token('hc-accent'), link: token('hc-link'), card: token('hc-card'), warn: token('hc-warn') },
       },
       boxShadow: {
         card: '0 1px 2px rgb(0 0 0 / 0.04)',
