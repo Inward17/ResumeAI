@@ -13,8 +13,7 @@ import {
 import {
   CandidateListMock, DossierMock, InterviewMock, Ring, ScheduleMock, ScorecardMock, SkillMatchMock, UploadMock,
 } from './landing/Mockups';
-import heroLight from '../assets/landing/hero-light.webp';
-import heroLight640 from '../assets/landing/hero-light-640.webp';
+import HeroScan from './landing/HeroScan';
 import heroDark from '../assets/landing/hero-dark.webp';
 import heroDark640 from '../assets/landing/hero-dark-640.webp';
 
@@ -81,18 +80,6 @@ const useLandingHead = () => {
     if (!reducedMotion()) root.style.scrollBehavior = 'smooth';
     return () => { document.title = previous; root.style.scrollBehavior = ''; };
   }, []);
-};
-
-// Follows the app theme (a class on <html>), so only one hero image is fetched
-const useDarkTheme = () => {
-  const [dark, setDark] = useState(() => document.documentElement.classList.contains('dark'));
-  useEffect(() => {
-    const root = document.documentElement;
-    const observer = new MutationObserver(() => setDark(root.classList.contains('dark')));
-    observer.observe(root, { attributes: true, attributeFilter: ['class'] });
-    return () => observer.disconnect();
-  }, []);
-  return dark;
 };
 
 /* ── Pieces ────────────────────────────────────────────────────────────── */
@@ -190,7 +177,7 @@ const Header = ({ user, loading }) => {
   );
 };
 
-const Hero = ({ user, loading, dark }) => {
+const Hero = ({ user, loading, paused }) => {
   const parallaxRef = useParallax();
   return (
     <section aria-labelledby="hero-title" className="hc-a hc-grain">
@@ -222,30 +209,7 @@ const Hero = ({ user, loading, dark }) => {
             className="relative flex items-center justify-center overflow-hidden border-t border-hc-fg/15 px-4 py-8 md:px-8 lg:col-span-5 lg:border-l lg:border-t-0 lg:px-6">
             <div className="hc-par-y relative w-full max-w-[600px]" style={{ '--s': 0.06 }}>
               <div className="hc-par" style={{ '--d': -10 }}>
-                <div className="hc-img-in relative">
-                  <img
-                    src={dark ? heroDark : heroLight}
-                    srcSet={dark ? `${heroDark640} 640w, ${heroDark} 1200w` : `${heroLight640} 640w, ${heroLight} 1200w`}
-                    sizes="(min-width: 1440px) 560px, (min-width: 1024px) 40vw, 100vw"
-                    width="1200" height="1160" fetchPriority="high" decoding="async"
-                    alt="Illustration: a resume under an AI magnifying glass, linked to a network icon and a code icon, beside a green shield with a check mark labelled Verified trust score."
-                    className="hc-hero-img block h-auto w-full"
-                  />
-                  <span aria-hidden="true" className="hc-glow absolute left-[60%] top-[8%] aspect-square w-[34%]" />
-                  <span aria-hidden="true" className="hc-scan absolute left-[12%] top-[32%] h-[48%] w-[66%]" />
-                </div>
-              </div>
-              {/* Live trust-score chip (example data) */}
-              <div aria-hidden="true" className="hc-par absolute bottom-[3%] left-0" style={{ '--d': 18 }}>
-                <div className="hc-chip-in hc-now flex items-center gap-3 border border-hc-fg/15 bg-hc-card/90 py-2.5 pl-2.5 pr-4 shadow-[0_20px_40px_-20px_rgb(0_0_0/0.4)] backdrop-blur">
-                  <Ring value={92} size={46} countDelay={500} />
-                  <span>
-                    <span className="block text-[0.6rem] font-medium uppercase tracking-[0.16em] text-hc-muted">Trust score</span>
-                    <span className="mt-0.5 flex items-center gap-1.5 text-sm font-medium">
-                      <HireCertMark className="h-4 w-4" /> Candidate A · verified
-                    </span>
-                  </span>
-                </div>
+                <HeroScan paused={paused} />
               </div>
             </div>
           </figure>
@@ -522,7 +486,6 @@ const Fairness = () => {
 
 const Home = () => {
   const { user, loading } = useAuth();
-  const dark = useDarkTheme();
   const countRef = useCountUp();
   const wordmarkRef = useReveal();
   const [paused, setPaused] = useState(false);
@@ -537,7 +500,7 @@ const Home = () => {
       <Header user={user} loading={loading} />
 
       <main id="main" tabIndex={-1} className="outline-none">
-        <Hero user={user} loading={loading} dark={dark} />
+        <Hero user={user} loading={loading} paused={paused} />
         <Marquee paused={paused} onToggle={() => setPaused((p) => !p)} />
         <Problem />
         <Inside />
