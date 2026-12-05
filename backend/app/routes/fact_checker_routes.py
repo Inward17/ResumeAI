@@ -3,7 +3,8 @@ Fact Checker Routes — API endpoint for AI-powered claim verification.
 Used by the FactCheckerBot frontend component during live interviews.
 """
 from fastapi import APIRouter, Depends, HTTPException
-from app.auth import AuthUser, get_current_user, require_candidate_access
+from app.auth import AuthUser, get_current_user, refuse_sample, require_candidate_access
+from app.database import db
 from app.org import ensure_org
 from app.services.quota import rate_limit, use_quota
 from pydantic import BaseModel, Field
@@ -34,10 +35,9 @@ async def check_fact(candidate_id: str, body: FactCheckRequest, user: AuthUser =
     message = body.message.strip()
     if not message:
         raise HTTPException(400, "Message cannot be empty")
+    refuse_sample(bool(await db.candidates.find_one({"candidate_id": candidate_id, "is_sample": True}, {"_id": 1})))
     rate_limit(user.uid, "ai")
     await use_quota(await ensure_org(user), "ai_call", feature="fact_checker", user=user)
-    if not body.message.strip():
-        raise HTTPException(400, "Message cannot be empty")
 
     try:
         result = await fact_check(

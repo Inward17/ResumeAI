@@ -92,8 +92,8 @@ class TestTaskQueue:
         finally:
             await queue.stop()
         task = await mock_db.tasks.find_one({"task_id": "boom"})
-        # The tasks API returns this field: exception type only, never its text
-        assert "RuntimeError" in task["error"] and "kaboom" not in task["error"]
+        # The tasks API returns this field: plain words, never the exception
+        assert task["error"].startswith("Processing failed") and "RuntimeError" not in task["error"] and "kaboom" not in task["error"]
 
     async def test_notify_wakes_idle_dispatcher(self, mock_db):
         handled = asyncio.Event()

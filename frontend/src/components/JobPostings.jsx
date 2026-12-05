@@ -12,6 +12,7 @@ import {
 } from './common';
 import { usePermissions } from '../lib/permissions';
 import { SkeletonRegion, CardGridSkeleton } from './ui/skeleton';
+import { TrySampleButton } from './OnboardingChecklist';
 
 const FILTERS = [
   { id: 'All', label: 'All' },
@@ -34,7 +35,7 @@ const JobCard = ({ job, onEdit, onToggleClosed, onDelete }) => {
               {job.title}
             </Link>
           </h3>
-          <p className="mt-0.5 truncate text-sm text-ink-3">{job.department || 'No department'}</p>
+          <p className="mt-0.5 flex items-center gap-2 truncate text-sm text-ink-3">{job.isSample && <Tag>Sample</Tag>}{job.department || 'No department'}</p>
         </div>
         <div className="relative z-10 -mr-1.5 -mt-1 flex items-center gap-1">
           <JobStatusPill status={job.status} />
@@ -186,7 +187,12 @@ const JobPostings = () => {
             ) : (
               <EmptyState icon={Briefcase} title="No jobs yet"
                 description="Create your first job to start screening candidates."
-                action={canCreate && <Button onClick={openCreate}><Plus aria-hidden="true" /> New job</Button>} />
+                action={canCreate && (
+                  <div className="flex flex-wrap justify-center gap-2">
+                    <Button onClick={openCreate}><Plus aria-hidden="true" /> New job</Button>
+                    <TrySampleButton />
+                  </div>
+                )} />
             )
           ) : (
             <EmptyState icon={Search} title="No jobs match"

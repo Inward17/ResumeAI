@@ -266,12 +266,26 @@ const Section = ({ title, Icon, items, empty, compact }) => (
 
 const SKILL_BAR = { good: 'bg-success', fair: 'bg-primary', low: 'bg-warning', none: 'bg-line-strong' };
 
+// Candidate-supplied text: rendered as plain text only
+const HiddenTextWarning = ({ hidden }) => (
+  <section className="rounded-lg bg-danger-soft px-3 py-2.5 text-sm text-danger ring-1 ring-inset ring-danger/25">
+    <h3 className="flex items-start gap-2 font-semibold">
+      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+      Hidden text found in the resume: {hidden.chars.toLocaleString()} characters
+    </h3>
+    <p className="mt-1 text-xs leading-relaxed">
+      Invisible, white or very small text was left out of the parsing and scores.
+    </p>
+    {hidden.excerpt && <p className="mt-1.5 break-words text-xs italic leading-relaxed">“{hidden.excerpt}”</p>}
+  </section>
+);
+
 const CandidateDossier = ({ candidate, job, prefs = DEFAULT_PREFERENCES, compact = false }) => {
   // Mounted only while the modal or the interview panel shows it, so reviews load on demand
   const projectReviews = useProjectReviews(job?.id, candidate.id);
 
   const verificationStatus = candidate.verificationStatus || {};
-  const skillMatches = [...(candidate.skillMatches || [])].sort((a, b) => (b.score || 0) - (a.score || 0));
+  const skillMatches = [...(candidate.skillMatches || [])].sort((a, b) => (b.score ?? -1) - (a.score ?? -1)); // unscored skills last
   const needsReview = candidate.verificationScore != null && candidate.verificationScore < prefs.verificationThreshold;
   const skills = candidate.skills || [];
   // Coding-platform and portfolio discrepancies show under their profile, everything else in one list
@@ -355,6 +369,14 @@ const CandidateDossier = ({ candidate, job, prefs = DEFAULT_PREFERENCES, compact
 
       {/* Right: evidence */}
       <div className={cn('border-t border-line bg-subtle/40', compact ? 'space-y-6 p-4' : 'space-y-7 p-5 md:border-l md:border-t-0 md:p-6')}>
+        {candidate.hiddenText && <HiddenTextWarning hidden={candidate.hiddenText} />}
+        {candidate.scoreNote && (
+          <p className="flex items-start gap-2 rounded-lg bg-warning-soft px-3 py-2.5 text-sm text-warning ring-1 ring-inset ring-warning/25">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            {candidate.scoreNote}
+          </p>
+        )}
+
         <section>
           <h3 className="mb-2.5 text-sm font-semibold text-ink">Verification</h3>
           {needsReview && (
@@ -391,15 +413,18 @@ const CandidateDossier = ({ candidate, job, prefs = DEFAULT_PREFERENCES, compact
           ) : (
             <ul className="space-y-3">
               {skillMatches.map((m) => {
-                const score10 = Math.max(0, Math.min(10, Number(m.score) || 0));
+                // null = not scored: "—", not 0.0
+                const score10 = m.score == null || !Number.isFinite(Number(m.score)) ? null : Math.max(0, Math.min(10, Number(m.score)));
                 return (
                   <li key={m.skill}>
                     <div className="mb-1 flex justify-between gap-3 text-sm">
                       <span className="truncate text-ink-2">{m.skill}</span>
-                      <span className="shrink-0 font-medium tabular-nums text-ink">{score10.toFixed(1)}<span className="text-ink-3">/10</span></span>
+                      <span className="shrink-0 font-medium tabular-nums text-ink">
+                        {score10 == null ? <span className="text-ink-3">—</span> : <>{score10.toFixed(1)}<span className="text-ink-3">/10</span></>}
+                      </span>
                     </div>
                     <div className="h-1.5 overflow-hidden rounded-full bg-line">
-                      <div className={cn('h-full rounded-full', SKILL_BAR[scoreLevel(score10 * 10, 70)])} style={{ width: `${score10 * 10}%` }} />
+                      <div className={cn('h-full rounded-full', SKILL_BAR[scoreLevel(score10 == null ? null : score10 * 10, 70)])} style={{ width: `${(score10 ?? 0) * 10}%` }} />
                     </div>
                   </li>
                 );

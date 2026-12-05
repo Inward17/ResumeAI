@@ -73,7 +73,7 @@ function App() {
           </Route>
 
           {/* Candidate's interview scheduling link: no sign-in */}
-          <Route path="/schedule/:token" element={<Suspense fallback={<PageLoader />}><PublicSchedule /></Suspense>} />
+          <Route path="/schedule/:token" element={<Suspense fallback={<PageSkeleton />}><PublicSchedule /></Suspense>} />
 
           {/* Signed-in routes */}
           <Route element={<ProtectedRoute><AppLayout /></ProtectedRoute>}>

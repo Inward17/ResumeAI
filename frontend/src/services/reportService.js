@@ -1,5 +1,5 @@
 /** Hiring reports (backend: app/routes/reports.py). Responses come back camelCase. */
-import { apiFetch } from './api';
+import { apiFetch, errorDetail } from './api';
 
 const camelize = (v) => {
     if (Array.isArray(v)) return v.map(camelize);
@@ -19,7 +19,7 @@ const query = ({ jobId, from, to, stuckDays } = {}) => {
 
 const failure = async (response) => {
     const data = await response.json().catch(() => ({}));
-    const detail = Array.isArray(data.detail) ? data.detail.map((d) => d.msg).join(', ') : data.detail;
+    const detail = errorDetail(data.detail);
     return new Error(detail || `Request failed (${response.status})`);
 };
 
