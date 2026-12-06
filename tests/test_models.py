@@ -145,6 +145,21 @@ class TestLinkedInDataModel:
         assert model.positions[0].companyName == "Google"
         assert model.skills[0].endorsements == 50
 
+    def test_accepts_dict_picture_url_and_company_logo(self):
+        model = LinkedInDataModel(
+            profileId="li-2",
+            pictureUrl={"100x100": "https://media.licdn.com/pic-100.jpg"},
+            positions=[
+                LinkedInPosition(
+                    title="Engineer",
+                    companyName="Acme",
+                    companyLogo={"url": "https://media.licdn.com/logo.png"},
+                )
+            ],
+        )
+        assert model.pictureUrl == "https://media.licdn.com/pic-100.jpg"
+        assert model.positions[0].companyLogo == "https://media.licdn.com/logo.png"
+
 
 class TestMatchScoreModel:
     def test_default_scores(self):
