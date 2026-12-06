@@ -1,9 +1,22 @@
 """
 Verification Data Model - Pydantic models for MongoDB verification_data collection
 """
-from typing import Dict, Optional, List
+from typing import Any, Dict, List, Optional
 from datetime import datetime
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+
+def _coerce_image_url(value: Any) -> Optional[str]:
+    """Normalize image fields that Apify may return as a URL string or a size-keyed dict."""
+    if isinstance(value, str):
+        return value.strip() or None
+    if isinstance(value, dict):
+        if isinstance(value.get("url"), str) and value["url"].strip():
+            return value["url"].strip()
+        for candidate in value.values():
+            if isinstance(candidate, str) and candidate.strip():
+                return candidate.strip()
+    return None
 
 
 # --- GitHub Data Models ---
@@ -131,6 +144,11 @@ class LinkedInPosition(BaseModel):
     companyUrl: Optional[str] = None
     timePeriod: Optional[TimePeriod] = None
 
+    @field_validator("companyLogo", mode="before")
+    @classmethod
+    def _normalize_company_logo(cls, value: Any) -> Optional[str]:
+        return _coerce_image_url(value)
+
 
 class LinkedInEducation(BaseModel):
     schoolName: Optional[str] = None
@@ -166,6 +184,11 @@ class LinkedInDataModel(BaseModel):
     educations: List[LinkedInEducation] = Field(default_factory=list)
     certifications: List[LinkedInCertification] = Field(default_factory=list)
     skills: List[LinkedInSkill] = Field(default_factory=list)
+
+    @field_validator("pictureUrl", mode="before")
+    @classmethod
+    def _normalize_picture_url(cls, value: Any) -> Optional[str]:
+        return _coerce_image_url(value)
 
 
 # --- Verification Status Models ---
