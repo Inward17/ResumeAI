@@ -477,6 +477,8 @@ async def _parse_and_store(filename: str, task_id: str, owner_uid: str | None = 
 
 
 VERIFICATION_FAILED = "Some checks couldn't be completed, so the candidate was saved without them."
+# Per-source verification statuses (VerificationStatusModel) kept in the candidate.scored audit event
+_VERIFICATION_STATUS_KEYS = {"github", "linkedin", "webCheck", "codingProfiles", "portfolios"}
 
 
 def _parse_error_message(e: Exception) -> str:
@@ -864,11 +866,18 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
     if not await db.jobs.find_one({"_id": ObjectId(job_id)}, {"_id": 1}):
         await db.applications.delete_one({"candidate_id": candidate_id, "job_id": job_id})
         raise JobDeleted(job_id)
-    # Verification and scoring are the AI's work, not a person's
+    # Verification and scoring are the AI's work, not a person's. Status words and counts only:
+    # discrepancies quote the resume, and audit events never hold candidate text.
+    vstatus = (verification or {}).get("verificationStatus") or {}
     await audit.record("ai", "candidate.scored", job_doc.get("org_id"),
                        target={"job_id": job_id, "candidate_id": candidate_id},
                        details={"new_application": bool(result.upserted_id), "score_source": score_details["score_source"],
-                                "verification": (verification or {}).get("verificationStatus")})
+                                "verification": {
+                                    **{k: v for k, v in vstatus.items() if k in _VERIFICATION_STATUS_KEYS and isinstance(v, str)},
+                                    "sources": {k: v for k, v in (vstatus.get("sources") or {}).items()
+                                                if k in _VERIFICATION_STATUS_KEYS and isinstance(v, str)},
+                                    "discrepancies": len(vstatus.get("discrepancies") or []),
+                                }})
     print(
         f"[APP] {'CREATED' if result.upserted_id else 'UPDATED'} application {candidate_id} → job {job_id} "
         f"| overall={overall_credibility} | github={github_verification_score}% "
@@ -1139,8 +1148,9 @@ async def get_job_tasks(job_id: str, limit: int = 200):
         {"_id": 0, "task_id": 1, "original_filename": 1, "filename": 1, "status": 1,
          "error": 1, "created_at": 1, "completed_at": 1, "resolved_candidate_id": 1},
     ).sort("created_at", -1).to_list(length=min(max(limit, 1), 1000))
-    # Blind screening: a masked candidate's resume file name often is their name
-    hidden = await blind.masked_pairs((job_id, t["resolved_candidate_id"]) for t in recent if t.get("resolved_candidate_id"))
+    # Blind screening: a resume's file name often is the candidate's name. Shown only once the
+    # resolved candidate's application here is revealed (not while parsing, failed or unmatched).
+    hidden = await blind.hidden_pairs((job_id, t.get("resolved_candidate_id")) for t in recent)
     for t in recent:
         if (job_id, t.pop("resolved_candidate_id", None)) in hidden:
             t["original_filename"] = t["filename"] = None

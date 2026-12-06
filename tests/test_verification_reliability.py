@@ -131,6 +131,26 @@ class TestGitHubClient:
         stored = {"githubData": result.to_mongo_dict(), "verificationStatus": {"sources": {"github": _source_status(result)}}}
         assert "github" not in _reusable(stored)
 
+    async def test_outage_result_counts_as_failed_in_telemetry(self, monkeypatch):
+        """Codex on #143: a GitHubVerificationResult from an outage was counted as "ok"."""
+        from app import telemetry
+        from app.services.github_services_v2 import github_client, github_service
+        monkeypatch.setattr(github_client.asyncio, "sleep", AsyncMock())
+        with patch.object(httpx.AsyncClient, "request", AsyncMock(return_value=_resp(503))):
+            result = await github_service.verify_github("c1", {"github_username": "octocat"})
+        assert telemetry._source_outcome(result) == "failed"
+        assert telemetry._source_outcome({"score": 80}) == "ok"
+
+    def test_profile_lists_with_unavailable_entries_are_fetched_again(self):
+        """Codex on #143: coding profile / portfolio lists were reused even when a site was down."""
+        from app.services.unified_verification import _reusable
+        stored = {"verificationStatus": {"sources": {"github": "ok"}},
+                  "codingProfilesData": [{"platform": "leetcode", "status": "found"},
+                                         {"platform": "codeforces", "status": "unavailable"}],
+                  "portfoliosData": [{"platform": "kaggle", "status": "not_found"}]}
+        reused = _reusable(stored)
+        assert "codingProfiles" not in reused and reused["portfolios"] == stored["portfoliosData"]
+
     async def test_missing_user_is_a_real_answer(self, monkeypatch):
         from app.services.github_services_v2 import github_service
         with patch.object(httpx.AsyncClient, "request", AsyncMock(return_value=_resp(404))):

@@ -161,9 +161,23 @@ async def masked_pairs(pairs: Iterable[tuple]) -> set:
             if (a["job_id"], a["candidate_id"]) in pairs and not is_revealed(a)}
 
 
-async def maskers(pairs: Iterable[tuple]) -> dict:
-    """{(job_id, candidate_id): Masker} for the masked ones."""
-    hidden = await masked_pairs(pairs)
+async def hidden_pairs(pairs: Iterable[tuple]) -> set:
+    """Fail-closed variant of masked_pairs for records that can outlive or predate the application
+    (audit events, upload tasks): a pair in a blind job is hidden unless its application exists and
+    is revealed. candidate_id may be None (an upload not matched to a candidate yet)."""
+    pairs = set(pairs)
+    blind = await blind_job_ids(j for j, _ in pairs)
+    pairs = {p for p in pairs if p[0] in blind}
+    cids = list({c for _, c in pairs if c})
+    revealed = {(a["job_id"], a["candidate_id"]) async for a in db.applications.find(
+        {"job_id": {"$in": list({j for j, _ in pairs})}, "candidate_id": {"$in": cids}},
+        {"job_id": 1, "candidate_id": 1, "identity_revealed": 1}) if is_revealed(a)} if cids else set()
+    return pairs - revealed
+
+
+async def maskers(pairs: Iterable[tuple], fail_closed: bool = False) -> dict:
+    """{(job_id, candidate_id): Masker} for the masked ones (hidden_pairs' rule when fail_closed)."""
+    hidden = {p for p in await (hidden_pairs if fail_closed else masked_pairs)(pairs) if p[1]}
     if not hidden:
         return {}
     docs = {c["candidate_id"]: c async for c in db.candidates.find(

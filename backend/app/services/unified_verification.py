@@ -704,10 +704,11 @@ def _reusable(previous: Optional[dict]) -> Dict[str, Any]:
     web_results = (previous.get("webSearchData") or {}).get("results") or []
     if sources.get("webCheck") == "ok" and web_results:
         out["webSearch"] = web_results[0]  # same shape verify_profile returns
-    if sources and previous.get("codingProfilesData"):
-        out["codingProfiles"] = previous["codingProfilesData"]
-    if sources and previous.get("portfoliosData"):
-        out["portfolios"] = previous["portfoliosData"]
+    # One lookup per profile; a list with an "unavailable" entry (site down) is fetched again
+    for key, field in (("codingProfiles", "codingProfilesData"), ("portfolios", "portfoliosData")):
+        entries = previous.get(field)
+        if sources and entries and not any(isinstance(e, dict) and e.get("status") == "unavailable" for e in entries):
+            out[key] = entries
     return out
 
 
