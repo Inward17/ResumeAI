@@ -25,7 +25,8 @@ from bson import Binary
 
 from app.database import db
 
-# Longer than a task can wait in the queue (TASK_MAX_QUEUE_AGE_HOURS, 24 h by default)
+# How long an unprocessed upload is kept (TASK_MAX_QUEUE_AGE_HOURS + 24 h, 48 h by default);
+# a queued task whose file is gone by then fails with a clear re-upload message
 KEEP_HOURS = int(os.getenv("TASK_MAX_QUEUE_AGE_HOURS", "24")) + 24
 
 

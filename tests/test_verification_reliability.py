@@ -367,6 +367,7 @@ class TestVerifyEndpoint:
         assert first.status_code == 202 and first.json() == {"status": "queued", "only_failed": True}
         assert (await client.post(_url(owned_job_id))).status_code == 409
         assert (await client.get(_url(owned_job_id))).json()["status"] == "queued"
+        assert (await mock_db.tasks.find_one({"task_id": "verify:cand-1"}))["org_id"]  # fair queueing key
         doc = await mock_db.usage_quotas.find_one({"kind": "verification"})
         assert doc["count"] == 1 and doc["features"]["verification"] == 1  # the refused second run is not counted
 

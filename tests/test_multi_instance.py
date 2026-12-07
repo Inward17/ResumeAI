@@ -74,6 +74,8 @@ class TestUploadStore:
         stored = {d["_id"] async for d in mock_db.upload_files.find()}
         assert stored == {s["stored_as"] for s in saved}
         assert self._files(a, tmp) == []  # nothing on the upload host's disk
+        # Tasks carry the workspace, so the queue can share workers fairly
+        assert all([t.get("org_id") async for t in mock_db.tasks.find()] or [None])
 
     async def test_task_runs_on_an_instance_without_the_file_on_disk(self, mock_db, hosts, owned_job_id):
         from app.routes import resume

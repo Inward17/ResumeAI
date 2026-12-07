@@ -1085,6 +1085,7 @@ async def upload_resumes(
         tasks.append({
             "task_id": candidate_id,
             "job_id": job_id,
+            "org_id": org_id,  # the queue shares workers fairly between workspaces
             "owner_uid": user.uid,
             "filename": unique_name,
             "original_filename": safe_name,
@@ -1350,7 +1351,7 @@ async def start_verification(job_id: str, candidate_id: str, full: bool = False,
         await db.tasks.update_one(
             {"task_id": task_id, "status": {"$in": TERMINAL_STATUSES}},
             {"$set": {"task_id": task_id, "type": "verify", "resolved_candidate_id": candidate_id,
-                      "job_id": job_id, "only_failed": not full, "owner_uid": user.uid,
+                      "job_id": job_id, "org_id": org_id, "only_failed": not full, "owner_uid": user.uid,
                       "status": "queued", "attempts": 0, "created_at": datetime.utcnow(), "error": None},
              "$unset": {"completed_at": "", "worker_id": ""}},
             upsert=True,

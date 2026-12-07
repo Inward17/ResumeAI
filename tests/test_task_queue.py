@@ -222,15 +222,47 @@ class TestRecoverStaleTasks:
         task = await mock_db.tasks.find_one({"task_id": "cursed"})
         assert task["status"] == "failed"
 
-    async def test_legacy_and_expired_tasks_are_failed_not_rerun(self, mock_db):
-        long_ago = datetime.utcnow() - timedelta(hours=tq.TASK_MAX_QUEUE_AGE_HOURS + 1)
+    async def test_legacy_tasks_are_failed_not_rerun(self, mock_db):
+        long_ago = datetime.utcnow() - timedelta(hours=30)
         await _insert_task(mock_db, "legacy", status="parsed", created_at=long_ago)  # no heartbeat
-        await _insert_task(mock_db, "ancient", status="queued", created_at=long_ago)
-        await _insert_task(mock_db, "fresh", status="queued")
         await tq.recover_stale_tasks()
         assert (await mock_db.tasks.find_one({"task_id": "legacy"}))["status"] == "failed"
-        assert (await mock_db.tasks.find_one({"task_id": "ancient"}))["status"] == "failed"
-        assert (await mock_db.tasks.find_one({"task_id": "fresh"}))["status"] == "queued"
+
+    async def test_long_queued_task_is_not_failed(self, mock_db):
+        # Waiting in the queue isn't a failure: only claimed tasks that lost their worker are touched
+        long_ago = datetime.utcnow() - timedelta(days=2)
+        await _insert_task(mock_db, "waiting", status="queued", created_at=long_ago)
+        await tq.recover_stale_tasks()
+        assert (await mock_db.tasks.find_one({"task_id": "waiting"}))["status"] == "queued"
+
+
+class TestFairClaiming:
+    async def test_other_workspace_is_not_stuck_behind_a_large_batch(self, mock_db):
+        start = datetime.utcnow() - timedelta(minutes=5)
+        for i in range(200):
+            await _insert_task(mock_db, f"a{i}", org_id="org-a", created_at=start + timedelta(milliseconds=i))
+        await _insert_task(mock_db, "b0", org_id="org-b", created_at=start + timedelta(seconds=10))
+        queue = tq.TaskQueue()
+        claimed = [(await queue._claim())["task_id"] for _ in range(3)]
+        assert claimed[0] == "a0"  # oldest overall
+        assert "b0" in claimed[:2]  # org-b has nothing running, so it goes next
+
+    async def test_workspaces_alternate_while_both_have_work(self, mock_db):
+        start = datetime.utcnow() - timedelta(minutes=5)
+        for i in range(10):
+            await _insert_task(mock_db, f"a{i}", org_id="org-a", created_at=start + timedelta(milliseconds=i))
+        for i in range(10):
+            await _insert_task(mock_db, f"b{i}", org_id="org-b", created_at=start + timedelta(seconds=1, milliseconds=i))
+        queue = tq.TaskQueue()
+        claimed = [(await queue._claim())["task_id"] for _ in range(6)]
+        assert claimed == ["a0", "b0", "a1", "b1", "a2", "b2"]
+
+    async def test_tasks_without_org_still_run(self, mock_db):
+        await _insert_task(mock_db, "old")  # queued before org_id was stored
+        await _insert_task(mock_db, "new", org_id="org-a")
+        queue = tq.TaskQueue()
+        assert {(await queue._claim())["task_id"], (await queue._claim())["task_id"]} == {"old", "new"}
+        assert await queue._claim() is None
 
 
 async def _count(db, status, expected):

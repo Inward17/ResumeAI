@@ -25,7 +25,8 @@ Any number of API and worker processes can share one database: no state that mat
 ```
 POST /api/v1/jobs/{job_id}/upload        store files in `upload_files`, insert one `tasks` doc per file, return immediately
         │
-task_queue dispatcher                      atomically claims queued tasks, runs RESUME_WORKERS in parallel,
+task_queue dispatcher                      atomically claims queued tasks (workspace with the fewest running
+        │                                  first, so workspaces share workers), runs RESUME_WORKERS in parallel,
         │                                  heartbeats, re-queues tasks whose worker died
         ▼
 resume._parse_and_store                   text extraction → Gemini parse (bounded concurrency, retries)
