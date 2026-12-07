@@ -244,6 +244,7 @@ async def set_job_team(job_id: str, body: TeamUpdate, job: dict = Depends(requir
 async def delete_job(job_id: str, job: dict = Depends(require_job_action("job.delete")),
                      user: AuthUser = Depends(get_current_user)):
     """Delete a job posting"""
+    reject_api_key(user)  # erases the job's whole pipeline: a signed-in person, not an integration
     result = await db.jobs.delete_one({"_id": job["_id"]})
 
     if result.deleted_count == 0:

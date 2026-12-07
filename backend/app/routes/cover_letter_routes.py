@@ -8,7 +8,7 @@ from starlette.datastructures import UploadFile
 
 from app.auth import AuthUser, get_current_user, require_job_action, require_job_owner
 from app.database import db
-from app.org import ensure_org
+from app.org import ensure_org, reject_api_key
 from app.services import audit
 from app.services import blind, cover_letter_service as cl
 from app.services.quota import rate_limit, refund_quota, use_quota
@@ -117,7 +117,8 @@ async def retry_cover_letter_analysis(job_id: str, candidate_id: str, user: Auth
 
 
 @router.delete(PATH, dependencies=[Depends(require_job_action("candidate.verify"))])
-async def delete_cover_letter(job_id: str, candidate_id: str):
+async def delete_cover_letter(job_id: str, candidate_id: str, user: AuthUser = Depends(get_current_user)):
+    reject_api_key(user)  # permanent removal of candidate data: a signed-in person, not an integration
     await _require_application(job_id, candidate_id)
     await db.applications.update_one({"job_id": job_id, "candidate_id": candidate_id},
                                      {"$unset": {"cover_letter": ""}})

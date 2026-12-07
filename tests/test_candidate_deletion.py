@@ -179,3 +179,35 @@ class TestRefused:
         assert body["candidate_purged"] is False
         assert await mock_db.candidates.count_documents({"candidate_id": "c1"}) == 1
         assert await mock_db.tasks.count_documents({"task_id": "t2"}) == 1
+
+
+class TestApiKeysCantErase:
+    """Permanent removal of candidate data needs a signed-in person, wherever it happens."""
+
+    async def _key_holder(self, client, mock_db, job_id):
+        from app.auth import AuthUser
+        await client.get("/api/org")
+        org_id = (await mock_db.users.find_one({"uid": "test-user"}))["org_id"]
+        await add_candidate(mock_db, job_id, "c1", org_id=org_id)
+        return AuthUser(uid="test-user", provider="api_key", org_id=org_id)
+
+    async def test_job_delete_refuses_api_keys(self, client, mock_db, owned_job_id):
+        key = await self._key_holder(client, mock_db, owned_job_id)
+        _sign_in_as(key)
+        assert (await client.delete(f"/api/jobs/{owned_job_id}")).status_code == 403
+        assert await mock_db.jobs.count_documents({}) == 1
+        left = await leftovers(mock_db, owned_job_id, "c1")
+        assert left["applications"] == left["evaluations"] == 1 and left["scorecards"] == 2
+
+    async def test_job_delete_by_owner_still_works(self, client, mock_db, owned_job_id):
+        await self._key_holder(client, mock_db, owned_job_id)
+        assert (await client.delete(f"/api/jobs/{owned_job_id}")).status_code == 200
+        assert await mock_db.jobs.count_documents({}) == 0
+        assert (await leftovers(mock_db, owned_job_id, "c1"))["applications"] == 0
+
+    async def test_cover_letter_delete_refuses_api_keys(self, client, mock_db, owned_job_id):
+        key = await self._key_holder(client, mock_db, owned_job_id)
+        _sign_in_as(key)
+        assert (await client.delete(f"/api/v1/jobs/{owned_job_id}/candidates/c1/cover-letter")).status_code == 403
+        app = await mock_db.applications.find_one({"job_id": owned_job_id, "candidate_id": "c1"})
+        assert app["cover_letter"]
