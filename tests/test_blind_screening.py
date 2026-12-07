@@ -147,6 +147,39 @@ class TestCandidateList:
         _, row = await _row(client, job_id)
         assert row["identity_hidden"] is True and not leaks(row)
 
+    async def test_evaluation_and_scorecard_move_stage_only_for_status_roles(self, client, mock_db, test_user):
+        """Interviewers record evaluations and scorecards; only roles with candidate.status move the stage (and reveal)."""
+        org_id, job_id = await _setup(client, mock_db)
+        await mock_db.org_members.insert_one({"org_id": org_id, "uid": "iv", "email": "iv@example.com", "role": "interviewer"})
+        await mock_db.users.insert_one({"uid": "iv", "org_id": org_id})
+        assert (await client.put(f"/api/jobs/{job_id}/team", json={"team_uids": ["iv"]})).status_code == 200
+        tpl = {"competencies": [{"name": n, "description": "", "anchors": ["a", "b", "c", "d"], "weight": 1}
+                                for n in ("SQL", "Python", "Communication")]}
+        assert (await client.put(f"/api/jobs/{job_id}/scorecard", json=tpl)).status_code == 200
+        comp_id = (await mock_db.jobs.find_one({}))["scorecard"]["competencies"][0]["id"]
+        evaluation = {"questions": [], "total_score": 50, "total_selected": 1, "total_possible": 2}
+        card = {"ratings": [{"competency_id": comp_id, "rating": 3, "evidence": "Explained the join and the index choice."}],
+                "recommendation": "yes", "summary": "Good SQL.", "submit": True}
+        base = f"/api/jobs/{job_id}/candidates/cand-1"
+
+        _sign_in_as(_user("iv"))
+        r = await client.post(f"{base}/evaluation", json=evaluation)
+        assert r.status_code == 200 and r.json()["candidate_status"] is None
+        assert (await client.put(f"{base}/scorecards/mine", json=card)).status_code == 200
+        app = await mock_db.applications.find_one({"candidate_id": "cand-1"})
+        assert app["status"] == "Under Review" and not app.get("identity_revealed")
+        assert await mock_db.evaluations.find_one({"candidate_id": "cand-1"})
+        assert (await mock_db.scorecards.find_one({"author_uid": "iv"}))["status"] == "submitted"
+        _sign_in_as(test_user)
+        _, row = await _row(client, job_id)
+        assert row["identity_hidden"] is True and not leaks(row)
+
+        _sign_in_as(_user("rec"))  # a recruiter's evaluation still moves an early-stage candidate
+        r = await client.post(f"{base}/evaluation", json=evaluation)
+        assert r.status_code == 200 and r.json()["candidate_status"] == "Interview"
+        app = await mock_db.applications.find_one({"candidate_id": "cand-1"})
+        assert app["status"] == "Interview" and app["identity_revealed"]["by"] == "rec"
+
 
 class TestRevealAndSettings:
     async def test_only_owner_or_admin_reveals_and_it_is_recorded(self, client, mock_db, test_user):

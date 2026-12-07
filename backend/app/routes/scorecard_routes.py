@@ -13,10 +13,9 @@ from pydantic import BaseModel
 from app.auth import AuthUser, get_current_user, refuse_sample, require_job_action, require_job_owner
 from app.database import db
 from app.org import RESTRICTED_ROLES, ensure_org, role_label
-from app.routes.evaluation_routes import EARLY_STATUSES
+from app.routes.evaluation_routes import move_to_interview
 from app.services import audit, erasure
 from app.services import scorecards as sc
-from app.services.status_history import set_status
 from app.services.cover_letter_service import _parse_json
 from app.services.fact_checker_service import AIServiceUnavailable, _call_groq
 from app.services.quota import rate_limit, refund_quota, use_quota
@@ -150,9 +149,9 @@ async def save_my_scorecard(job_id: str, candidate_id: str, body: sc.ScorecardIn
     if body.submit:
         await audit.record(user, "scorecard.submitted", job["org_id"], target={"job_id": job_id, "candidate_id": candidate_id},
                            details={"recommendation": body.recommendation, "resubmitted": bool(existing and existing["status"] == "submitted")})
-        # A scorecard means the candidate was interviewed; later stages are left alone.
-        # Through set_status, so the move is in the status history and the audit log
-        await set_status(job_id, candidate_id, "Interview", user, source="system", only_from=EARLY_STATUSES)
+        # A scorecard means the candidate was interviewed; later stages are left alone,
+        # and only roles that may change the stage move it
+        await move_to_interview(job_id, candidate_id, user)
     card = await db.scorecards.find_one(key, {"_id": 0})
     if not card:  # removed by a candidate removal that went ahead meanwhile
         raise HTTPException(404, "Candidate not found")
