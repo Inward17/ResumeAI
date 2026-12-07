@@ -38,7 +38,6 @@ TASK_STALE_SECONDS = int(os.getenv("TASK_STALE_SECONDS", "300"))
 TASK_HEARTBEAT_SECONDS = int(os.getenv("TASK_HEARTBEAT_SECONDS", "30"))
 TASK_MAX_ATTEMPTS = int(os.getenv("TASK_MAX_ATTEMPTS", "3"))
 TASK_POLL_SECONDS = float(os.getenv("TASK_POLL_SECONDS", "2"))
-TASK_MAX_QUEUE_AGE_HOURS = int(os.getenv("TASK_MAX_QUEUE_AGE_HOURS", "24"))
 
 # Statuses written while a task is being worked on (see app/routes/resume.py).
 IN_PROGRESS_STATUSES = ["processing", "parsed", "verifying"]
@@ -138,17 +137,39 @@ class TaskQueue:
                 await asyncio.sleep(TASK_POLL_SECONDS)
 
     async def _claim(self) -> Optional[dict]:
+        """Claim the next task, sharing the workers fairly between workspaces.
+
+        The workspace with the fewest tasks in progress (across every instance) goes first,
+        ties broken by its oldest queued task, so one workspace's large batch can't hold up
+        the others. Within a workspace tasks run oldest first. Tasks queued before org_id
+        was stored form one group (org_id None).
+        """
+        busy = {row["_id"]: row["n"] async for row in db.tasks.aggregate([
+            {"$match": {"status": {"$in": IN_PROGRESS_STATUSES}}},
+            {"$group": {"_id": "$org_id", "n": {"$sum": 1}}},
+        ])}
+        waiting = [row async for row in db.tasks.aggregate([
+            {"$match": {"status": "queued"}},
+            {"$sort": {"org_id": 1, "created_at": 1}},
+            {"$group": {"_id": "$org_id", "oldest": {"$first": "$created_at"}}},
+        ])]
+        waiting.sort(key=lambda row: (busy.get(row["_id"], 0), row["oldest"]))
         now = datetime.utcnow()
-        return await db.tasks.find_one_and_update(
-            {"status": "queued"},
-            {
-                "$set": {"status": "processing", "worker_id": self.worker_id,
-                         "started_at": now, "heartbeat_at": now},
-                "$inc": {"attempts": 1},
-            },
-            sort=[("created_at", 1)],
-            return_document=ReturnDocument.AFTER,
-        )
+        for row in waiting:
+            # Atomic per task; if another instance took this workspace's last task, try the next
+            task = await db.tasks.find_one_and_update(
+                {"status": "queued", "org_id": row["_id"]},
+                {
+                    "$set": {"status": "processing", "worker_id": self.worker_id,
+                             "started_at": now, "heartbeat_at": now},
+                    "$inc": {"attempts": 1},
+                },
+                sort=[("created_at", 1)],
+                return_document=ReturnDocument.AFTER,
+            )
+            if task:
+                return task
+        return None
 
     async def _run(self, task: dict):
         task_id = task["task_id"]
@@ -211,15 +232,11 @@ async def recover_stale_tasks():
         {**stale, "attempts": {"$lt": TASK_MAX_ATTEMPTS}},
         {"$set": {"status": "queued"}, "$unset": {"worker_id": ""}},
     )
-    # Tasks left behind by the old BackgroundTasks code (no heartbeat) or
-    # queued so long ago that re-running them would surprise the user.
+    # Tasks left behind by the old BackgroundTasks code (claimed, but no heartbeat).
+    # Queued tasks are never expired here: waiting isn't a failure, and they run in turn.
     expired = await db.tasks.update_many(
-        {"$or": [
-            {"status": {"$in": IN_PROGRESS_STATUSES}, "heartbeat_at": {"$exists": False},
-             "created_at": {"$lt": cutoff}},
-            {"status": "queued",
-             "created_at": {"$lt": datetime.utcnow() - timedelta(hours=TASK_MAX_QUEUE_AGE_HOURS)}},
-        ]},
+        {"status": {"$in": IN_PROGRESS_STATUSES}, "heartbeat_at": {"$exists": False},
+         "created_at": {"$lt": cutoff}},
         {"$set": {"status": "failed", "completed_at": datetime.utcnow(),
                   "error": "Processing was interrupted; please re-upload this resume"}},
     )

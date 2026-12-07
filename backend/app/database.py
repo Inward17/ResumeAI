@@ -73,6 +73,8 @@ def _redacted_url(url: str) -> str:
 _INDEXES = [
     ("tasks", [("task_id", ASCENDING)], {"unique": True}),
     ("tasks", [("status", ASCENDING), ("created_at", ASCENDING)], {}),
+    # Fair claiming: oldest queued task per workspace (TaskQueue._claim)
+    ("tasks", [("status", ASCENDING), ("org_id", ASCENDING), ("created_at", ASCENDING)], {}),
     ("tasks", [("job_id", ASCENDING), ("created_at", DESCENDING)], {}),
     # Covers the per-status counts the progress poll runs (GET /jobs/{id}/tasks)
     ("tasks", [("job_id", ASCENDING), ("status", ASCENDING)], {}),
