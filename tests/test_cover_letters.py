@@ -3,12 +3,13 @@ import io
 import json
 import os
 from datetime import datetime, timedelta
-from unittest.mock import AsyncMock, patch
+from unittest.mock import ANY, AsyncMock, patch
 
 import pytest
 
 from app.services import cover_letter_service as cl
 from app.services.fact_checker_service import AIServiceUnavailable
+from app.utils.file_utils import Extracted
 from tests.conftest import create_owned_job
 
 LETTER = """Jane Doe
@@ -349,7 +350,7 @@ class TestBulkUpload:
             await _apply(mock_db, job_id, "c1")
             await mock_db.tasks.update_one({"task_id": task_id}, {"$set": {"status": "done", "resolved_candidate_id": "c1"}})
 
-        with patch.object(cl, "extract_pages", lambda f, c: [LETTER, RESUME]), \
+        with patch("app.utils.file_utils.extract_document", lambda f, c: Extracted([LETTER, RESUME])), \
              patch(CL, groq_returns(GOOD_ANALYSIS)), patch.object(resume, "_parse_and_verify", fake_parse):
             await resume.process_resume_task(task)
         assert seen["text"] == RESUME
@@ -362,7 +363,10 @@ class TestBulkUpload:
         with patch.object(resume, "_parse_and_verify", AsyncMock()) as parse:
             await resume.process_resume_task(task)
         parse.assert_awaited_once_with(task["filename"], "r1", owned_job_id, None,
-                                       path=os.path.join(resume.RESUMES_DIR, task["filename"]))
+                                       path=os.path.join(resume.RESUMES_DIR, task["filename"]),
+                                       extracted=ANY)
+        # The file is read once; the parse step reuses that text
+        assert "Jane Doe" in parse.await_args.kwargs["extracted"].text
 
     async def test_retried_task_skips_classification(self, mock_db, tmp_path, owned_job_id):
         # A task re-queued after parsing has no file left: don't classify it again

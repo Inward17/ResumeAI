@@ -18,7 +18,8 @@ from app.services.unified_verification import unified_verification_service
 from app.services.coding_profiles import detect_claims, extract_coding_profiles, profile_url
 from app.services import portfolios as portfolio_checks
 from app.services.project_reviews import from_resume as project_links_from_resume
-from app.utils.file_utils import UnreadableDocument, content_matches_type, extract_document, hidden_text_flag
+from app.utils.file_utils import (MAX_DOCUMENT_PAGES, UnreadableDocument, content_matches_type,
+                                  extract_document_bounded, hidden_text_flag)
 from app.services.quota import rate_limit, refund_quota, use_quota
 from app.org import ensure_org, reject_api_key, verification_settings
 from app.services.skill_matching.pipeline import run_unified_skill_scoring
@@ -226,7 +227,9 @@ def extract_pdf_hyperlinks(filepath: str) -> dict:
         with open(filepath, "rb") as f:
             parser = PDFParser(f)
             doc = PDFDocument(parser)
-            for page in PDFPage.create_pages(doc):
+            for number, page in enumerate(PDFPage.create_pages(doc)):
+                if number >= MAX_DOCUMENT_PAGES:
+                    break
                 if page.annots:
                     annots = page.annots
                     if hasattr(annots, 'resolve'):
@@ -269,24 +272,25 @@ def _read_bytes(path: str) -> bytes:
 
 @telemetry.traced("resume.parse")
 async def _parse_and_store(filename: str, task_id: str, owner_uid: str | None = None, org_id: str | None = None,
-                           text: str | None = None, path: str | None = None) -> str:
+                           text: str | None = None, path: str | None = None, extracted=None) -> str:
     """Background task to parse resume and store in candidates collection. Returns the resolved candidate ID.
 
     org_id is the workspace of the job the resume was uploaded to; duplicates are matched within it.
     text, when given, is the resume part of a combined cover letter + resume PDF.
     path is the worker's temporary copy of the upload; without it the file is read from RESUMES_DIR.
+    extracted is the file's Extracted text (or the error that ended reading it) when already read.
     """
     candidate_id = task_id
     try:
         filepath = path or os.path.join(RESUMES_DIR, filename)
         
-        # Open and read in a thread to avoid blocking the event loop
-        content = await asyncio.to_thread(_read_bytes, filepath)
-        
-        # ponytail: on timeout the extraction thread can't be killed and runs on
-        # in the background; move parsing to a subprocess if that ever bites.
-        extracted = await asyncio.wait_for(asyncio.to_thread(extract_document, filename, content),
-                                           TEXT_EXTRACT_TIMEOUT_SECONDS)
+        if isinstance(extracted, Exception):
+            raise extracted
+        if extracted is None:
+            # Open and read in a thread to avoid blocking the event loop
+            content = await asyncio.to_thread(_read_bytes, filepath)
+            # Runs in a child process that is stopped at the deadline
+            extracted = await extract_document_bounded(filename, content, TEXT_EXTRACT_TIMEOUT_SECONDS)
         # Hidden text (invisible, white, tiny) is never parsed or scored; it is shown as a warning
         hidden_text = hidden_text_flag(extracted.hidden)
         # The check couldn't run, so hidden text may be in what's parsed: no automated scores (_create_application)
@@ -888,7 +892,7 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
 
 async def _parse_and_verify(filename: str, task_id: str, job_id: str, owner_uid: str | None = None,
                             resolved_candidate_id: str | None = None, text: str | None = None,
-                            path: str | None = None):
+                            path: str | None = None, extracted=None):
     """Combined background task: parse resume, then run verification"""
     # A task re-queued after a crash during verification was already parsed and its file deleted
     if resolved_candidate_id:
@@ -899,7 +903,8 @@ async def _parse_and_verify(filename: str, task_id: str, job_id: str, owner_uid:
         except Exception:
             job = None
         real_candidate_id = await _parse_and_store(filename, task_id, owner_uid, (job or {}).get("org_id"),
-                                                   **({"text": text} if text is not None else {}), path=path)
+                                                   **({"text": text} if text is not None else {}), path=path,
+                                                   **({"extracted": extracted} if extracted is not None else {}))
     # The candidate is stored (or the parse failed for good): the file isn't needed any more.
     # Not in a finally, so a cancelled task keeps its file for the retry.
     await remove_stored_file(filename)
@@ -1029,6 +1034,8 @@ async def process_resume_task(task: dict):
                 await cover_letter_service.after_resume(task, None)
                 return
             split = {"text": doc["resume_text"]} if doc["resume_text"] else {}
+            if doc.get("extracted") is not None:
+                split["extracted"] = doc["extracted"]
             await _parse_and_verify(task["filename"], task["task_id"], task["job_id"], task.get("owner_uid"),
                                     path=path, **split)
     except upload_store.UploadMissing:

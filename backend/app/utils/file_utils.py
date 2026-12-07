@@ -1,9 +1,13 @@
 import ctypes
 import io
 import logging
+import multiprocessing
+import os
 import re
+import sys
 import threading
 import unicodedata
+import zipfile
 from dataclasses import dataclass
 
 import docx
@@ -31,6 +35,18 @@ NEAR_WHITE = 240
 # Fewer letters/digits than this is noise (a stray dot or bullet), not worth a flag
 MIN_HIDDEN_CHARS = 3
 EXCERPT_CHARS = 200
+
+# Bounds on the work for one uploaded file, whatever its byte size
+MAX_DOCUMENT_PAGES = int(os.getenv("MAX_DOCUMENT_PAGES", "30"))
+MAX_EXTRACTED_CHARS = int(os.getenv("MAX_EXTRACTED_CHARS", "200000"))
+MAX_DOCX_UNCOMPRESSED_MB = int(os.getenv("MAX_DOCX_UNCOMPRESSED_MB", "20"))
+MAX_DOCX_RATIO = 100          # uncompressed / compressed, checked once the content passes 1 MB
+# Address-space limit for the extraction process (Linux/macOS; Windows has no equivalent)
+EXTRACT_MEMORY_MB = int(os.getenv("EXTRACT_MEMORY_MB", "1536"))
+
+TOO_MANY_PAGES_MESSAGE = f"This file has more than {MAX_DOCUMENT_PAGES} pages. Upload a shorter resume."
+TOO_MUCH_TEXT_MESSAGE = "This file holds far more text than a resume. Upload a shorter file."
+TOO_LARGE_DOCX_MESSAGE = "This document is too large to read. Save it again from Word or upload a PDF."
 
 
 class UnreadableDocument(ValueError):
@@ -64,8 +80,8 @@ def content_matches_type(ext: str, content: bytes) -> bool:
 
 # ── PDF ────────────────────────────────────────────────────────────────────
 
-# pdfium is not thread-safe and extraction runs in worker threads.
-# ponytail: one global lock; a stuck extraction (timeout) holds it until it ends.
+# pdfium is not thread-safe and extraction can run in worker threads.
+# Uploads are read in a child process (extract_document_bounded), so a timed-out one never holds this.
 _PDFIUM_LOCK = threading.Lock()
 
 
@@ -160,6 +176,8 @@ def _scan_pdf(content: bytes) -> tuple[list, str]:
     with _PDFIUM_LOCK:
         pdf = pdfium.PdfDocument(content)
         try:
+            if len(pdf) > MAX_DOCUMENT_PAGES:
+                raise UnreadableDocument(TOO_MANY_PAGES_MESSAGE)
             pages, hidden = [], []
             for page in pdf:
                 try:
@@ -173,10 +191,25 @@ def _scan_pdf(content: bytes) -> tuple[list, str]:
             pdf.close()
 
 
+def _check_chars(count: int):
+    if count > MAX_EXTRACTED_CHARS:
+        raise UnreadableDocument(TOO_MUCH_TEXT_MESSAGE)
+
+
 def extract_pdf(content: bytes) -> Extracted:
     try:
         with pdfplumber.open(io.BytesIO(content)) as pdf:
-            pages = [page.extract_text() or "" for page in pdf.pages]
+            if len(pdf.pages) > MAX_DOCUMENT_PAGES:
+                raise UnreadableDocument(TOO_MANY_PAGES_MESSAGE)
+            pages, total = [], 0
+            for page in pdf.pages:
+                text = page.extract_text() or ""
+                page.close()
+                total += len(text)
+                _check_chars(total)
+                pages.append(text)
+    except UnreadableDocument:
+        raise
     except Exception:
         logger.warning("Could not read PDF", exc_info=True)
         return Extracted([""])
@@ -251,17 +284,35 @@ def _docx_run_hidden(run, para) -> bool:
     return white and not _shaded(run._r) and not _shaded(para._p)
 
 
+def _check_docx_size(content: bytes):
+    """Refuse a DOCX whose unpacked size (as declared; zipfile won't inflate past it) is out of bounds."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(content)) as z:
+            infos = z.infolist()
+    except zipfile.BadZipFile:
+        return  # python-docx reports it as unreadable below
+    total = sum(i.file_size for i in infos)
+    packed = sum(i.compress_size for i in infos) or 1
+    if total > MAX_DOCX_UNCOMPRESSED_MB * 1024 * 1024 or (total > 1024 * 1024 and total / packed > MAX_DOCX_RATIO):
+        raise UnreadableDocument(TOO_LARGE_DOCX_MESSAGE)
+
+
 def extract_docx(content: bytes) -> Extracted:
+    _check_docx_size(content)
     try:
         doc = docx.Document(io.BytesIO(content))
-        lines, hidden = [], []
+        lines, hidden, total = [], [], 0
         for para in doc.paragraphs:
             line = []
             for item in para.iter_inner_content():
                 for run in (item.runs if isinstance(item, Hyperlink) else [item]):
                     (hidden if _docx_run_hidden(run, para) else line).append(run.text)
+                    total += len(run.text)
+            _check_chars(total)
             lines.append("".join(line))
         return Extracted(["\n".join(lines).strip()], " ".join(h for h in hidden if h.strip()))
+    except UnreadableDocument:
+        raise
     except Exception:
         logger.warning("Could not read DOCX", exc_info=True)
         return Extracted([""])
@@ -291,6 +342,61 @@ def extract_document(filename: str, content: bytes) -> Extracted:
 def read_file(filename: str, content: bytes) -> str:
     """Visible text of an upload, by extension"""
     return extract_document(filename, content).text
+
+
+# ── Isolated extraction ────────────────────────────────────────────────────
+# Uploads are read in a child process so the timeout really stops the work and
+# frees its memory (a thread can't be stopped). Tests switch this off to patch internals.
+ISOLATE_EXTRACTION = True
+
+
+def _extract_child(conn, filename: str, content: bytes, memory_mb: int):
+    if memory_mb and sys.platform != "win32":
+        import resource
+        limit = memory_mb * 1024 * 1024
+        resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+    try:
+        conn.send(("ok", extract_document(filename, content)))
+    except UnreadableDocument as e:
+        conn.send(("unreadable", str(e)))
+    except BaseException as e:  # MemoryError included: report it, never hang the parent
+        conn.send(("error", type(e).__name__))
+    finally:
+        conn.close()
+
+
+def _extract_isolated(filename: str, content: bytes, timeout: float) -> Extracted:
+    # spawn: a fresh interpreter on every OS; fork from a threaded server is unsafe
+    ctx = multiprocessing.get_context("spawn")
+    parent, child = ctx.Pipe(duplex=False)
+    proc = ctx.Process(target=_extract_child, args=(child, filename, content, EXTRACT_MEMORY_MB), daemon=True)
+    proc.start()
+    child.close()
+    try:
+        if not parent.poll(timeout):
+            raise TimeoutError("text extraction timed out")
+        try:
+            kind, value = parent.recv()
+        except EOFError:
+            raise RuntimeError("text extraction process ended without a result")
+    finally:
+        parent.close()
+        if proc.is_alive():
+            proc.kill()
+        proc.join(5)
+    if kind == "unreadable":
+        raise UnreadableDocument(value)
+    if kind == "error":
+        raise RuntimeError(f"text extraction failed: {value}")
+    return value
+
+
+async def extract_document_bounded(filename: str, content: bytes, timeout: float) -> Extracted:
+    """extract_document with a hard deadline: raises TimeoutError and the work stops with it."""
+    import asyncio
+    if ISOLATE_EXTRACTION:
+        return await asyncio.to_thread(_extract_isolated, filename, content, timeout)
+    return await asyncio.wait_for(asyncio.to_thread(extract_document, filename, content), timeout)
 
 
 def hidden_text_flag(hidden: str) -> dict | None:
