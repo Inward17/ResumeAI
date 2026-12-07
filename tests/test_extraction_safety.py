@@ -347,7 +347,7 @@ class TestPlainErrors:
     async def test_email_not_set_up_names_no_env_var(self, monkeypatch):
         from app import org
         monkeypatch.setattr(org, "key_for", lambda provider: None)
-        msg = await org.send_email("a@example.com", "Hi", "Body")
+        msg = await org.send_email("a@example.com", "Hi", "Body", org_id="o1", user=None)
         assert msg and "COMPOSIO" not in msg and "_" not in msg
 
     async def test_portfolio_not_configured_note_names_no_env_var(self, monkeypatch):

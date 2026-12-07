@@ -170,9 +170,13 @@ async def remove_member(uid: str, user: AuthUser = Depends(get_current_user)):
 @router.post("/org/invites")
 async def create_invite(body: InviteCreate, user: AuthUser = Depends(get_current_user)):
     m = await require_manager(user)
+    await rate_limit(user.uid, "invite")
     email = body.email.strip().lower()
     if await db.org_members.find_one({"org_id": m["org_id"], "email": email}):
         raise HTTPException(409, f"{email} is already a member")
+    # At most one invite email per address per workspace per day; re-inviting sooner gives a new link only
+    already_emailed = await db.invites.find_one({"org_id": m["org_id"], "email": email, "email_sent": True,
+                                                 "created_at": {"$gte": datetime.utcnow() - timedelta(days=1)}}, {"_id": 1})
     # Re-inviting replaces the earlier pending invite
     await db.invites.update_many({"org_id": m["org_id"], "email": email, "status": "pending"}, {"$set": {"status": "revoked"}})
 
@@ -184,7 +188,11 @@ async def create_invite(body: InviteCreate, user: AuthUser = Depends(get_current
         "status": "pending", "invited_by": user.uid, "invited_by_name": inviter,
         "created_at": now, "expires_at": now + INVITE_TTL,
     }
-    error = await send_invite_email(email, org["name"] if org else "a workspace", inviter, join_url(invite["token"]))
+    if already_emailed:
+        error = "An invitation email already went to this address today. Share the new link yourself."
+    else:
+        error = await send_invite_email(email, org["name"] if org else "a workspace", join_url(invite["token"]),
+                                        org_id=m["org_id"], user=user)
     invite.update(email_sent=error is None, email_error=error)
     invite["_id"] = (await db.invites.insert_one(invite)).inserted_id
     await audit.record(user, "invite.created", m["org_id"], target={"invite_id": str(invite["_id"])},

@@ -130,7 +130,7 @@ export const TeamSettings = () => {
       setEmail('');
       toast(invite.email_sent
         ? { title: 'Invitation sent', description: `${invite.email} will get an email with a join link.` }
-        : { title: 'Invitation created', description: 'Email isn’t set up, so share the link yourself.' });
+        : { title: 'Invitation created', description: `${invite.email_error || 'The email wasn’t sent.'} Share the link yourself.` });
       await load();
     } catch (err) {
       toast({ title: 'Could not invite', description: err.message, variant: 'destructive' });

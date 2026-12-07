@@ -251,10 +251,12 @@ def _where(iv: dict) -> str:
     return f"{label}: {iv['location_text']}" if iv.get("location_text") else ""
 
 
-async def _email_candidate(iv: dict, kind: str, tz: Optional[str] = None, link: Optional[str] = None) -> dict:
+async def _email_candidate(iv: dict, kind: str, user: Optional[AuthUser], tz: Optional[str] = None,
+                           link: Optional[str] = None) -> dict:
     """Email the candidate from the organizer's account, else through Composio; else return the text to copy.
 
-    kind: scheduled | rescheduled | cancelled | link.
+    kind: scheduled | rescheduled | cancelled | link. ``user`` is who acted (None: the candidate, via the link);
+    the Composio fallback needs their verified email and counts against the workspace's daily email limit.
     """
     tz = tz or iv.get("timezone") or "UTC"
     first = (iv.get("candidate_name") or "there").split(" ")[0]
@@ -285,7 +287,8 @@ async def _email_candidate(iv: dict, kind: str, tz: Optional[str] = None, link: 
             return {**result, "sent": True, "via": conn["provider"]}
         except ProviderError as exc:
             result["error"] = str(exc)
-    err = await send_email(iv["candidate_email"], subject, html.escape(text).replace("\n", "<br>"))
+    err = await send_email(iv["candidate_email"], subject, html.escape(text).replace("\n", "<br>"),
+                           org_id=iv["org_id"], user=user)
     if err is None:
         return {**result, "sent": True, "via": "composio", "error": None}
     result["error"] = result["error"] or err
@@ -325,7 +328,7 @@ async def _book(iv: dict, start: datetime, user: Optional[AuthUser], tz: Optiona
     # Same path as other status changes, so the move lands in the status history reports read
     _, moved = await set_status(iv["job_id"], iv["candidate_id"], "Interview", user or "system", source="system",
                                 only_from=EARLY_STATUSES)
-    return await _respond(iv, email=await _email_candidate(iv, "scheduled", tz),
+    return await _respond(iv, email=await _email_candidate(iv, "scheduled", user, tz),
                           slack=await _notify_slack(iv, "booked"), candidate_status="Interview" if moved else None)
 
 
@@ -423,7 +426,7 @@ async def create_link(job_id: str, candidate_id: str, body: LinkIn,
             {"$set": {"token_hash": _hash(token), "offered_slots": [naive(s) for s in slots], "token_expires_at": naive(expires)}},
             return_document=ReturnDocument.AFTER)
     url = schedule_url(token)
-    return await _respond(iv, url=url, email=await _email_candidate(iv, "link", link=url))
+    return await _respond(iv, url=url, email=await _email_candidate(iv, "link", user, link=url))
 
 
 @router.get("/interviews")
@@ -491,7 +494,7 @@ async def reschedule(interview_id: str, body: RescheduleIn, user: AuthUser = Dep
             {"$set": {"start": naive(start), "end": naive(end), "duration_minutes": duration},
              **_history("rescheduled", user.uid, previous_start=iv["start"])},
             return_document=ReturnDocument.AFTER)
-    return await _respond(iv, email=await _email_candidate(iv, "rescheduled"), slack=await _notify_slack(iv, "rescheduled"))
+    return await _respond(iv, email=await _email_candidate(iv, "rescheduled", user), slack=await _notify_slack(iv, "rescheduled"))
 
 
 @router.post("/interviews/{interview_id}/cancel")
@@ -527,7 +530,7 @@ async def cancel(interview_id: str, user: AuthUser = Depends(get_current_user)):
     if calendar:
         out["calendar"] = calendar
     if was_scheduled:
-        out["email"] = await _email_candidate(iv, "cancelled")
+        out["email"] = await _email_candidate(iv, "cancelled", user)
         out["slack"] = await _notify_slack(iv, "cancelled")
     return await _respond(iv, **out)
 

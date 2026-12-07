@@ -110,6 +110,8 @@ class TestApiKeys:
 class TestInviteEmail:
     async def test_names_are_escaped_and_subject_is_one_line(self):
         from app import org
+        from app.auth import AuthUser
+        eve = AuthUser(uid="eve", email="eve@example.com", email_verified=True, name="Eve\r\nBcc: x@example.com")
         resp = MagicMock(status_code=200, content=b"{}")
         resp.json.return_value = {"successful": True}
         http = MagicMock()
@@ -117,8 +119,8 @@ class TestInviteEmail:
         http.__aexit__ = AsyncMock(return_value=False)
         http.post = AsyncMock(return_value=resp)
         with patch.dict("os.environ", {"COMPOSIO_API_KEY": "test"}), patch.object(org.httpx, "AsyncClient", return_value=http):
-            err = await org.send_invite_email("a@example.com", '<a href="//evil">Reset</a>', "Eve\r\nBcc: x@example.com",
-                                              "http://localhost:3000/join/t")
+            err = await org.send_invite_email("a@example.com", '<a href="//evil">Reset</a>',
+                                              "http://localhost:3000/join/t", org_id="o1", user=eve)
         assert err is None
         args = http.post.call_args.kwargs["json"]["arguments"]
         assert "<a href=\"//evil\">" not in args["body"] and "&lt;a href=" in args["body"]
