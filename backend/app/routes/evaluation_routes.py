@@ -4,6 +4,7 @@ Evaluation Routes — Store interview evaluation scores in the evaluations colle
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException
 from app.auth import AuthUser, get_current_user, require_job_action, require_job_owner
+from app.org import access, can
 from app.services import audit, erasure
 from app.services.status_history import set_status
 from pydantic import BaseModel
@@ -20,6 +21,16 @@ async def _require_application(job_id: str, candidate_id: str) -> None:
 
 # Statuses (old spellings included) that move to "Interview" once an evaluation is submitted
 EARLY_STATUSES = ["Under Review", "Shortlisted", "New", "Reviewing", "Pending Review", "new", "shortlisted", None]
+
+
+async def move_to_interview(job_id: str, candidate_id: str, user: AuthUser) -> bool:
+    """After an evaluation or scorecard: move an early-stage candidate to Interview, but only
+    for callers whose role may change the stage (candidate.status). Others (interviewers) just
+    record their evaluation; the stage, and blind-screening masking with it, stays as it is."""
+    if not can((await access(user))["role"], "candidate.status"):
+        return False
+    _, moved = await set_status(job_id, candidate_id, "Interview", user, source="system", only_from=EARLY_STATUSES)
+    return moved
 
 
 class QuestionEvaluation(BaseModel):
@@ -71,7 +82,7 @@ async def submit_evaluation(job_id: str, candidate_id: str, evaluation: Evaluati
     await audit.record(user, "evaluation.submitted", target={"job_id": job_id, "candidate_id": candidate_id},
                        details={"total_score": evaluation.total_score})
     # An interviewed candidate is at the Interview stage; later stages are left alone
-    _, moved = await set_status(job_id, candidate_id, "Interview", user, source="system", only_from=EARLY_STATUSES)
+    moved = await move_to_interview(job_id, candidate_id, user)
 
     print(f"[Evaluation] ✅ Stored evaluation for {candidate_id} → job {job_id}: {evaluation.total_score:.1f}%")
 
