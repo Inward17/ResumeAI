@@ -2,12 +2,12 @@
  * Settings > Integrations > Calendar & email: the signed-in person's Google / Microsoft
  * connection (used to book interviews and email candidates) and the workspace's Slack.
  */
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { AlertTriangle, CalendarDays, Link2, Loader2, Trash2 } from 'lucide-react';
 import { useToast } from '../hooks/use-toast';
 import {
-  getConnections, startConnect, disconnect, getSlackChannels, saveSlack, removeSlack,
+  getConnections, startConnect, finishConnect, disconnect, getSlackChannels, saveSlack, removeSlack,
 } from '../services/schedulingService';
 import { ConfirmDialog } from './Modal';
 import { Card, CardHeader, Button, Field, Input, Select, Skeleton, RelativeDate } from './common';
@@ -15,8 +15,6 @@ import { Card, CardHeader, Button, Field, Input, Select, Skeleton, RelativeDate 
 const CALLBACK_ERRORS = {
   expired: 'The sign-in took too long or was already used. Try again.',
   denied: 'Access was not granted.',
-  forbidden: 'You are no longer allowed to connect this for the workspace.',
-  exchange: "The provider didn't accept the sign-in. Try again.",
 };
 const NAMES = { google: 'Google', microsoft: 'Microsoft', slack: 'Slack' };
 
@@ -113,15 +111,26 @@ const CalendarSettings = () => {
   const load = useCallback(() => getConnections().then(setData).catch((e) => setError(e.message)), []);
   useEffect(() => { load(); }, [load]);
 
-  // Coming back from the provider's sign-in page
+  // Coming back from the provider's sign-in page: the server saves the connection only for
+  // the signed-in person (and workspace) who started it
+  const finishing = useRef(null);
   useEffect(() => {
-    const connected = params.get('connected');
+    const finish = params.get('finish');
     const err = params.get('error');
-    if (!connected && !err) return;
-    if (connected) toast({ title: `${NAMES[connected] || 'Account'} connected` });
-    else toast({ title: `Couldn't connect ${NAMES[params.get('provider')] || 'the account'}`, description: CALLBACK_ERRORS[err] || 'Try again.', variant: 'destructive' });
+    if (!finish && !err) return;
+    const code = params.get('code');
+    const state = params.get('state');
     setParams({ tab: 'integrations' }, { replace: true });
-  }, [params, setParams, toast]);
+    if (err) {
+      toast({ title: `Couldn't connect ${NAMES[params.get('provider')] || 'the account'}`, description: CALLBACK_ERRORS[err] || 'Try again.', variant: 'destructive' });
+      return;
+    }
+    if (!code || !state || finishing.current === state) return;
+    finishing.current = state;
+    finishConnect(finish, code, state)
+      .then(() => { toast({ title: `${NAMES[finish] || 'Account'} connected` }); load(); })
+      .catch((e) => toast({ title: `Couldn't connect ${NAMES[finish] || 'the account'}`, description: e.message, variant: 'destructive' }));
+  }, [params, setParams, toast, load]);
 
   const connect = async (p) => {
     setBusy(p.id);
