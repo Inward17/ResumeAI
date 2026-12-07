@@ -148,6 +148,20 @@ async def callback(client, provider, state, code="auth-code"):
                             follow_redirects=False)
 
 
+async def finish(client, provider, state, code="auth-code"):
+    return await client.post("/api/integrations/oauth/finish", json={"provider": provider, "code": code, "state": state})
+
+
+async def complete_flow(client, provider, state, code="auth-code"):
+    """Provider callback, then the signed-in app finishing it. {"connected": p} or {"error": ...}."""
+    q = redirect_query(await callback(client, provider, state, code))
+    if "error" in q:
+        return q
+    assert q == {"tab": "integrations", "finish": provider, "code": code, "state": state}
+    resp = await finish(client, provider, state, code)
+    return resp.json() if resp.status_code == 200 else {"error": resp.status_code}
+
+
 def redirect_query(resp):
     from app.org import APP_URL
     loc = resp.headers["location"]
@@ -184,10 +198,17 @@ class TestOAuthFlow:
         state_doc = await mock_db.oauth_states.find_one({})
         assert state_doc["verifier"] not in q["state"][0] and state_doc["uid"] == "test-user"
 
-    async def test_callback_stores_encrypted_tokens_and_redirects(self, client, mock_db, fake):
+    async def test_callback_stores_nothing_and_finish_stores_encrypted_tokens(self, client, mock_db, fake):
         q = await start_connect(client)
         resp = await callback(client, "google", q["state"][0])
-        assert resp.status_code == 303 and redirect_query(resp) == {"tab": "integrations", "connected": "google"}
+        assert resp.status_code == 303
+        assert redirect_query(resp) == {"tab": "integrations", "finish": "google", "code": "auth-code", "state": q["state"][0]}
+        assert not fake.requests  # no code exchange in the public callback
+        assert await mock_db.user_connections.count_documents({}) == 0
+        assert await mock_db.oauth_states.count_documents({}) == 1
+
+        resp = await finish(client, "google", q["state"][0])
+        assert resp.status_code == 200 and resp.json() == {"connected": "google"}
         token_call = fake.calls("oauth2.googleapis.com", "/token")[0]
         sent = fake.form(token_call)
         assert sent["code"] == "auth-code" and sent["code_verifier"] and "g-secret" == sent["client_secret"]
@@ -213,15 +234,42 @@ class TestOAuthFlow:
         for state in (f"{forged}.{sig}", "garbage", ""):
             resp = await callback(client, "google", state)
             assert redirect_query(resp)["error"] == "expired"
+            assert (await finish(client, "google", state or "x")).status_code == 400
         assert await mock_db.user_connections.count_documents({}) == 0
         assert not fake.requests  # no code exchange
 
     async def test_state_is_single_use_and_provider_bound(self, client, mock_db, fake):
         q = await start_connect(client)
         assert redirect_query(await callback(client, "microsoft", q["state"][0]))["error"] == "expired"
-        assert redirect_query(await callback(client, "google", q["state"][0]))["connected"] == "google"
-        assert redirect_query(await callback(client, "google", q["state"][0]))["error"] == "expired"
+        assert (await finish(client, "microsoft", q["state"][0])).status_code == 400
+        assert await complete_flow(client, "google", q["state"][0]) == {"connected": "google"}
+        assert await complete_flow(client, "google", q["state"][0]) == {"error": 400}  # replayed
         assert await mock_db.user_connections.count_documents({}) == 1
+
+    async def test_sign_in_finished_by_another_user_is_refused(self, client, mock_db, fake, test_user):
+        from app.auth import AuthUser
+        org_id = await org_of(client, mock_db)
+        q = await start_connect(client)
+        state = q["state"][0]
+        assert redirect_query(await callback(client, "google", state))["finish"] == "google"
+        # Someone else, even in the same workspace, can't attach their grant to the starter
+        await add_member(mock_db, org_id, "other")
+        sign_in_as(AuthUser(uid="other", email="other@example.com", provider="google.com"))
+        resp = await finish(client, "google", state)
+        assert resp.status_code == 403 and "different account" in resp.json()["detail"]
+        assert not fake.requests and await mock_db.user_connections.count_documents({}) == 0
+        # The state was used up by the refused attempt
+        sign_in_as(test_user)
+        assert (await finish(client, "google", state)).status_code == 400
+        assert await mock_db.user_connections.count_documents({}) == 0
+
+    async def test_sign_in_finished_in_another_workspace_is_refused(self, client, mock_db, fake):
+        org_id = await org_of(client, mock_db)
+        q = await start_connect(client)
+        await mock_db.users.update_one({"uid": "test-user"}, {"$set": {"org_id": "other-org"}})
+        await mock_db.org_members.insert_one({"org_id": "other-org", "uid": "test-user", "role": "owner"})
+        assert (await finish(client, "google", q["state"][0])).status_code == 403
+        assert await mock_db.user_connections.count_documents({}) == 0 and org_id != "other-org"
 
     async def test_expired_state_is_rejected(self, client, mock_db, fake):
         q = await start_connect(client)
@@ -237,13 +285,13 @@ class TestOAuthFlow:
         assert redirect_query(resp)["error"] == "denied"
         q = await start_connect(client)
         await mock_db.org_members.delete_many({"uid": "test-user"})
-        assert redirect_query(await callback(client, "google", q["state"][0]))["error"] == "forbidden"
+        assert await complete_flow(client, "google", q["state"][0]) == {"error": 403}
         assert await mock_db.user_connections.count_documents({}) == 0
 
     async def test_microsoft_callback(self, client, mock_db, fake):
         q = await start_connect(client, "microsoft")
         assert "Mail.Send" in q["scope"][0] and "offline_access" in q["scope"][0]
-        assert redirect_query(await callback(client, "microsoft", q["state"][0]))["connected"] == "microsoft"
+        assert await complete_flow(client, "microsoft", q["state"][0]) == {"connected": "microsoft"}
         conn = await mock_db.user_connections.find_one({"provider": "microsoft"})
         assert conn["email"] == "ms.user@example.com"
 
@@ -330,7 +378,7 @@ class TestSlack:
         q = await start_connect(client, "slack")
         assert set(q["scope"][0].split(",")) >= {"chat:write", "users:read.email", "im:write"}
         assert "code_challenge" not in q
-        assert redirect_query(await callback(client, "slack", q["state"][0]))["connected"] == "slack"
+        assert await complete_flow(client, "slack", q["state"][0]) == {"connected": "slack"}
         org_id = (await mock_db.users.find_one({"uid": "test-user"}))["org_id"]
         doc = await mock_db.slack_connections.find_one({"org_id": org_id})
         assert doc["bot_token"] != "xoxb-test" and doc["team"] == "Example Team"

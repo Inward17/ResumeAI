@@ -100,7 +100,7 @@ Indexes for every hot query are created at startup (`database.ensure_indexes`).
 | `app/routes/job_routes.py` | Job CRUD with candidate counts |
 | `app/routes/resume.py` | Upload, task progress, candidate list, status changes, the parse → verify → score pipeline |
 | `app/routes/org_routes.py` | Workspace, members, invitations, API keys, plan & usage |
-| `app/routes/integration_routes.py`, `app/services/integrations.py` | Per-user Google/Microsoft OAuth connections (signed state, PKCE, encrypted tokens, refresh) and the workspace Slack app or webhook |
+| `app/routes/integration_routes.py`, `app/services/integrations.py` | Per-user Google/Microsoft OAuth connections (signed state, PKCE, public callback hands the code to the signed-in app, which finishes it for the same user and workspace; encrypted tokens, refresh) and the workspace Slack app or webhook |
 | `app/routes/retention_routes.py`, `app/services/retention.py` | Retention policy, preview, background run with a Mongo lease, candidate data export |
 | `app/routes/scheduling_routes.py`, `app/services/scheduling.py` | Free/busy, common free slots, booking, self-scheduling links (public page), reschedule, cancel |
 | `app/services/audit.py`, `app/routes/activity_routes.py` | Audit log: `audit.record(...)` (awaited, never raises), request ids, retention; the owner/admin Activity page with filters and CSV export |

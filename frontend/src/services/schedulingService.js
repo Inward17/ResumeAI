@@ -10,6 +10,8 @@ const post = async (path, body, method = 'POST') => camelize(await call(path, se
 export const getConnections = () => get('/api/integrations/me');
 export const getTeamCalendars = () => get('/api/integrations/team');
 export const startConnect = async (provider) => (await call(`/api/integrations/${provider}/connect`)).url;
+/** Second half of the provider sign-in, with the code and state the callback sent back to Settings. */
+export const finishConnect = (provider, code, state) => post('/api/integrations/oauth/finish', { provider, code, state });
 export const disconnect = (provider) => call(`/api/integrations/${provider}`, send('DELETE'));
 export const getSlackChannels = () => get('/api/integrations/slack/channels');
 export const saveSlack = (settings) => post('/api/integrations/slack', settings, 'PUT');

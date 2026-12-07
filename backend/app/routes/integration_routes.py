@@ -3,7 +3,9 @@ Calendar & email connections (each user's own Google / Microsoft account) and th
 workspace's Slack app or webhook. See app.services.integrations for the OAuth flow.
 
 ``public_router`` holds only the OAuth callback: the provider redirects the browser
-there without our bearer token, so the signed, single-use state is what authenticates it.
+there without our bearer token, so it stores nothing. It checks the signed state and sends
+the code back to Settings, where the signed-in app finishes through POST /oauth/finish:
+the connection is saved only if the signed-in user and workspace are the ones that started it.
 """
 import logging
 from typing import Optional
@@ -24,6 +26,12 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/integrations", tags=["integrations"])
 public_router = APIRouter(prefix="/integrations", tags=["integrations"])
+
+
+class OAuthFinish(BaseModel):
+    provider: str = Field(..., pattern=r"^(google|microsoft|slack)$")
+    code: str = Field(..., min_length=1, max_length=2048)
+    state: str = Field(..., min_length=1, max_length=1024)
 
 
 class SlackSettings(BaseModel):
@@ -156,10 +164,35 @@ async def disconnect(provider: str, user: AuthUser = Depends(get_current_user)):
     return {"removed": provider}
 
 
+@router.post("/oauth/finish")
+async def oauth_finish(body: OAuthFinish, user: AuthUser = Depends(get_current_user)):
+    """Second half of the sign-in, called by the signed-in app with the code the callback handed back.
+
+    The state is used up first, then must belong to the caller and their current workspace
+    (and Slack still needs a manager); otherwise nothing is stored.
+    """
+    reject_api_key(user)
+    await rate_limit(user.uid, "oauth_connect")
+    try:
+        st = await integrations.consume_state(body.state, body.provider)
+    except ProviderError as exc:
+        raise HTTPException(400, str(exc))
+    m = await (require_manager(user) if body.provider == "slack" else membership(user))
+    if st["uid"] != user.uid or st["org_id"] != m["org_id"]:
+        raise HTTPException(403, "This sign-in was started by a different account or workspace. Start again from Settings.")
+    try:
+        await integrations.complete(body.provider, body.code, st)
+    except (ProviderError, KeyError) as exc:
+        logger.warning("%s OAuth exchange failed for uid %s: %s", body.provider, user.uid, exc)
+        raise HTTPException(400, f"{NAMES[body.provider]} didn't accept the sign-in. Try again.")
+    return {"connected": body.provider}
+
+
 @public_router.get("/oauth/callback/{provider}")
 async def oauth_callback(provider: str, request: Request, code: Optional[str] = None,
                          state: Optional[str] = None, error: Optional[str] = None):
-    """Provider redirect target. Always sends the browser back to Settings > Integrations (APP_URL only)."""
+    """Provider redirect target. Stores nothing: sends the browser back to Settings > Integrations
+    (APP_URL only) with the code and state, where the signed-in app calls /oauth/finish."""
     def back(**query):
         return RedirectResponse(f"{APP_URL.rstrip('/')}/settings?{urlencode({'tab': 'integrations', **query})}", 303)
 
@@ -167,17 +200,13 @@ async def oauth_callback(provider: str, request: Request, code: Optional[str] = 
         raise HTTPException(404, "Unknown provider")
     await rate_limit(f"ip:{request.client.host if request.client else '?'}", "oauth_callback", fail_open=False)
     try:
-        st = await integrations.consume_state(state, provider)
+        integrations.verify_state(state, provider)
     except ProviderError:
         return back(error="expired", provider=provider)
     if error or not code:
+        try:
+            await integrations.consume_state(state, provider)  # the flow is over: drop the pending verifier
+        except ProviderError:
+            pass
         return back(error="denied", provider=provider)
-    member = await db.org_members.find_one({"org_id": st["org_id"], "uid": st["uid"]}, {"role": 1})
-    if not member or (provider == "slack" and member["role"] not in MANAGER_ROLES):
-        return back(error="forbidden", provider=provider)
-    try:
-        await integrations.complete(provider, code, st)
-    except (ProviderError, KeyError) as exc:
-        logger.warning("%s OAuth exchange failed for uid %s: %s", provider, st["uid"], exc)
-        return back(error="exchange", provider=provider)
-    return back(connected=provider)
+    return back(finish=provider, code=code, state=state)

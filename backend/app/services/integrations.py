@@ -4,7 +4,9 @@ Calendar + mail connections (per user: Google, Microsoft) and the workspace Slac
 OAuth 2.0 authorization code flow, run on the server:
   connect   authorize URL with a signed ``state`` (HMAC-SHA256 over uid + workspace + provider +
             nonce + expiry). The nonce's PKCE verifier stays in ``db.oauth_states``, never in the URL.
-  callback  state checked, nonce consumed once, code exchanged, tokens Fernet-encrypted with
+  callback  public: state signature checked, code handed back to the app (nothing stored)
+  finish    signed-in app posts code + state; nonce consumed once, state must match the
+            caller's uid and workspace, code exchanged, tokens Fernet-encrypted with
             PROVIDER_KEYS_SECRET (app.services.provider_keys) in ``db.user_connections`` /
             ``db.slack_connections``.
 Tokens never leave the server. Every provider request in this feature goes through ``_http``
