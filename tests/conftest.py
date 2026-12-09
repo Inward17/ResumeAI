@@ -95,6 +95,16 @@ def _patch_db(mock_db):
 
 
 @pytest.fixture(autouse=True)
+def _extract_in_process():
+    """Read uploads in-process so tests can patch extraction internals.
+
+    The child-process path has its own tests (test_extraction_limits.py).
+    """
+    with patch("app.utils.file_utils.ISOLATE_EXTRACTION", False):
+        yield
+
+
+@pytest.fixture(autouse=True)
 def _isolate_resume_storage(tmp_path):
     """Uploaded files go to a temp dir instead of the repo's resumes/ folder."""
     with patch("app.routes.resume.RESUMES_DIR", str(tmp_path)):

@@ -1,5 +1,4 @@
 """Cover letter attached to one application (job + candidate) from the candidate dossier."""
-import asyncio
 import json
 import os
 
@@ -12,7 +11,7 @@ from app.org import ensure_org, reject_api_key
 from app.services import audit
 from app.services import blind, cover_letter_service as cl
 from app.services.quota import rate_limit, refund_quota, use_quota
-from app.utils.file_utils import UnreadableDocument, read_file
+from app.utils.file_utils import UnreadableDocument, extract_document_bounded
 
 MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "10"))
 MAX_JSON_BYTES = 1024 * 1024  # pasted letters are cut to MAX_LETTER_CHARS anyway
@@ -52,8 +51,8 @@ async def _letter_from_request(request: Request) -> dict:
             raise HTTPException(400, f"{name} is not a valid .{ext} file")
         # Read in memory: the upload never touches the disk
         try:
-            text = await asyncio.wait_for(asyncio.to_thread(read_file, name, content), cl.TEXT_EXTRACT_TIMEOUT_SECONDS)
-        except asyncio.TimeoutError:
+            text = (await extract_document_bounded(name, content, cl.TEXT_EXTRACT_TIMEOUT_SECONDS)).text
+        except TimeoutError:
             raise HTTPException(400, f"{name} took too long to read")
         except UnreadableDocument as e:
             raise HTTPException(400, str(e))
