@@ -148,7 +148,7 @@ Code: `backend/app/org.py`, `backend/app/routes/org_routes.py`; UI under **Setti
 
 1. An owner or admin enters an email and role in **Settings → Team**.
 2. The backend creates an invitation valid for 14 days and returns a join link (`APP_URL/join/<token>`). The link can always be copied from the pending list.
-3. If `COMPOSIO_API_KEY` is set, the invitation is also emailed through **Composio's Gmail tool** from the connected Gmail account.
+3. If `COMPOSIO_API_KEY` is set, the invitation is also emailed through **Composio's Gmail tool** from the connected Gmail account. The inviter needs a verified email, each workspace can send `QUOTA_EMAILS_PER_DAY` emails a day (default 30), and an address gets one invite email per workspace per day; otherwise the invite is created and the link is shown to copy.
 4. The invitee opens the link, signs in (or signs up) **with the invited email address**, and accepts. A link opened by anyone else is refused.
 
 | Variable | Meaning |

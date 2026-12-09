@@ -46,6 +46,7 @@ Flag any change that breaks these rules. Severity guidance is in [AGENTS.md](AGE
 - Workspace API keys always act with Recruiter (`member`) rights, whatever the creator's current role; they stop working when the creator leaves. They can't delete jobs, remove candidates or cover letters, or schedule interviews.
 - The workspace owner can't be removed or demoted.
 - Invites must stay random, expiring, single-use and bound to the invited email address: accepting needs a signed-in account with that address.
+- Every email sent through Composio (`app.org.send_email`: invites, and interview emails when the organizer's own mailbox isn't connected) needs a verified sender email and counts against the workspace's daily `email` quota (`QUOTA_EMAILS_PER_DAY`, default 30; given back when the send fails). Creating invites is rate-limited per user, and an address gets at most one invite email per workspace per day. Workspace and inviter names go into the email as plain quoted text: one line, at most 60 characters, links broken apart. When an email can't go out, the invite is still created and the link is shown to copy.
 
 ### Secrets
 

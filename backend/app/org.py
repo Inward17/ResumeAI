@@ -17,6 +17,7 @@ import hashlib
 import html
 import logging
 import os
+import re
 import secrets
 from datetime import datetime
 from typing import Optional
@@ -28,6 +29,7 @@ from fastapi import HTTPException
 from app import telemetry
 from app.database import db
 from app.services.provider_keys import key_for
+from app.services.quota import quota_limit, refund_quota, use_quota
 
 logger = logging.getLogger(__name__)
 
@@ -188,27 +190,54 @@ def email_delivery_configured() -> bool:
     return bool(key_for("composio"))
 
 
-async def send_invite_email(to: str, org_name: str, inviter: str, url: str) -> Optional[str]:
-    """Send the invite through Composio's Gmail tool. Returns an error message, or None on success."""
-    # Workspace and inviter names are user-controlled: no markup in the body
-    subject = f"{inviter} invited you to {org_name} on ResumeAI"
-    org_name, inviter, to_html = html.escape(org_name), html.escape(inviter), html.escape(to)
+# Scheme links, www. hosts and dotted host names (example.com) in user-chosen names
+_LINKISH = re.compile(r"(?i)[a-z][a-z0-9+.-]*://\S*|www\.\S*|\S+\.[a-z]{2,}\S*")
+
+
+def plain_name(text: Optional[str], limit: int = 60) -> str:
+    """A user-chosen name made safe to quote in an email: one line, printable, no working links, capped."""
+    text = "".join(c for c in " ".join((text or "").split()) if c.isprintable())
+    # Break links apart (dots, colons, slashes become spaces) so mail clients don't turn them into links
+    text = " ".join(_LINKISH.sub(lambda m: re.sub(r"[.:/]+", " ", m.group()), text).split())
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
+
+
+async def send_invite_email(to: str, org_name: str, url: str, *, org_id: str, user) -> Optional[str]:
+    """Send the invite through Composio's Gmail tool. Returns an error message, or None on success.
+
+    The workspace and inviter names are user-controlled: quoted, one line, no links, capped;
+    the inviter's own (verified) sign-in email is shown next to their name.
+    """
+    org_name = plain_name(org_name) or "a workspace"
+    name = plain_name(user.name)
+    sender = f"{name} ({user.email})" if name and user.email else (name or user.email or "A teammate")
+    subject = f'Invitation to join "{org_name}" on ResumeAI'
     return await send_email(to, subject, (
-        f"<p>{inviter} invited you to join <b>{org_name}</b> on ResumeAI, "
+        f"<p>{html.escape(sender)} invited you to join the workspace &ldquo;{html.escape(org_name)}&rdquo; on ResumeAI, "
         f"where your team screens and verifies candidates together.</p>"
         f'<p><a href="{html.escape(url)}">Accept the invitation</a></p>'
-        f"<p style=\"color:#756e63;font-size:12px\">Sign in with {to_html} to accept. The link expires in 14 days.</p>"
-    ))
+        f"<p style=\"color:#756e63;font-size:12px\">Sign in with {html.escape(to)} to accept. The link expires in 14 days.</p>"
+    ), org_id=org_id, user=user)
 
 
-async def send_email(to: str, subject: str, body_html: str) -> Optional[str]:
+async def send_email(to: str, subject: str, body_html: str, *, org_id: str, user) -> Optional[str]:
     """Send an HTML email through Composio's Gmail tool. Returns an error message, or None on success.
 
     ``body_html`` must already be escaped by the caller; the subject is forced onto one line.
+    The sender (``user``; None for a public page) needs a verified email, and every email
+    counts against the workspace's daily ``email`` quota (given back if it doesn't go out).
     """
     api_key = key_for("composio")
     if not api_key:
         return "Email sending isn't set up yet"
+    try:
+        await use_quota(org_id, "email", user=user)
+    except HTTPException as exc:
+        if exc.status_code == 403:
+            return "Verify your email address to send emails from ResumeAI"
+        if exc.status_code == 429:
+            return f"Your workspace has reached its limit of {quota_limit('email')} emails per day (resets at 00:00 UTC)"
+        raise
     body = {
         "user_id": COMPOSIO_USER_ID,
         "arguments": {
@@ -230,11 +259,13 @@ async def send_email(to: str, subject: str, body_html: str) -> Optional[str]:
             logger.warning("Composio email refused: HTTP %s %s", resp.status_code,
                            str(data.get("error") or data.get("message") or "")[:300])
             telemetry.m.integration_errors.add(1, {"provider": "composio", "operation": "send_email"})
+            await refund_quota(org_id, "email")
             return "The email service couldn't send this message"
         return None
     except (httpx.HTTPError, ValueError) as exc:
         logger.warning("Composio email failed: %s", exc)
         telemetry.m.integration_errors.add(1, {"provider": "composio", "operation": "send_email"})
+        await refund_quota(org_id, "email")
         return "Could not reach the email service"
 
 
