@@ -4,6 +4,18 @@
 
 Don't open a public issue. Use **Report a vulnerability** on this repository's Security tab if it's available; otherwise contact the repository owner privately through GitHub. Include the steps to reproduce and the impact.
 
+## Personal data breaches
+
+If personal data may have been exposed (candidate or account data, keys, tokens):
+
+1. Contain it: revoke the exposed keys or tokens, take the affected part offline if needed, keep logs.
+2. Assess what data, whose, how many people and the risk to them. Record it, even if nobody needs to be told.
+3. Tell the affected workspaces (they are the controllers of candidate data) without undue delay.
+4. The operator, for account data, and each workspace, for candidate data: notify the supervisory authority within 72 hours when there is a risk to people (GDPR Art. 33), tell the people when the risk is high (Art. 34), and under India's DPDP Act notify the Data Protection Board and each affected person.
+5. Fix the cause and add a test.
+
+See [docs/PRIVACY_COMPLIANCE.md](docs/PRIVACY_COMPLIANCE.md) for roles, data held and what each law asks.
+
 ## What this app protects
 
 ResumeAI stores resumes and candidate personal data (names, emails, phone numbers, employment and education history), plus interview evaluations. It holds API keys for paid services. Treat all of it as sensitive.
