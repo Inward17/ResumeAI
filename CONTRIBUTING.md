@@ -44,4 +44,8 @@ CI runs all three on every pull request.
 
 ## License
 
-By contributing, you agree that your contributions are licensed under the [MIT License](LICENSE).
+ResumeAI is licensed under the [Apache License 2.0](LICENSE); keep the [NOTICE](NOTICE) file with any copy you distribute.
+
+Before your first pull request can be merged, sign the [Contributor License Agreement](CLA.md): the CLA bot comments on your pull request with the sentence to post. You sign once. The CLA lets the maintainer also offer ResumeAI under commercial terms; you keep the copyright in your work.
+
+The `skills/resumeai-screening` folder stays under the MIT License.
