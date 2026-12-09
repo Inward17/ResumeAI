@@ -1,0 +1,191 @@
+"""
+Account export and deletion (GET/DELETE /api/auth/me...) and workspace deletion (DELETE /api/org).
+"""
+import os
+from datetime import datetime, timedelta
+
+import pytest
+
+from tests.conftest import create_owned_job
+from tests.test_candidate_deletion import add_candidate
+
+
+def _sign_in_as(user):
+    from app.main import app
+    from app.auth import get_current_user
+    app.dependency_overrides[get_current_user] = lambda: user
+
+
+def _person(uid):
+    from app.auth import AuthUser
+    return AuthUser(uid=uid, email=f"{uid}@example.com", email_verified=True, name=uid.title())
+
+
+async def _org(client, db):
+    await client.get("/api/org")  # creates the signed-in user's workspace
+    return (await db.users.find_one({"uid": "test-user"}))["org_id"]
+
+
+async def _add_member(db, org_id, uid, role="member"):
+    await db.org_members.insert_one({"org_id": org_id, "uid": uid, "email": f"{uid}@example.com", "role": role})
+    await db.users.insert_one({"uid": uid, "org_id": org_id, "email": f"{uid}@example.com"})
+
+
+@pytest.fixture()
+def resumes_dir():
+    from app.routes import resume
+    return resume.RESUMES_DIR
+
+
+class TestExport:
+    async def test_export_has_own_data_and_no_secrets(self, client, mock_db):
+        org_id = await _org(client, mock_db)
+        key = (await client.post("/api/org/api-keys", json={"name": "ATS"})).json()
+        await mock_db.user_connections.insert_one({"uid": "test-user", "org_id": org_id, "provider": "google",
+                                                   "email": "tester@example.com", "access_token": "enc-access",
+                                                   "refresh_token": "enc-refresh", "status": "active"})
+        await mock_db.slack_connections.insert_one({"org_id": org_id, "connected_by": "test-user", "team": "Team",
+                                                    "bot_token": "enc-bot", "webhook": "enc-hook"})
+        await mock_db.invites.insert_one({"org_id": org_id, "email": "friend@example.com", "role": "member",
+                                          "token": "secret-invite-token", "status": "pending", "invited_by": "test-user"})
+        await mock_db.audit_events.insert_one({"org_id": org_id, "at": datetime.utcnow(), "action": "job.created",
+                                               "actor": {"uid": "test-user"}, "target": {}, "details": {}})
+        await mock_db.audit_events.insert_one({"org_id": org_id, "at": datetime.utcnow(), "action": "job.created",
+                                               "actor": {"uid": "someone-else"}, "target": {}, "details": {}})
+
+        r = await client.get("/api/auth/me/export")
+        assert r.status_code == 200
+        data = r.json()
+        assert data["account"]["uid"] == "test-user"
+        assert data["memberships"][0]["role"] == "owner" and data["memberships"][0]["workspace_name"]
+        assert data["api_keys"][0]["prefix"] == key["prefix"]
+        assert data["calendar_connections"][0]["provider"] == "google"
+        assert data["slack_connections"][0]["team"] == "Team"
+        assert data["invites_sent"][0]["email"] == "friend@example.com"
+        assert [e["action"] for e in data["activity"] if e["action"] == "job.created"] == ["job.created"]
+        text = r.text
+        for secret in (key["key"], "key_hash", "enc-access", "enc-refresh", "enc-bot", "enc-hook", "secret-invite-token"):
+            assert secret not in text
+
+    async def test_api_keys_are_refused(self, client, mock_db):
+        from app.auth import AuthUser
+        org_id = await _org(client, mock_db)
+        _sign_in_as(AuthUser(uid="test-user", provider="api_key", org_id=org_id))
+        assert (await client.get("/api/auth/me/export")).status_code == 403
+        assert (await client.request("DELETE", "/api/auth/me", json={"confirm": "DELETE"})).status_code == 403
+        assert (await client.request("DELETE", "/api/org", json={"confirm": "x"})).status_code == 403
+        assert await mock_db.users.count_documents({"uid": "test-user"}) == 1
+
+
+class TestAccountDeletion:
+    async def test_needs_confirmation(self, client, mock_db):
+        await _org(client, mock_db)
+        assert (await client.request("DELETE", "/api/auth/me", json={"confirm": "delete"})).status_code == 400
+        assert (await client.request("DELETE", "/api/auth/me", json={})).status_code == 422
+        assert await mock_db.users.count_documents({"uid": "test-user"}) == 1
+
+    async def test_owner_with_other_members_gets_409(self, client, mock_db):
+        org_id = await _org(client, mock_db)
+        await _add_member(mock_db, org_id, "friend")
+        r = await client.request("DELETE", "/api/auth/me", json={"confirm": "DELETE"})
+        assert r.status_code == 409
+        assert await mock_db.orgs.count_documents({}) == 1 and await mock_db.users.count_documents({"uid": "test-user"}) == 1
+
+    async def test_member_deletion_revokes_keys_and_connections(self, client, mock_db, test_user):
+        org_id = await _org(client, mock_db)
+        await _add_member(mock_db, org_id, "friend", role="admin")
+        job_id = await create_owned_job(mock_db, org_id=org_id, team_uids=["friend"])
+        await mock_db.api_keys.insert_one({"org_id": org_id, "created_by": "friend", "key_hash": "h", "prefix": "rai_x",
+                                           "name": "k", "revoked_at": None})
+        await mock_db.user_connections.insert_one({"uid": "friend", "org_id": org_id, "provider": "microsoft"})
+        await mock_db.invites.insert_one({"org_id": org_id, "email": "x@example.com", "status": "pending",
+                                          "invited_by": "friend", "token": "t"})
+        _sign_in_as(_person("friend"))
+        r = await client.request("DELETE", "/api/auth/me", json={"confirm": "DELETE"})
+        assert r.status_code == 200 and r.json() == {"deleted": True}
+
+        assert not await mock_db.org_members.find_one({"uid": "friend"})
+        assert not await mock_db.users.find_one({"uid": "friend"})
+        assert (await mock_db.api_keys.find_one({"created_by": "friend"}))["revoked_at"] is not None
+        assert not await mock_db.user_connections.find_one({"uid": "friend"})
+        assert not await mock_db.invites.find_one({"invited_by": "friend"})
+        assert "friend" not in (await mock_db.jobs.find_one({}))["team_uids"]
+        # The workspace stays, with an event that holds no email
+        assert await mock_db.orgs.count_documents({}) == 1 and await mock_db.jobs.count_documents({}) == 1
+        event = await mock_db.audit_events.find_one({"action": "account.deleted"})
+        assert event and event["target"] == {"uid": "friend"} and "@" not in str(event)
+        assert job_id
+
+    async def test_sole_owner_deletion_removes_the_workspace(self, client, mock_db, resumes_dir):
+        org_id = await _org(client, mock_db)
+        job_id = await create_owned_job(mock_db, org_id=org_id)
+        await add_candidate(mock_db, job_id, "c1", org_id=org_id, files_dir=resumes_dir)
+        r = await client.request("DELETE", "/api/auth/me", json={"confirm": "DELETE"})
+        assert r.status_code == 200
+        assert await mock_db.orgs.count_documents({}) == 0
+        assert await mock_db.jobs.count_documents({}) == 0
+        assert await mock_db.candidates.count_documents({}) == 0
+        assert not await mock_db.users.find_one({"uid": "test-user"})
+        assert os.listdir(resumes_dir) == []
+
+
+class TestWorkspaceDeletion:
+    async def test_owner_only_and_typed_name(self, client, mock_db):
+        org_id = await _org(client, mock_db)
+        name = (await client.get("/api/org")).json()["name"]
+        await _add_member(mock_db, org_id, "boss", role="admin")
+        _sign_in_as(_person("boss"))
+        assert (await client.request("DELETE", "/api/org", json={"confirm": name})).status_code == 403
+        from app.auth import AuthUser
+        _sign_in_as(AuthUser(uid="test-user", email="tester@example.com", email_verified=True, name="Test User"))
+        assert (await client.request("DELETE", "/api/org", json={"confirm": "wrong"})).status_code == 400
+        assert await mock_db.orgs.count_documents({}) == 1
+
+    async def test_removes_everything(self, client, mock_db, resumes_dir):
+        org_id = await _org(client, mock_db)
+        name = (await client.get("/api/org")).json()["name"]
+        await _add_member(mock_db, org_id, "rec")
+        jobs = [await create_owned_job(mock_db, org_id=org_id, job_title=t) for t in ("A", "B")]
+        await add_candidate(mock_db, jobs[0], "c1", org_id=org_id, files_dir=resumes_dir)
+        await add_candidate(mock_db, jobs[1], "c1", org_id=org_id)
+        await add_candidate(mock_db, jobs[1], "c2", org_id=org_id, files_dir=resumes_dir)
+        for coll in ("invites", "api_keys", "provider_keys", "user_connections", "slack_connections", "usage_quotas",
+                     "audit_events", "calendar_tombstones"):
+            await mock_db[coll].insert_one({"org_id": org_id, "uid": "rec"})
+        # Another workspace is untouched
+        other = await create_owned_job(mock_db, owner_uid="stranger", org_id="other-org")
+        await add_candidate(mock_db, other, "c9", org_id="other-org")
+        await mock_db.audit_events.insert_one({"org_id": "other-org"})
+
+        r = await client.request("DELETE", "/api/org", json={"confirm": name})
+        assert r.status_code == 200, r.text
+        assert r.json()["jobs"] == 2 and r.json()["candidates"] == 2
+        for coll in ("orgs", "org_members", "invites", "api_keys", "provider_keys", "user_connections",
+                     "slack_connections", "usage_quotas", "calendar_tombstones"):
+            assert await mock_db[coll].count_documents({"org_id": org_id}) == 0, coll
+        assert await mock_db.orgs.count_documents({}) == 0
+        assert await mock_db.audit_events.count_documents({}) == 1  # only the other workspace's
+        for coll in ("applications", "evaluations", "scorecards", "interviews", "tasks"):
+            assert await mock_db[coll].count_documents({"job_id": {"$in": jobs}}) == 0, coll
+        assert await mock_db.candidates.distinct("candidate_id") == ["c9"]
+        assert await mock_db.verification_data.distinct("candidateId") == ["c9"]
+        assert os.listdir(resumes_dir) == []
+        assert not await mock_db.users.find_one({"org_id": org_id})
+        assert await mock_db.jobs.count_documents({}) == 1
+
+    async def test_409_while_a_task_is_processing(self, client, mock_db):
+        org_id = await _org(client, mock_db)
+        name = (await client.get("/api/org")).json()["name"]
+        job_id = await create_owned_job(mock_db, org_id=org_id)
+        await mock_db.tasks.insert_one({"task_id": "t1", "job_id": job_id, "status": "processing"})
+        assert (await client.request("DELETE", "/api/org", json={"confirm": name})).status_code == 409
+        assert await mock_db.orgs.count_documents({}) == 1 and await mock_db.jobs.count_documents({}) == 1
+
+    async def test_409_with_an_upcoming_interview(self, client, mock_db):
+        org_id = await _org(client, mock_db)
+        name = (await client.get("/api/org")).json()["name"]
+        job_id = await create_owned_job(mock_db, org_id=org_id)
+        await mock_db.interviews.insert_one({"job_id": job_id, "candidate_id": "c1", "status": "scheduled",
+                                             "end": datetime.utcnow() + timedelta(days=1)})
+        assert (await client.request("DELETE", "/api/org", json={"confirm": name})).status_code == 409
+        assert await mock_db.orgs.count_documents({}) == 1

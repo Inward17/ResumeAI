@@ -1,3 +1,4 @@
+import logging
 import os
 import re
 import traceback
@@ -28,6 +29,8 @@ from app.services import provider_keys, retention, upload_store
 from app.services import erasure
 from app.services.status_history import history_entry, set_status
 from app.services import audit
+
+logger = logging.getLogger(__name__)
 
 # Gemini concurrency, retries and rate-limit backoff are handled in
 # app.services.parser; the number of resumes processed at once is set by
@@ -495,7 +498,8 @@ async def remove_stored_file(filename: str | None):
     try:
         await upload_store.delete(filename, RESUMES_DIR)
     except OSError as e:
-        print(f"[PARSE] Could not delete {filename}: {e!r}")
+        # No file name in logs: it usually carries the candidate's name
+        logger.warning("Could not delete a stored resume file: %s", type(e).__name__)
 
 
 async def _delete_stored_uploads(filenames: list[str]) -> int:
