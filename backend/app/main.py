@@ -154,9 +154,6 @@ app.include_router(scheduling_routes.public_router, prefix="/api")
 # Browser error reports: sign-in optional (errors also happen on the public pages); rate-limited per IP
 app.include_router(client_error_routes.router, prefix="/api")
 
-# MCP for AI assistants: workspace API keys only, checked inside the endpoint (app.mcp_server)
-app.add_route("/mcp", mcp_server.endpoint, include_in_schema=False)
-
 
 @app.get("/")
 async def root():

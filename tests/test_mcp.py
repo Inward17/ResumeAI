@@ -56,6 +56,11 @@ async def _setup(client, mock_db):
     return key, assigned, other, foreign
 
 
+def test_mcp_route_registered_once():
+    from app.main import app
+    assert [getattr(r, "path", None) for r in app.routes].count("/mcp") == 1
+
+
 class TestAuth:
     async def test_rejects_missing_wrong_and_non_key_tokens(self, client, mock_db):
         key, *_ = await _setup(client, mock_db)
