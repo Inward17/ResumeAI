@@ -3,7 +3,7 @@
  * the job title, workspace name, interviewer names and the offered times (in the visitor's time zone).
  */
 import React, { useEffect, useMemo, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { Link, useParams } from 'react-router-dom';
 import { AlertTriangle, CalendarCheck, Loader2, Video } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { getPublicSchedule, pickPublicSlot } from '../services/schedulingService';
@@ -120,6 +120,10 @@ const PublicSchedule = () => {
             </div>
           )}
         </Card>
+        <p className="mt-4 text-center text-xs text-ink-3">
+          How your data is used: <Link to="/privacy" className="underline hover:text-ink">Privacy notice</Link>
+          {' '}· <Link to="/terms" className="underline hover:text-ink">Terms</Link>
+        </p>
       </main>
     </div>
   );

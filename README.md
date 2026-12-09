@@ -117,6 +117,7 @@ docs/                    Architecture, setup guides, reports
 - [Docker](docs/DOCKER.md): run the backend and frontend in containers
 - [Observability](docs/OBSERVABILITY.md): OpenTelemetry traces, metrics and logs, browser error reports, local Grafana stack, alerts
 - [Scalability, database, authentication and teams](docs/SCALING_DATABASE_AUTH.md): setup guide
+- Privacy: the in-app [privacy notice and terms](frontend/src/components/Legal.jsx) (`/privacy`, `/terms`) are templates; fill in the [bracketed] placeholders before running a public instance. Account export/deletion and workspace deletion are described in [Architecture](docs/ARCHITECTURE.md#authentication-and-workspaces) and [SECURITY.md](SECURITY.md#personal-data)
 - [Project report](docs/PROJECT_REPORT.md): algorithms and implementation in depth
 - [Evaluation results](docs/EVALUATION_RESULTS.md)
 - [Resume screening Agent Skill](skills/resumeai-screening/README.md): the screening workflow as a standalone skill in the open Agent Skills format for any AI agent that supports skills (for example Codex, Gemini CLI, Cursor, Copilot or Claude Code; no backend or API keys)

@@ -62,6 +62,9 @@ Interview questions (`GET /api/jobs/{job}/candidates/{candidate}/interview-quest
 - Each user has one active **workspace** (`users.org_id`). It is created on first sight; their earlier jobs move into it.
 - Jobs carry `org_id`. `require_job_owner` / `require_candidate_access` (in `auth.py`) return 404 for anything outside the caller's workspace.
 - Roles: owner, admin (invites, members, API keys), member. Invitations are single-use, expire after 14 days and only work for the invited email address.
+- Privacy rights (signed-in people only, never API keys): `GET /api/auth/me/export` returns the caller's own records as JSON (account, memberships, API key metadata, calendar/Slack connection metadata, invites sent, their last 1000 activity events; no key hashes, tokens or invite links). `DELETE /api/auth/me` with `{"confirm": "DELETE"}` leaves every workspace the way removing a member does (keys revoked, calendar connections dropped and revoked, taken off hiring teams), deletes their pending invites and `users` record, and deletes a workspace they own alone; 409 if they own one with other members. The browser then deletes the Firebase sign-in.
+- `DELETE /api/org` with `{"confirm": "<workspace name>"}` (owner only) deletes the workspace: every job through the job-deletion path, its interviews, tasks and files, candidates no other workspace holds (records, resume files, verification data), invites, API keys, provider keys, calendar and Slack connections (revoked at the provider), usage counters, the activity log, members and the workspace record; members' `users.org_id` is cleared. 409 while a resume of the workspace is being processed or an interview is upcoming.
+- Public legal pages: `/privacy` (privacy notice, with a copyable candidate notice at `/privacy#candidates`) and `/terms`. Both are templates with [bracketed] placeholders for whoever runs the service.
 
 ## Data model (MongoDB)
 

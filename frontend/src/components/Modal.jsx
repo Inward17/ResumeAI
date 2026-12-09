@@ -7,7 +7,7 @@ import React, { useLayoutEffect, useRef, useState } from 'react';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { AlertTriangle, X } from 'lucide-react';
 import { cn } from '../lib/utils';
-import { Button } from './common';
+import { Button, inputClass } from './common';
 
 /**
  * Radix only returns focus to a Dialog.Trigger, and these dialogs are opened from plain buttons,
@@ -74,10 +74,13 @@ const Modal = ({ open, onOpenChange, title, description, headerExtra, footer, ma
 /**
  * Replaces window.confirm: says what happens and names the action on the button.
  * `onConfirm` may be async; the dialog stays open (button busy) until it settles.
+ * `requireText`: the button stays off until this exact text is typed (for permanent deletions).
  */
-export const ConfirmDialog = ({ open, onOpenChange, title, description, confirmLabel = 'Confirm', danger = true, onConfirm }) => {
+export const ConfirmDialog = ({ open, onOpenChange, title, description, confirmLabel = 'Confirm', danger = true, onConfirm, requireText }) => {
   const [busy, setBusy] = useState(false);
+  const [typed, setTyped] = useState('');
   const onCloseAutoFocus = useReturnFocus(open);
+  useLayoutEffect(() => { if (open) setTyped(''); }, [open]);
   const confirm = async () => {
     setBusy(true);
     try {
@@ -107,11 +110,18 @@ export const ConfirmDialog = ({ open, onOpenChange, title, description, confirmL
               <DialogPrimitive.Description className="mt-1 text-sm text-ink-3">{description}</DialogPrimitive.Description>
             </div>
           </div>
+          {requireText && (
+            <label className="mt-4 block text-sm text-ink-3">
+              Type <span className="font-mono font-semibold text-ink">{requireText}</span> to confirm
+              <input value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" spellCheck={false}
+                className={cn(inputClass, 'mt-1.5')} />
+            </label>
+          )}
           <div className="mt-5 flex justify-end gap-2">
             <DialogPrimitive.Close asChild>
               <Button variant="secondary" disabled={busy}>Cancel</Button>
             </DialogPrimitive.Close>
-            <Button variant={danger ? 'danger' : 'primary'} onClick={confirm} disabled={busy}>
+            <Button variant={danger ? 'danger' : 'primary'} onClick={confirm} disabled={busy || (requireText && typed !== requireText)}>
               {busy ? 'Working…' : confirmLabel}
             </Button>
           </div>
