@@ -213,15 +213,15 @@ class TestWorkspaceDeletion:
         job_id = await create_owned_job(mock_db, org_id=org_id)
         await add_candidate(mock_db, job_id, "c1", org_id=org_id)
         refused = []
-        real_erase_job = job_routes.erase_job
+        real_erase = job_routes.erase_job_data
 
         async def erase_job_racing(job):
             try:
                 await erasure.start_booking(job_id, "c1")
             except HTTPException as e:
                 refused.append(e.status_code)
-            return await real_erase_job(job)
-        monkeypatch.setattr(job_routes, "erase_job", erase_job_racing)
+            return await real_erase(job)
+        monkeypatch.setattr(job_routes, "erase_job_data", erase_job_racing)
         assert (await client.request("DELETE", "/api/org", json={"confirm": name})).status_code == 200
         assert refused and refused[0] in (404, 409)
 
@@ -247,3 +247,66 @@ class TestAccountDeletionManyWorkspaces:
         assert await mock_db.org_members.count_documents({"uid": "friend"}) == 0
         assert await mock_db.jobs.count_documents({"team_uids": "friend"}) == 0
         assert await mock_db.user_connections.count_documents({"uid": "friend"}) == 0
+
+
+class TestDeletingMarker:
+    async def test_writes_refused_while_deleting(self, client, mock_db):
+        from bson import ObjectId
+        org_id = await _org(client, mock_db)
+        await mock_db.orgs.update_one({"_id": ObjectId(org_id)}, {"$set": {"deleting": {"by": "test-user"}}})
+        r = await client.post("/api/org/api-keys", json={"name": "ATS"})
+        assert r.status_code == 409 and r.json()["detail"] == "This workspace is being deleted."
+        assert (await client.post("/api/org/invites", json={"email": "a@example.com", "role": "member"})).status_code == 409
+        assert (await client.get("/api/jobs")).status_code == 409
+        assert await mock_db.api_keys.count_documents({}) == 0
+        # The owner can still load the workspace and retry the deletion
+        r = await client.get("/api/org")
+        assert r.status_code == 200 and r.json()["deleting"] is True
+
+    async def test_api_keys_refused_while_deleting(self, client, mock_db):
+        from bson import ObjectId
+        from app.auth import AuthUser
+        org_id = await _org(client, mock_db)
+        await mock_db.orgs.update_one({"_id": ObjectId(org_id)}, {"$set": {"deleting": {"by": "test-user"}}})
+        _sign_in_as(AuthUser(uid="key-1", provider="api_key", org_id=org_id))
+        assert (await client.get("/api/jobs")).status_code == 409
+
+    async def test_refused_deletion_clears_the_marker(self, client, mock_db):
+        from bson import ObjectId
+        org_id = await _org(client, mock_db)
+        name = (await client.get("/api/org")).json()["name"]
+        job_id = await create_owned_job(mock_db, org_id=org_id)
+        await mock_db.tasks.insert_one({"task_id": "t1", "job_id": job_id, "status": "processing"})
+        assert (await client.request("DELETE", "/api/org", json={"confirm": name})).status_code == 409
+        assert "deleting" not in await mock_db.orgs.find_one({"_id": ObjectId(org_id)})
+
+    async def test_interrupted_deletion_resumes(self, client, mock_db, monkeypatch, resumes_dir):
+        from bson import ObjectId
+        from app.routes import job_routes
+        org_id = await _org(client, mock_db)
+        name = (await client.get("/api/org")).json()["name"]
+        jobs = [await create_owned_job(mock_db, org_id=org_id, job_title=t) for t in ("A", "B")]
+        await add_candidate(mock_db, jobs[0], "c1", org_id=org_id, files_dir=resumes_dir)
+        await add_candidate(mock_db, jobs[1], "c2", org_id=org_id, files_dir=resumes_dir)
+        real = job_routes.erase_job_data
+        calls = []
+
+        async def crash_on_second(job):
+            calls.append(job["_id"])
+            if len(calls) == 2:
+                raise RuntimeError("worker died")
+            return await real(job)
+        monkeypatch.setattr(job_routes, "erase_job_data", crash_on_second)
+        with pytest.raises(RuntimeError):
+            await client.request("DELETE", "/api/org", json={"confirm": name})
+        org = await mock_db.orgs.find_one({"_id": ObjectId(org_id)})
+        assert org and org.get("deleting")  # not reported as deleted; writes stay blocked
+        assert (await client.post("/api/org/api-keys", json={"name": "ATS"})).status_code == 409
+
+        monkeypatch.setattr(job_routes, "erase_job_data", real)
+        r = await client.request("DELETE", "/api/org", json={"confirm": name})
+        assert r.status_code == 200, r.text
+        assert await mock_db.orgs.count_documents({}) == 0 and await mock_db.jobs.count_documents({}) == 0
+        for coll in ("applications", "evaluations", "scorecards", "interviews", "tasks", "candidates", "verification_data"):
+            assert await mock_db[coll].count_documents({}) == 0, coll
+        assert os.listdir(resumes_dir) == []

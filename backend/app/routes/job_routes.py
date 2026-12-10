@@ -259,7 +259,13 @@ async def erase_job(job: dict) -> bool:
     result = await db.jobs.delete_one({"_id": job["_id"]})
     if result.deleted_count == 0:
         return False
+    await erase_job_data(job)
+    return True
 
+
+async def erase_job_data(job: dict) -> None:
+    """Everything stored for a job except the job record. Safe to run again (workspace deletion resumes with it)."""
+    job_id = str(job["_id"])
     # Drop the job's pipeline and stop screening resumes still waiting in the queue.
     # Candidate records stay: the same person can be in other jobs' pipelines.
     # The sample job's fictional candidates (is_sample) exist only for it, so they go too.
@@ -279,7 +285,6 @@ async def erase_job(job: dict) -> bool:
     # updates then find nothing, and _create_application won't save to a deleted job.
     # Waiting cover letters hold the letter text, so they go too.
     await db.tasks.delete_many({"job_id": job_id})
-    return True
 
 
 @router.put("/{job_id}/blind-screening", response_model=JobResponse)

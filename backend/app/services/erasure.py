@@ -167,13 +167,15 @@ async def booking(job_id: str, candidate_id: str):
         await end_booking(job_id, candidate_id, token)
 
 
-async def start_workspace_removal(job_ids: list, by: str) -> str:
+async def start_workspace_removal(job_ids: list, by: str, token: str) -> str:
     """Take the removal lease on every application of these jobs (workspace deletion), so no booking
-    can start on them; 409, holding nothing, if a booking or a candidate removal holds one."""
-    lease = {"at": datetime.utcnow(), "by": by, "token": secrets.token_hex(8)}
+    can start on them; 409, holding nothing, if a booking or a candidate removal holds one.
+    ``token`` is the deletion's own (orgs.deleting.token): a resumed deletion renews its leases."""
+    lease = {"at": datetime.utcnow(), "by": by, "token": token}
     scope = {"job_id": {"$in": job_ids}}
-    await db.applications.update_many({**scope, "$and": [_free("removing"), _free("booking")]},
-                                      {"$set": {"removing": lease}})
+    await db.applications.update_many(
+        {**scope, "$and": [{"$or": [*_free("removing")["$or"], {"removing.token": token}]}, _free("booking")]},
+        {"$set": {"removing": lease}})
     if await db.applications.find_one({**scope, "removing.token": {"$ne": lease["token"]}}, {"_id": 1}):
         await end_workspace_removal(job_ids, lease["token"])
         raise HTTPException(409, "An interview is being booked or a candidate removed in this workspace right now. "
