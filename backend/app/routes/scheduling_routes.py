@@ -5,6 +5,8 @@ self-scheduling links for candidates, reschedule and cancel.
 ``interviews`` documents: org_id, job_id, candidate_id, interviewer_uids, organizer_uid,
 provider, start/end (UTC), timezone, duration_minutes, location_type/text, join_url,
 status (proposed/booking/scheduled/cancelled/completed), provider_event_id,
+booking_started_at (while a booking is in flight; an old one is stuck and counts as free:
+scheduling.BOOKING_CLAIM_TIMEOUT),
 token_hash + offered_slots + token_expires_at (self-scheduling), created_at, history.
 
 ``public_router`` serves the candidate's scheduling page (no sign-in): the random,
@@ -207,6 +209,7 @@ def _history(action: str, by: Optional[str], **extra) -> dict:
 
 
 def _out(iv: dict) -> dict:
+    status = "proposed" if scheduling.is_stuck(iv) else iv["status"]  # an abandoned claim is open again
     return {
         "id": str(iv["_id"]), "job_id": iv["job_id"], "job_title": iv.get("job_title"),
         "candidate_id": iv["candidate_id"], "candidate_name": iv.get("candidate_name"),
@@ -214,8 +217,8 @@ def _out(iv: dict) -> dict:
         "organizer_name": iv.get("organizer_name"), "provider": iv.get("provider"),
         "start": iso(iv.get("start")), "end": iso(iv.get("end")), "timezone": iv.get("timezone"),
         "duration_minutes": iv.get("duration_minutes"), "location_type": iv.get("location_type"),
-        "location_text": iv.get("location_text"), "join_url": iv.get("join_url"), "status": iv["status"],
-        "offered_slots": [iso(s) for s in iv.get("offered_slots", [])] if iv["status"] == "proposed" else [],
+        "location_text": iv.get("location_text"), "join_url": iv.get("join_url"), "status": status,
+        "offered_slots": [iso(s) for s in iv.get("offered_slots", [])] if status == "proposed" else [],
         "token_expires_at": iso(iv.get("token_expires_at")), "created_at": iso(iv.get("created_at")),
     }
 
@@ -253,6 +256,17 @@ def _where(iv: dict) -> str:
 
 async def _email_candidate(iv: dict, kind: str, user: Optional[AuthUser], tz: Optional[str] = None,
                            link: Optional[str] = None) -> dict:
+    """Never raises: the email runs after the calendar change is saved, and a failure must not undo it."""
+    try:
+        return await _send_candidate_email(iv, kind, user, tz, link)
+    except Exception:
+        logger.exception("Emailing the candidate about interview %s failed", iv.get("_id"))
+        return {"sent": False, "via": None, "error": "The email couldn't be sent", "to": iv.get("candidate_email") or None,
+                "subject": None, "body": None}
+
+
+async def _send_candidate_email(iv: dict, kind: str, user: Optional[AuthUser], tz: Optional[str],
+                                link: Optional[str]) -> dict:
     """Email the candidate from the organizer's account, else through Composio; else return the text to copy.
 
     kind: scheduled | rescheduled | cancelled | link. ``user`` is who acted (None: the candidate, via the link);
@@ -296,6 +310,15 @@ async def _email_candidate(iv: dict, kind: str, user: Optional[AuthUser], tz: Op
 
 
 async def _notify_slack(iv: dict, what: str) -> dict:
+    """Never raises, like _email_candidate."""
+    try:
+        return await _post_slack(iv, what)
+    except Exception:
+        logger.exception("Slack notice for interview %s failed", iv.get("_id"))
+        return {"configured": True, "sent": False, "errors": ["Couldn't notify Slack"]}
+
+
+async def _post_slack(iv: dict, what: str) -> dict:
     when = local_time(iv["start"], iv.get("timezone") or "UTC") if iv.get("start") else ""
     names = ", ".join(i.get("name") or i.get("email") for i in iv.get("interviewers", []))
     who = blind.pseudonym(iv["candidate_id"]) if await _masked(iv) else iv.get("candidate_name")
@@ -323,8 +346,18 @@ async def _book(iv: dict, start: datetime, user: Optional[AuthUser], tz: Optiona
                                           iv["location_type"], iv.get("location_text", ""))
     update = {"status": "scheduled", "start": naive(start), "end": naive(end), "provider": conn["provider"],
               "provider_account": conn.get("email"), "provider_event_id": event["event_id"], "join_url": event["join_url"], "offered_slots": []}
-    iv = await db.interviews.find_one_and_update({"_id": iv["_id"]}, {"$set": update, **_history("scheduled", by)},
-                                                 return_document=ReturnDocument.AFTER)
+    try:
+        iv = await db.interviews.find_one_and_update(
+            {"_id": iv["_id"]}, {"$set": update, "$unset": {"booking_started_at": ""}, **_history("scheduled", by)},
+            return_document=ReturnDocument.AFTER)
+    except BaseException:
+        # The event exists but isn't recorded: take it back so the caller can safely release the claim
+        logger.error("Interview %s: calendar event %s (%s) was created but not saved; deleting it",
+                     iv["_id"], event["event_id"], conn["provider"])
+        with contextlib.suppress(Exception):
+            await scheduling.cancel_event(conn, event["event_id"])
+        raise
+    # From here the booking stands: later failures must not reset it (email and Slack never raise)
     # Same path as other status changes, so the move lands in the status history reports read
     _, moved = await set_status(iv["job_id"], iv["candidate_id"], "Interview", user or "system", source="system",
                                 only_from=EARLY_STATUSES)
@@ -343,6 +376,7 @@ async def _new_interview(job: dict, candidate_id: str, body: _Where, m: dict, us
         "interviewers": interviewers, "organizer_uid": user.uid, "organizer_name": user.name or user.email,
         "timezone": body.timezone, "duration_minutes": body.duration_minutes, "location_type": body.location_type,
         "location_text": body.location_text.strip(), "status": status, "created_at": datetime.utcnow(),
+        **({"booking_started_at": datetime.utcnow()} if status == "booking" else {}),
         "history": [{"at": datetime.utcnow(), "action": "created", "by": user.uid}],
     }
     doc["_id"] = (await db.interviews.insert_one(doc)).inserted_id
@@ -401,9 +435,12 @@ async def book(job_id: str, candidate_id: str, body: BookIn,
         iv = await _new_interview(job, candidate_id, body, m, user, "booking")
         try:
             return await _book(iv, start, user)
-        except ProviderError as exc:
-            await db.interviews.delete_one({"_id": iv["_id"]})
-            raise _provider_error(exc)
+        except BaseException as exc:
+            # Only while still 'booking': once _book saved the event the interview stands
+            await db.interviews.delete_one({"_id": iv["_id"], "status": "booking"})
+            if isinstance(exc, ProviderError):
+                raise _provider_error(exc)
+            raise
 
 
 @router.post("/jobs/{job_id}/candidates/{candidate_id}/interviews/link")
@@ -458,6 +495,11 @@ async def _calendar_change(iv: dict):
     return erasure.booking(iv["job_id"], iv["candidate_id"])
 
 
+def _cancellable(iv: dict) -> bool:
+    """Proposed or scheduled, or a booking claim that was abandoned (scheduling.is_stuck)."""
+    return iv["status"] in ("proposed", "scheduled") or scheduling.is_stuck(iv)
+
+
 async def _current(iv: dict, statuses: tuple, msg: str) -> dict:
     """Re-read the interview once the lease is held."""
     iv = await db.interviews.find_one({"_id": iv["_id"]})
@@ -500,10 +542,12 @@ async def reschedule(interview_id: str, body: RescheduleIn, user: AuthUser = Dep
 @router.post("/interviews/{interview_id}/cancel")
 async def cancel(interview_id: str, user: AuthUser = Depends(get_current_user)):
     m, iv = await _interview(interview_id, user)
-    if iv["status"] not in ("proposed", "scheduled"):
+    if not _cancellable(iv):
         raise HTTPException(409, "This interview can't be cancelled")
     async with await _calendar_change(iv):
-        iv = await _current(iv, ("proposed", "scheduled"), "This interview can't be cancelled")
+        iv = await _current(iv, ("proposed", "booking", "scheduled"), "This interview can't be cancelled")
+        if not _cancellable(iv):
+            raise HTTPException(409, "The candidate is booking this interview right now. Refresh and try again.")
         was_scheduled = iv["status"] == "scheduled"
         calendar = None  # for scheduled interviews: whether the calendar event went too
         if was_scheduled and iv.get("provider_event_id"):
@@ -518,9 +562,9 @@ async def cancel(interview_id: str, user: AuthUser = Depends(get_current_user)):
             else:  # cancel here anyway (the organizer may have left), but say the event is still there
                 calendar = {"deleted": False, "error": f"The calendar event is still on {iv.get('organizer_name') or 'the organizer'}'s "
                             "calendar, which is no longer connected. Delete it there so attendees are told."}
-        # Conditional on the status read above, so a candidate's pick that claimed the link meanwhile wins
+        # Conditional on the status (and claim time) read above, so a candidate's pick that claimed the link meanwhile wins
         iv = await db.interviews.find_one_and_update(
-            {"_id": iv["_id"], "status": iv["status"]},
+            {"_id": iv["_id"], "status": iv["status"], "booking_started_at": iv.get("booking_started_at")},
             {"$set": {"status": "cancelled"}, "$unset": {"token_hash": ""},
              **_history("cancelled", user.uid, calendar_event_deleted=calendar["deleted"] if calendar else None)},
             return_document=ReturnDocument.AFTER)
@@ -595,23 +639,29 @@ async def public_pick(token: str, body: PickIn, request: Request):
             raise HTTPException(404, "This scheduling link isn't valid")
         raise HTTPException(409, "This interview is being changed right now. Please try again in a moment.")
     try:
-        # Claim the link so two picks can't both book
-        claimed = await db.interviews.find_one_and_update({"_id": iv["_id"], "status": "proposed"},
-                                                          {"$set": {"status": "booking"}}, return_document=ReturnDocument.AFTER)
+        # Claim the link so two picks can't both book. A claim left by a crashed attempt is free again.
+        started = datetime.utcnow()
+        claimed = await db.interviews.find_one_and_update(
+            {"_id": iv["_id"], "$or": [{"status": "proposed"}, scheduling.stuck_booking()]},
+            {"$set": {"status": "booking", "booking_started_at": started}}, return_document=ReturnDocument.AFTER)
         if not claimed:
             raise HTTPException(409, "This interview is already being booked")
-        await provider_keys.use_org(iv["org_id"])  # Composio fallback email uses the workspace's key
+        mine = {"_id": iv["_id"], "status": "booking", "booking_started_at": started}
         try:
+            await provider_keys.use_org(iv["org_id"])  # Composio fallback email uses the workspace's key
             busy = await _conflicts(iv["org_id"], iv["interviewers"], start, start + timedelta(minutes=iv["duration_minutes"]))
             if busy:
-                await db.interviews.update_one({"_id": iv["_id"]}, {"$set": {"status": "proposed"},
-                                                                    "$pull": {"offered_slots": naive(start)}})
+                await db.interviews.update_one(mine, {"$pull": {"offered_slots": naive(start)}})
                 raise HTTPException(409, "That time was just taken. Please pick another.")
             result = await _book(claimed, start, None, body.timezone)
-        except ProviderError as exc:
-            logger.warning("Self-scheduling booking failed for interview %s: %s", iv["_id"], exc)
-            await db.interviews.update_one({"_id": iv["_id"]}, {"$set": {"status": "proposed"}})
-            raise HTTPException(502, "We couldn't book this time. Please try again, or contact the recruiter.")
+        except BaseException as exc:
+            # Give the link back while our claim still holds. Once _book saved the event the status is
+            # 'scheduled', so this matches nothing and the booking stands.
+            await db.interviews.update_one(mine, {"$set": {"status": "proposed"}, "$unset": {"booking_started_at": ""}})
+            if isinstance(exc, ProviderError):
+                logger.warning("Self-scheduling booking failed for interview %s: %s", iv["_id"], exc)
+                raise HTTPException(502, "We couldn't book this time. Please try again, or contact the recruiter.")
+            raise
     finally:
         await erasure.end_booking(iv["job_id"], iv["candidate_id"], lease)
     return _public_out(await db.interviews.find_one({"_id": iv["_id"]})) | {"email_sent": result["email"]["sent"]}

@@ -420,7 +420,8 @@ class TestReviewFixes:
 
         async def read_then_claimed(interview_id, user):  # the candidate's pick claims it right after our read
             m, iv = await real(interview_id, user)
-            await mock_db.interviews.update_one({"_id": iv["_id"]}, {"$set": {"status": "booking"}})
+            await mock_db.interviews.update_one({"_id": iv["_id"]}, {"$set": {"status": "booking",
+                                                                              "booking_started_at": datetime.utcnow()}})
             return m, iv
         with patch.object(scheduling_routes, "_interview", read_then_claimed):
             resp = await client.post(f"/api/interviews/{out['interview']['id']}/cancel")
@@ -478,3 +479,69 @@ class TestBlindScreening:
         assert body["interview"]["candidate_name"] == "Casey Candidate" and body["email"]["to"] == "casey@example.com"
         revealed = (await mock_db.applications.find_one({}))["identity_revealed"]
         assert revealed["by"] == "test-user" and revealed["reason"] == "Moved to Interview"
+
+
+class TestStuckBooking:
+    """A booking claim never stays stuck: failures release it, and an abandoned one expires (BOOKING_CLAIM_TIMEOUT)."""
+
+    async def claim(self, mock_db, minutes_ago):
+        await mock_db.interviews.update_one({}, {"$set": {
+            "status": "booking", "booking_started_at": datetime.utcnow() - timedelta(minutes=minutes_ago)}})
+
+    async def test_unexpected_error_before_the_event_releases_the_link(self, client, anon_client, setup, fake, mock_db):
+        from unittest.mock import AsyncMock, patch
+        mon = next_monday()
+        out, token = await TestReviewFixes().link_token(client, setup, [at(mon, 10)])
+        with patch("app.services.scheduling.create_event", AsyncMock(side_effect=RuntimeError("boom"))):
+            try:
+                resp = await anon_client.post(f"/api/public/schedule/{token}", json={"start": z(at(mon, 10))})
+                assert resp.status_code == 500
+            except RuntimeError:
+                pass
+        doc = await mock_db.interviews.find_one({})
+        assert doc["status"] == "proposed" and "booking_started_at" not in doc
+        assert (await anon_client.post(f"/api/public/schedule/{token}", json={"start": z(at(mon, 10))})).status_code == 200
+
+    async def test_email_and_slack_failures_keep_the_booking(self, client, anon_client, setup, fake, mock_db):
+        from unittest.mock import AsyncMock, patch
+        mon = next_monday()
+        out, token = await TestReviewFixes().link_token(client, setup, [at(mon, 10)])
+        with patch("app.routes.scheduling_routes._send_candidate_email", AsyncMock(side_effect=RuntimeError("mail"))), \
+                patch("app.services.integrations.slack_notify", AsyncMock(side_effect=RuntimeError("slack"))):
+            resp = await anon_client.post(f"/api/public/schedule/{token}", json={"start": z(at(mon, 10))})
+            assert resp.status_code == 200, resp.text
+            assert resp.json()["status"] == "scheduled" and resp.json()["email_sent"] is False
+            doc = await mock_db.interviews.find_one({})
+            assert doc["status"] == "scheduled" and doc["provider_event_id"] == "g-evt"
+            # Signed-in booking too: the interview and its event stay
+            await mock_db.interviews.delete_many({})
+            body = (await client.post(setup["base"], json=book_body(at(mon, 14)))).json()
+            assert body["interview"]["status"] == "scheduled" and body["email"]["sent"] is False
+            assert body["slack"]["sent"] is False
+        assert await mock_db.interviews.count_documents({"status": "scheduled"}) == 1
+        assert not [r for r in fake.calls("www.googleapis.com", "/events/g-evt") if r.method == "DELETE"]
+
+    async def test_abandoned_claim_can_be_rebooked(self, client, anon_client, setup, fake, mock_db):
+        mon = next_monday()
+        out, token = await TestReviewFixes().link_token(client, setup, [at(mon, 10)])
+        await self.claim(mock_db, minutes_ago=10)
+        listed = (await client.get("/api/interviews")).json()["interviews"]
+        assert listed[0]["status"] == "proposed" and listed[0]["offered_slots"] == [z(at(mon, 10))]
+        resp = await anon_client.post(f"/api/public/schedule/{token}", json={"start": z(at(mon, 10))})
+        assert resp.status_code == 200 and resp.json()["status"] == "scheduled"
+
+    async def test_abandoned_claim_can_be_cancelled(self, client, anon_client, setup, fake, mock_db):
+        out, token = await TestReviewFixes().link_token(client, setup, [at(next_monday(), 10)])
+        await self.claim(mock_db, minutes_ago=10)
+        resp = await client.post(f"/api/interviews/{out['interview']['id']}/cancel")
+        assert resp.status_code == 200 and resp.json()["interview"]["status"] == "cancelled"
+        assert (await anon_client.get(f"/api/public/schedule/{token}")).status_code == 404
+
+    async def test_fresh_claim_still_blocks(self, client, anon_client, setup, fake, mock_db):
+        mon = next_monday()
+        out, token = await TestReviewFixes().link_token(client, setup, [at(mon, 10)])
+        await self.claim(mock_db, minutes_ago=1)
+        assert (await anon_client.post(f"/api/public/schedule/{token}", json={"start": z(at(mon, 10))})).status_code == 409
+        assert (await client.post(f"/api/interviews/{out['interview']['id']}/cancel")).status_code == 409
+        assert (await client.get("/api/interviews")).json()["interviews"][0]["status"] == "booking"
+        assert (await mock_db.interviews.find_one({}))["status"] == "booking"

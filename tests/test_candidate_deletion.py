@@ -135,7 +135,7 @@ class TestWhatGoes:
 class TestRefused:
     @pytest.mark.parametrize("interview", [
         {"status": "scheduled", "end": datetime.utcnow() + timedelta(days=2), "provider_event_id": "ev"},
-        {"status": "booking"},
+        {"status": "booking", "booking_started_at": datetime.utcnow()},
     ])
     async def test_upcoming_interview_is_409(self, client, mock_db, owned_job_id, interview):
         await add_candidate(mock_db, owned_job_id, "c1")
@@ -143,6 +143,14 @@ class TestRefused:
         r = await client.delete(url(owned_job_id, "c1"))
         assert r.status_code == 409 and "Cancel it" in r.json()["detail"]
         assert (await leftovers(mock_db, owned_job_id, "c1"))["applications"] == 1
+
+    async def test_abandoned_booking_claim_does_not_block(self, client, mock_db, owned_job_id):
+        """A pick that crashed mid-booking (claim older than BOOKING_CLAIM_TIMEOUT) doesn't keep the candidate forever."""
+        await add_candidate(mock_db, owned_job_id, "c1")
+        await mock_db.interviews.update_one({"status": "proposed"}, {"$set": {
+            "status": "booking", "booking_started_at": datetime.utcnow() - timedelta(hours=1)}})
+        assert (await client.delete(url(owned_job_id, "c1"))).status_code == 200
+        assert (await leftovers(mock_db, owned_job_id, "c1"))["applications"] == 0
 
     async def test_link_claimed_after_first_check_is_409(self, client, mock_db, owned_job_id):
         """A candidate's pick claims its link between the first look and closing the links."""
@@ -153,7 +161,8 @@ class TestRefused:
         async def racing(job_id, cid):
             calls.append(1)
             if len(calls) == 1:  # the pick claims the link right after our first look
-                await mock_db.interviews.update_one({"status": "proposed"}, {"$set": {"status": "booking"}})
+                await mock_db.interviews.update_one({"status": "proposed"}, {"$set": {"status": "booking",
+                                                                                     "booking_started_at": datetime.utcnow()}})
                 return None
             return await real(job_id, cid)
 
