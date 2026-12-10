@@ -11,6 +11,7 @@ task (app.routes.resume.process_resume_task) with ``use_org``. It lives in a
 ContextVar, so it follows the work into asyncio.create_task and to_thread
 and never leaks between concurrent requests.
 """
+import json
 import logging
 import os
 from contextvars import ContextVar
@@ -49,12 +50,27 @@ def enabled() -> bool:
     return _fernet() is not None
 
 
-def encrypt(raw: str) -> str:
-    return _fernet().encrypt(raw.encode()).decode()
+def encrypt(raw: str, org_id: str) -> str:
+    """Encrypt a workspace secret bound to its workspace: decrypt() refuses it for any other org_id."""
+    envelope = json.dumps({"v": 1, "org_id": str(org_id), "value": raw})
+    return _fernet().encrypt(envelope.encode()).decode()
 
 
-def decrypt(token: str) -> str:
-    return _fernet().decrypt(token.encode()).decode()
+def decrypt(token: str, org_id: str) -> str:
+    """The secret, if it was encrypted for ``org_id``. Raises InvalidToken otherwise (treated as unreadable).
+
+    Values saved before the binding (no envelope) still decrypt; the next save rewrites them bound.
+    """
+    plain = _fernet().decrypt(token.encode()).decode()
+    try:
+        envelope = json.loads(plain)
+    except ValueError:
+        return plain  # legacy, unbound
+    if not (isinstance(envelope, dict) and envelope.get("v") == 1):
+        return plain
+    if envelope.get("org_id") != str(org_id) or not isinstance(envelope.get("value"), str):
+        raise InvalidToken
+    return envelope["value"]
 
 
 def key_for(provider: str) -> str:
@@ -79,9 +95,9 @@ async def load(org_id: str) -> dict:
     keys = {}
     async for doc in db.provider_keys.find({"org_id": org_id}):
         try:
-            keys[doc["provider"]] = decrypt(doc["ciphertext"])
+            keys[doc["provider"]] = decrypt(doc["ciphertext"], org_id)
         except InvalidToken:
-            # Secret was rotated: the stored key is unreadable, so the server key applies
+            # Secret was rotated (or the value belongs to another workspace): the server key applies
             logger.warning("Stored %s key of workspace %s can't be decrypted", doc["provider"], org_id)
     return keys
 

@@ -66,8 +66,31 @@ def _sign_in_as(user):
 class TestKeyStorage:
     async def test_encryption_round_trip(self):
         from app.services import provider_keys
-        token = provider_keys.encrypt(WS_KEY)
-        assert WS_KEY not in token and provider_keys.decrypt(token) == WS_KEY
+        token = provider_keys.encrypt(WS_KEY, "o1")
+        assert WS_KEY not in token and provider_keys.decrypt(token, "o1") == WS_KEY
+
+    async def test_value_is_bound_to_its_workspace(self, mock_db):
+        from cryptography.fernet import InvalidToken
+        from app.services import provider_keys
+        token = provider_keys.encrypt(WS_KEY, "o1")
+        with pytest.raises(InvalidToken):
+            provider_keys.decrypt(token, "o2")
+        # Copied into another workspace's record, it isn't used there
+        await mock_db.provider_keys.insert_one({"org_id": "o2", "provider": "gemini", "ciphertext": token})
+        assert await provider_keys.load("o2") == {}
+
+    async def test_legacy_unbound_value_still_decrypts_and_is_rebound_on_save(self, client, mock_db, provider_http):
+        from app.services import provider_keys
+        assert (await client.put("/api/org/integrations/groq", json={"key": WS_KEY})).status_code == 200
+        org_id = (await mock_db.provider_keys.find_one({"provider": "groq"}))["org_id"]
+        legacy = provider_keys._fernet().encrypt(WS_KEY.encode()).decode()  # saved before the binding
+        await mock_db.provider_keys.update_one({"provider": "groq"}, {"$set": {"ciphertext": legacy}})
+        assert (await provider_keys.load(org_id))["groq"] == WS_KEY
+        assert (await client.put("/api/org/integrations/groq", json={"key": WS_KEY})).status_code == 200
+        rebound = (await mock_db.provider_keys.find_one({"provider": "groq"}))["ciphertext"]
+        assert provider_keys.decrypt(rebound, org_id) == WS_KEY
+        with pytest.raises(Exception):
+            provider_keys.decrypt(rebound, "other-org")
 
     async def test_saved_key_is_never_returned(self, client, mock_db, provider_http):
         resp = await client.put("/api/org/integrations/groq", json={"key": WS_KEY})
@@ -124,7 +147,7 @@ class TestKeyResolution:
     async def test_key_for_prefers_workspace_and_falls_back_to_env(self, mock_db):
         from app.services import provider_keys
         await mock_db.provider_keys.insert_one({"org_id": "o1", "provider": "gemini",
-                                                "ciphertext": provider_keys.encrypt(WS_KEY), "last4": "abcd"})
+                                                "ciphertext": provider_keys.encrypt(WS_KEY, "o1"), "last4": "abcd"})
         assert provider_keys.key_for("gemini") == "server-gemini_api_key"
 
         async def in_workspace(org_id):
@@ -147,7 +170,7 @@ class TestKeyResolution:
     async def test_fact_checker_groq_call_carries_workspace_key(self, mock_db):
         from app.services import provider_keys, fact_checker_service as fc
         await mock_db.provider_keys.insert_one({"org_id": "o1", "provider": "groq",
-                                                "ciphertext": provider_keys.encrypt(WS_KEY), "last4": "abcd"})
+                                                "ciphertext": provider_keys.encrypt(WS_KEY, "o1"), "last4": "abcd"})
         seen = []
 
         def handler(request):
@@ -170,7 +193,7 @@ class TestKeyResolution:
         from app.services import provider_keys
         job_id = str((await mock_db.jobs.insert_one({"job_title": "x", "org_id": "o1"})).inserted_id)
         await mock_db.provider_keys.insert_one({"org_id": "o1", "provider": "gemini",
-                                                "ciphertext": provider_keys.encrypt(WS_KEY), "last4": "abcd"})
+                                                "ciphertext": provider_keys.encrypt(WS_KEY, "o1"), "last4": "abcd"})
         await mock_db.upload_files.insert_one({"_id": "f.pdf", "data": b"%PDF-1.4"})
         seen = {}
 
@@ -228,7 +251,7 @@ class TestRemovedMember:
         from app.auth import AuthUser
         from app.services import provider_keys
         await mock_db.provider_keys.insert_one({"org_id": "o1", "provider": "groq",
-                                                "ciphertext": provider_keys.encrypt(WS_KEY), "last4": "abcd"})
+                                                "ciphertext": provider_keys.encrypt(WS_KEY, "o1"), "last4": "abcd"})
         await mock_db.users.insert_one({"uid": "gone", "org_id": "o1"})  # not in org_members
 
         async def run(user):

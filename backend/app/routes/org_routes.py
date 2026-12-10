@@ -392,7 +392,7 @@ async def save_provider_key(pid: str, body: ProviderKeyIn, user: AuthUser = Depe
         raise HTTPException(400, f"{row['name']} didn't accept this key: {row.get('error') or 'check failed'}. Nothing was saved.")
     await db.provider_keys.update_one(
         {"org_id": m["org_id"], "provider": pid},
-        {"$set": {"ciphertext": provider_keys.encrypt(body.key), "last4": body.key[-4:], "added_by": user.uid,
+        {"$set": {"ciphertext": provider_keys.encrypt(body.key, m["org_id"]), "last4": body.key[-4:], "added_by": user.uid,
                   "added_by_name": user.name or user.email, "added_at": datetime.utcnow()}},
         upsert=True,
     )
