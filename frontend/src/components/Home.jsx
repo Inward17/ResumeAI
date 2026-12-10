@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, CalendarClock, Globe, MessageSquareText, Pause, Play, ShieldCheck } from 'lucide-react';
+import { ArrowRight, CalendarClock, Globe, MessageSquareText, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import { useReveal } from '../hooks/useReveal';
 import HireCertLogo, { HireCertMark } from './brand/HireCertLogo';
@@ -149,8 +149,9 @@ const Header = ({ user, loading }) => {
   );
 };
 
-const Hero = ({ user, loading, paused }) => {
+const Hero = ({ user, loading }) => {
   const parallaxRef = useParallax();
+  const [heroPaused, setHeroPaused] = useState(false);
   return (
     <section aria-labelledby="hero-title" className="hc-a hc-grain">
       <Frame className="flex min-h-[calc(100svh-4rem-3.5rem)] flex-col">
@@ -175,10 +176,12 @@ const Hero = ({ user, loading, paused }) => {
           </div>
 
           <figure ref={parallaxRef}
+            onMouseEnter={() => setHeroPaused(true)}
+            onMouseLeave={() => setHeroPaused(false)}
             className="relative flex items-center justify-center overflow-hidden border-t border-hc-fg/15 px-4 py-8 md:px-8 lg:col-span-5 lg:border-l lg:border-t-0 lg:px-6">
             <div className="hc-par-y relative w-full max-w-[600px]" style={{ '--s': 0.06 }}>
               <div className="hc-par" style={{ '--d': -10 }}>
-                <HeroScan paused={paused} />
+                <HeroScan paused={heroPaused} />
               </div>
             </div>
           </figure>
@@ -188,8 +191,8 @@ const Hero = ({ user, loading, paused }) => {
   );
 };
 
-// Slow strip of what gets checked; the button pauses every looping animation on the page
-const Marquee = ({ paused, onToggle }) => {
+// Slow strip of what gets checked; pauses automatically on hover (.hc-marquee:hover in index.css)
+const Marquee = () => {
   const items = (hidden) => (
     <ul className={cn('flex shrink-0', hidden && 'hc-marquee-dup')} aria-hidden={hidden || undefined} aria-label={hidden ? undefined : 'What HireCert checks'}>
       {SIGNALS.map((s) => (
@@ -201,16 +204,8 @@ const Marquee = ({ paused, onToggle }) => {
   );
   return (
     <div className="hc-b border-b border-hc-fg/15">
-      <Frame className="flex h-14 items-stretch motion-reduce:h-auto motion-reduce:py-3">
-        <div className="flex min-w-0 flex-1 items-center overflow-hidden">
-          <div className="hc-marquee">{items(false)}{items(true)}</div>
-        </div>
-        <button type="button" onClick={onToggle} aria-pressed={paused}
-          className="flex shrink-0 items-center gap-2 border-l border-hc-fg/15 px-4 text-[0.65rem] font-medium uppercase tracking-[0.16em] text-hc-muted hover:text-hc-fg motion-reduce:hidden">
-          {paused ? <Play className="h-3.5 w-3.5" aria-hidden="true" /> : <Pause className="h-3.5 w-3.5" aria-hidden="true" />}
-          <span className="hidden sm:inline">{paused ? 'Play' : 'Pause'} motion</span>
-          <span className="sr-only sm:hidden">Pause motion</span>
-        </button>
+      <Frame className="flex h-14 items-center overflow-hidden motion-reduce:h-auto motion-reduce:py-3">
+        <div className="hc-marquee">{items(false)}{items(true)}</div>
       </Frame>
     </div>
   );
@@ -315,11 +310,10 @@ const Features = () => {
 
 const Home = () => {
   const { user, loading } = useAuth();
-  const [paused, setPaused] = useState(false);
   useLandingHead();
 
   return (
-    <div className={cn('hc-a min-h-[100dvh] overflow-x-clip font-sans', paused && 'hc-paused')}>
+    <div className="hc-a min-h-[100dvh] overflow-x-clip font-sans">
       <a href="#main" className="sr-only z-50 bg-hc-fg px-4 py-2 text-sm text-hc-bg focus:not-sr-only focus:fixed focus:left-3 focus:top-3">
         Skip to content
       </a>
@@ -327,8 +321,8 @@ const Home = () => {
       <Header user={user} loading={loading} />
 
       <main id="main" tabIndex={-1} className="outline-none">
-        <Hero user={user} loading={loading} paused={paused} />
-        <Marquee paused={paused} onToggle={() => setPaused((p) => !p)} />
+        <Hero user={user} loading={loading} />
+        <Marquee />
         <How />
         <Features />
 
