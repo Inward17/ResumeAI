@@ -256,22 +256,29 @@ def _where(iv: dict) -> str:
 
 async def _email_candidate(iv: dict, kind: str, user: Optional[AuthUser], tz: Optional[str] = None,
                            link: Optional[str] = None) -> dict:
-    """Never raises: the email runs after the calendar change is saved, and a failure must not undo it."""
-    try:
-        return await _send_candidate_email(iv, kind, user, tz, link)
-    except Exception:
-        logger.exception("Emailing the candidate about interview %s failed", iv.get("_id"))
-        return {"sent": False, "via": None, "error": "The email couldn't be sent", "to": iv.get("candidate_email") or None,
-                "subject": None, "body": None}
-
-
-async def _send_candidate_email(iv: dict, kind: str, user: Optional[AuthUser], tz: Optional[str],
-                                link: Optional[str]) -> dict:
     """Email the candidate from the organizer's account, else through Composio; else return the text to copy.
 
     kind: scheduled | rescheduled | cancelled | link. ``user`` is who acted (None: the candidate, via the link);
     the Composio fallback needs their verified email and counts against the workspace's daily email limit.
+    Never raises: the email runs after the calendar change is saved, and a failure must not undo it. When it
+    doesn't go out, the result keeps the subject and body so the recruiter can send it themselves.
     """
+    try:
+        result = _compose_email(iv, kind, tz, link)
+    except Exception:
+        logger.exception("Writing the candidate email for interview %s failed", iv.get("_id"))
+        return {"sent": False, "via": None, "error": "The email couldn't be written", "to": iv.get("candidate_email") or None,
+                "subject": None, "body": None}
+    if not result["to"]:
+        return {**result, "error": "The candidate has no email address on their resume"}
+    try:
+        return await _deliver_email(iv, user, result)
+    except Exception:
+        logger.exception("Emailing the candidate about interview %s failed", iv.get("_id"))
+        return {**result, "sent": False, "via": None, "error": "The email couldn't be sent"}
+
+
+def _compose_email(iv: dict, kind: str, tz: Optional[str], link: Optional[str]) -> dict:
     tz = tz or iv.get("timezone") or "UTC"
     first = (iv.get("candidate_name") or "there").split(" ")[0]
     where = f"{iv['job_title']} at {iv['org_name']}"
@@ -289,24 +296,24 @@ async def _send_candidate_email(iv: dict, kind: str, user: Optional[AuthUser], t
                  f"Your interview for {where} is {'now ' if kind == 'rescheduled' else ''}on {local_time(iv['start'], tz)}, "
                  f"{iv['duration_minutes']} minutes.", _where(iv), f"Interviewers: {people}" if people else ""]
     text = "\n".join(line for line in lines if line is not None) + "\n"
-    result = {"sent": False, "via": None, "error": None, "to": iv.get("candidate_email") or None,
-              "subject": subject, "body": text}
-    if not iv.get("candidate_email"):
-        result["error"] = "The candidate has no email address on their resume"
-        return result
+    return {"sent": False, "via": None, "error": None, "to": iv.get("candidate_email") or None,
+            "subject": subject, "body": text}
+
+
+async def _deliver_email(iv: dict, user: Optional[AuthUser], result: dict) -> dict:
+    subject, text = result["subject"], result["body"]
     conn = await integrations.calendar_connection(iv["organizer_uid"], iv["org_id"])
     if conn:
         try:
             await scheduling.send_mail(conn, iv["candidate_email"], subject, text)
             return {**result, "sent": True, "via": conn["provider"]}
         except ProviderError as exc:
-            result["error"] = str(exc)
+            result = {**result, "error": str(exc)}
     err = await send_email(iv["candidate_email"], subject, html.escape(text).replace("\n", "<br>"),
                            org_id=iv["org_id"], user=user)
     if err is None:
         return {**result, "sent": True, "via": "composio", "error": None}
-    result["error"] = result["error"] or err
-    return result
+    return {**result, "error": result["error"] or err}
 
 
 async def _notify_slack(iv: dict, what: str) -> dict:
@@ -328,6 +335,15 @@ async def _post_slack(iv: dict, what: str) -> dict:
     return await integrations.slack_notify(iv["org_id"], text, [i.get("email") for i in iv.get("interviewers", [])])
 
 
+async def _take_back_event(conn: dict, event_id: str, interview_id) -> None:
+    """Delete an event this booking created but couldn't record; if that fails, the log keeps its id."""
+    try:
+        await scheduling.cancel_event(conn, event_id)
+    except Exception:
+        logger.error("Interview %s: calendar event %s (%s) was created but not saved and couldn't be deleted",
+                     interview_id, event_id, conn["provider"])
+
+
 async def _book(iv: dict, start: datetime, user: Optional[AuthUser], tz: Optional[str] = None) -> dict:
     """Create the calendar event for an interview doc, mark it scheduled, email + Slack, move the candidate.
 
@@ -346,17 +362,32 @@ async def _book(iv: dict, start: datetime, user: Optional[AuthUser], tz: Optiona
                                           iv["location_type"], iv.get("location_text", ""))
     update = {"status": "scheduled", "start": naive(start), "end": naive(end), "provider": conn["provider"],
               "provider_account": conn.get("email"), "provider_event_id": event["event_id"], "join_url": event["join_url"], "offered_slots": []}
+    # Saved only while this attempt still holds its claim: one that outlasted BOOKING_CLAIM_TIMEOUT may have
+    # been cancelled or rebooked meanwhile, and must not overwrite that.
+    claim = {"_id": iv["_id"], "status": "booking", "booking_started_at": iv.get("booking_started_at")}
+    saved = None
     try:
-        iv = await db.interviews.find_one_and_update(
-            {"_id": iv["_id"]}, {"$set": update, "$unset": {"booking_started_at": ""}, **_history("scheduled", by)},
+        saved = await db.interviews.find_one_and_update(
+            claim, {"$set": update, "$unset": {"booking_started_at": ""}, **_history("scheduled", by)},
             return_document=ReturnDocument.AFTER)
-    except BaseException:
-        # The event exists but isn't recorded: take it back so the caller can safely release the claim
-        logger.error("Interview %s: calendar event %s (%s) was created but not saved; deleting it",
-                     iv["_id"], event["event_id"], conn["provider"])
-        with contextlib.suppress(Exception):
-            await scheduling.cancel_event(conn, event["event_id"])
-        raise
+    except BaseException as exc:
+        # The write may still have landed (reply lost, request cancelled): look before taking the event back
+        try:
+            stored = await db.interviews.find_one({"_id": iv["_id"]}, {"provider_event_id": 1})
+        except Exception:
+            logger.error("Interview %s: calendar event %s (%s) may not be saved; left in place",
+                         iv["_id"], event["event_id"], conn["provider"])
+            raise exc
+        if (stored or {}).get("provider_event_id") != event["event_id"]:
+            await _take_back_event(conn, event["event_id"], iv["_id"])
+            raise
+        if not isinstance(exc, Exception):
+            raise
+        saved = await db.interviews.find_one({"_id": iv["_id"]})
+    if saved is None:  # the claim was lost to a cancel or another booking
+        await _take_back_event(conn, event["event_id"], iv["_id"])
+        raise HTTPException(409, "This interview changed while it was being booked. Refresh and try again.")
+    iv = saved
     # From here the booking stands: later failures must not reset it (email and Slack never raise)
     # Same path as other status changes, so the move lands in the status history reports read
     _, moved = await set_status(iv["job_id"], iv["candidate_id"], "Interview", user or "system", source="system",
