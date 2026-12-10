@@ -226,7 +226,8 @@ async def recover_stale_tasks():
     exhausted = await db.tasks.update_many(
         {**stale, "attempts": {"$gte": TASK_MAX_ATTEMPTS}},
         {"$set": {"status": "failed", "completed_at": datetime.utcnow(),
-                  "error": "Processing stopped several times. Re-upload the resume to retry."}},
+                  "error": "Processing stopped several times. Re-upload the resume to retry."},
+         "$unset": {"resume_snapshot": ""}},  # resume data kept only until its application has it
     )
     requeued = await db.tasks.update_many(
         {**stale, "attempts": {"$lt": TASK_MAX_ATTEMPTS}},
@@ -238,7 +239,8 @@ async def recover_stale_tasks():
         {"status": {"$in": IN_PROGRESS_STATUSES}, "heartbeat_at": {"$exists": False},
          "created_at": {"$lt": cutoff}},
         {"$set": {"status": "failed", "completed_at": datetime.utcnow(),
-                  "error": "Processing was interrupted; please re-upload this resume"}},
+                  "error": "Processing was interrupted; please re-upload this resume"},
+         "$unset": {"resume_snapshot": ""}},
     )
     if exhausted.modified_count or requeued.modified_count or expired.modified_count:
         logger.warning(

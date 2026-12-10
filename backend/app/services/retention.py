@@ -157,7 +157,8 @@ async def _scrub_task_files(query: dict) -> bool:
     names = [t.get("filename") async for t in db.tasks.find(query, {"filename": 1})]
     if not await _delete_files(names):
         return False
-    await db.tasks.update_many(query, {"$unset": {"filename": "", "original_filename": "", "cover_letter_text": ""}})
+    await db.tasks.update_many(query, {"$unset": {"filename": "", "original_filename": "", "cover_letter_text": "",
+                                                "resume_snapshot": ""}})
     return True
 
 

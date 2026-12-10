@@ -150,3 +150,34 @@ async def test_removal_and_anonymise_clear_the_kept_resume(client, mock_db):
     app = await mock_db.applications.find_one({"job_id": job_b})
     assert "resume" not in app and app.get("anonymized_at")
     assert "Rust" not in str(await mock_db.candidates.find_one({"candidate_id": cid}))
+
+
+async def test_recovered_task_keeps_its_own_upload(client, mock_db):
+    """A worker stops after parsing job A's upload; the same person is uploaded to job B; then A's task is
+    recovered. A's application must get A's resume, not the candidate record's newer one."""
+    job_a = await create_owned_job(mock_db, job_title="A")
+    job_b = await create_owned_job(mock_db, job_title="B")
+    await client.get("/api/org")
+    with open(os.path.join(resume.RESUMES_DIR, "t1.txt"), "w") as f:
+        f.write("resume")
+    await mock_db.tasks.insert_one({"task_id": "t1", "job_id": job_a, "status": "processing"})
+    org_id = (await mock_db.users.find_one({"uid": TEST_USER_UID}))["org_id"]
+    with patch.object(resume, "parse_resume", AsyncMock(return_value=copy.deepcopy(FIRST))):
+        cid = await resume._parse_and_store("t1.txt", "t1", TEST_USER_UID, org_id)  # then the worker stops
+    assert await _upload(mock_db, job_b, "t2", SECOND) == cid
+
+    await resume.process_resume_task({"task_id": "t1", "job_id": job_a, "filename": "t1.txt",
+                                      "owner_uid": TEST_USER_UID, "resolved_candidate_id": cid})
+    a = await _row(client, job_a)
+    assert a["skills"] == ["Python", "FastAPI"] and a["jd_match_score"] == 90.0
+    # The task holds resume data only until its application has it
+    assert not await mock_db.tasks.find_one({"resume_snapshot": {"$exists": True}})
+
+
+async def test_recovered_old_task_without_a_copy_keeps_the_applications_resume(client, mock_db):
+    _, job_a, _, cid = await _two_jobs(client, mock_db)
+    # A task from before uploads kept their resume, recovered after job B's upload
+    await mock_db.tasks.insert_one({"task_id": "old", "job_id": job_a, "status": "parsed", "resolved_candidate_id": cid})
+    await resume.process_resume_task({"task_id": "old", "job_id": job_a, "filename": "old.txt",
+                                      "owner_uid": TEST_USER_UID, "resolved_candidate_id": cid})
+    assert (await mock_db.applications.find_one({"job_id": job_a}))["resume"]["parsed"]["skills"] == "Python, FastAPI"

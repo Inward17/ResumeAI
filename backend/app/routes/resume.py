@@ -273,16 +273,16 @@ def _read_bytes(path: str) -> bytes:
 
 @telemetry.traced("resume.parse")
 async def _parse_and_store(filename: str, task_id: str, owner_uid: str | None = None, org_id: str | None = None,
-                           text: str | None = None, path: str | None = None, extracted=None,
-                           snapshot_out: dict | None = None) -> str:
+                           text: str | None = None, path: str | None = None, extracted=None) -> str:
     """Background task to parse resume and store in candidates collection. Returns the resolved candidate ID.
 
     org_id is the workspace of the job the resume was uploaded to; duplicates are matched within it.
     text, when given, is the resume part of a combined cover letter + resume PDF.
     path is the worker's temporary copy of the upload; without it the file is read from RESUMES_DIR.
     extracted is the file's Extracted text (or the error that ended reading it) when already read.
-    snapshot_out, when given, receives this upload's resume (app.services.app_resume), for the
-    application to keep: the candidate record may be replaced by another job's upload meanwhile.
+    The task keeps this upload's resume (``resume_snapshot``, app.services.app_resume) until its
+    application has it: the candidate record may be replaced by another job's upload meanwhile,
+    and a task recovered after a crash must not take that one.
     """
     candidate_id = task_id
     try:
@@ -396,12 +396,6 @@ async def _parse_and_store(filename: str, task_id: str, owner_uid: str | None = 
                 print(f"Candidate match found! Reusing candidate_id: {existing_candidate['candidate_id']}")
                 real_candidate_id = existing_candidate["candidate_id"]
                 
-                # Update task with resolved candidate ID so other operations can track it
-                await db.tasks.update_one(
-                    {"task_id": task_id},
-                    {"$set": {"status": "parsed", "parsed_at": datetime.utcnow(), "resolved_candidate_id": real_candidate_id}}
-                )
-                
                 # The candidate record keeps the latest upload (for matching the next one); each
                 # application keeps the resume it was scored on (app.services.app_resume)
                 latest = {
@@ -425,8 +419,12 @@ async def _parse_and_store(filename: str, task_id: str, owner_uid: str | None = 
                     "skills_embedding": skills_embedding
                 }
                 await db.candidates.update_one({"candidate_id": real_candidate_id}, {"$set": latest})
-                if snapshot_out is not None:
-                    snapshot_out.update(app_resume.snapshot(latest))
+                # Update task with resolved candidate ID so other operations can track it
+                await db.tasks.update_one(
+                    {"task_id": task_id},
+                    {"$set": {"status": "parsed", "parsed_at": datetime.utcnow(), "resolved_candidate_id": real_candidate_id,
+                              "resume_snapshot": app_resume.snapshot(latest)}}
+                )
                 return real_candidate_id
         
         # Store in candidates collection
@@ -467,13 +465,12 @@ async def _parse_and_store(filename: str, task_id: str, owner_uid: str | None = 
         await db.candidates.update_one(
             {"candidate_id": candidate_id}, {"$set": candidate_doc}, upsert=True
         )
-        if snapshot_out is not None:
-            snapshot_out.update(app_resume.snapshot(candidate_doc))
         
         # Update task status
         await db.tasks.update_one(
             {"task_id": task_id},
-            {"$set": {"status": "parsed", "parsed_at": datetime.utcnow(), "resolved_candidate_id": candidate_id}}
+            {"$set": {"status": "parsed", "parsed_at": datetime.utcnow(), "resolved_candidate_id": candidate_id,
+                      "resume_snapshot": app_resume.snapshot(candidate_doc)}}
         )
         return candidate_id
         
@@ -644,8 +641,9 @@ async def _defer_verification(candidate_id: str, job_id: str, resume: dict | Non
 async def _run_unified_verification(candidate_id: str, job_id: str, task_id: str = None, *, resume: dict | None = None):
     """Background task to run unified verification after parsing.
 
-    resume: this upload's resume (app.services.app_resume); without it (a retry after a crash),
-    the candidate record's latest one. The application keeps it."""
+    resume: this upload's resume (app.services.app_resume), which the application keeps. Without it
+    (a task from before uploads kept one) an application's existing copy is left alone; one with
+    no copy gets the candidate record's latest resume."""
     if not task_id:
         task_id = candidate_id
 
@@ -664,8 +662,12 @@ async def _run_unified_verification(candidate_id: str, job_id: str, task_id: str
                           "error": "The parsed candidate could not be found. Re-upload the resume to retry."}}
             )
             return
-        resume = resume or app_resume.snapshot(candidate)
-        candidate = {**candidate, **resume}
+        view = resume
+        if resume is None:
+            view = ((await db.applications.find_one({"candidate_id": candidate_id, "job_id": job_id},
+                                                    {"resume": 1})) or {}).get("resume")
+            resume = None if view else app_resume.snapshot(candidate)
+        candidate = {**candidate, **(view or resume)}
 
         if await _defer_verification(candidate_id, job_id, resume):
             await db.tasks.update_one(
@@ -917,7 +919,6 @@ async def _parse_and_verify(filename: str, task_id: str, job_id: str, owner_uid:
                             path: str | None = None, extracted=None):
     """Combined background task: parse resume, then run verification"""
     # A task re-queued after a crash during verification was already parsed and its file deleted
-    upload = {}  # this upload's resume, for the application (app.services.app_resume)
     if resolved_candidate_id:
         real_candidate_id = resolved_candidate_id
     else:
@@ -927,8 +928,7 @@ async def _parse_and_verify(filename: str, task_id: str, job_id: str, owner_uid:
             job = None
         real_candidate_id = await _parse_and_store(filename, task_id, owner_uid, (job or {}).get("org_id"),
                                                    **({"text": text} if text is not None else {}), path=path,
-                                                   **({"extracted": extracted} if extracted is not None else {}),
-                                                   snapshot_out=upload)
+                                                   **({"extracted": extracted} if extracted is not None else {}))
     # The candidate is stored (or the parse failed for good): the file isn't needed any more.
     # Not in a finally, so a cancelled task keeps its file for the retry.
     await remove_stored_file(filename)
@@ -936,7 +936,10 @@ async def _parse_and_verify(filename: str, task_id: str, job_id: str, owner_uid:
     # Check if parsing succeeded before verification
     task = await db.tasks.find_one({"task_id": task_id})
     if task and task.get("status") != "failed":
-        await _run_unified_verification(real_candidate_id, job_id, task_id, **({"resume": upload} if upload else {}))
+        # This upload's resume, kept on the task since parsing (also after a crash and recovery)
+        await _run_unified_verification(real_candidate_id, job_id, task_id, resume=task.get("resume_snapshot"))
+    # The application has it now (or the task failed): the task needn't hold resume data any more
+    await db.tasks.update_one({"task_id": task_id}, {"$unset": {"resume_snapshot": ""}})
 
 
 async def _use_job_keys(job_id: str | None):
