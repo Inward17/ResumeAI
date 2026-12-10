@@ -23,25 +23,67 @@ export const AuthContext = createContext(null);
 const AUTH_BYPASS = import.meta.env.DEV && import.meta.env.VITE_AUTH_DISABLED === 'true';
 const DEV_USER = { uid: 'dev-user', email: 'dev@localhost', emailVerified: true, displayName: 'Local Developer', photoURL: null };
 
+const AUTH_CHANNEL = 'resumeai.auth';
+const LOGOUT_STORAGE_KEY = 'resumeai.logout';
+
+const broadcastLogout = () => {
+    try {
+        if (typeof BroadcastChannel !== 'undefined') {
+            const ch = new BroadcastChannel(AUTH_CHANNEL);
+            ch.postMessage('logout');
+            ch.close();
+        }
+    } catch {}
+    try {
+        localStorage.setItem(LOGOUT_STORAGE_KEY, String(Date.now()));
+    } catch {}
+};
+
 export const AuthProvider = ({ children }) => {
     const [user, setUser] = useState(AUTH_BYPASS ? DEV_USER : null);
     const [loading, setLoading] = useState(!AUTH_BYPASS);
     const [, setProfileVersion] = useState(0);
 
-    // Listen for auth state changes
+    // Listen for auth state changes and cross-tab sign-outs
     useEffect(() => {
         if (AUTH_BYPASS) {
             apiFetch('/api/auth/me').catch(() => {});
             return undefined;
         }
-        const unsubscribe = onAuthStateChanged(auth, (user) => {
-            setUser(user);
+        const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
+            setUser(nextUser);
             setLoading(false);
-            // Register/refresh the user record on the backend (verifies the token too)
-            if (user) apiFetch('/api/auth/me').catch(() => {});
+            // Register/refresh the user record on the backend, or clear cached workspace role on sign-out
+            if (nextUser) apiFetch('/api/auth/me').catch(() => {});
+            else forgetOrg();
         });
 
-        return () => unsubscribe();
+        const handleRemoteLogout = () => {
+            forgetOrg();
+            setUser(null);
+            signOut(auth).catch(() => {});
+        };
+
+        let channel = null;
+        try {
+            if (typeof BroadcastChannel !== 'undefined') {
+                channel = new BroadcastChannel(AUTH_CHANNEL);
+                channel.onmessage = (event) => {
+                    if (event.data === 'logout') handleRemoteLogout();
+                };
+            }
+        } catch {}
+
+        const onStorage = (event) => {
+            if (event.key === LOGOUT_STORAGE_KEY && event.newValue) handleRemoteLogout();
+        };
+        window.addEventListener('storage', onStorage);
+
+        return () => {
+            unsubscribe();
+            window.removeEventListener('storage', onStorage);
+            if (channel) channel.close();
+        };
     }, []);
 
     // Login with email and password
@@ -84,8 +126,9 @@ export const AuthProvider = ({ children }) => {
     const logout = async () => {
         try {
             await signOut(auth);
-            // Next sign-in may be someone else: drop the cached workspace role (lib/permissions.js)
+            // Next sign-in may be someone else: drop the cached workspace role (lib/permissions.js) and notify other tabs
             forgetOrg();
+            broadcastLogout();
             return { success: true };
         } catch (error) {
             return { success: false, error: error.message };
