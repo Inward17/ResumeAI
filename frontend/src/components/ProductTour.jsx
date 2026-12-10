@@ -125,10 +125,10 @@ const ProductTour = () => {
     : undefined;
 
   return (
-    <div className="fixed inset-0 z-50" aria-live="polite">
-      {/* Soft blurred scrim */}
+    <div className="pointer-events-none fixed inset-0 z-50" aria-live="polite">
+      {/* Soft blurred scrim over main content only, keeping sidebar/bottom nav crisp and readable */}
       <div
-        className="fixed inset-0 bg-canvas/45 backdrop-blur-[2px] transition-opacity duration-200 motion-reduce:transition-none"
+        className="pointer-events-auto fixed inset-x-0 bottom-14 top-0 bg-canvas/45 backdrop-blur-[2px] transition-opacity duration-200 motion-reduce:transition-none md:bottom-0 md:left-60"
         onClick={finish}
         aria-hidden="true"
       />
@@ -137,7 +137,7 @@ const ProductTour = () => {
       {rect && (
         <div
           aria-hidden="true"
-          className="pointer-events-none fixed rounded-lg border-2 border-primary bg-surface/10 shadow-[0_0_0_4px_rgb(var(--primary)/0.18)] transition-all duration-200 motion-reduce:transition-none"
+          className="pointer-events-none fixed z-10 rounded-lg border-2 border-primary bg-primary/5 shadow-[0_0_0_4px_rgb(var(--primary)/0.18)] transition-all duration-200 motion-reduce:transition-none"
           style={{
             left: `${rect.left - 3}px`,
             top: `${rect.top - 3}px`,
@@ -156,7 +156,7 @@ const ProductTour = () => {
         tabIndex={-1}
         style={cardStyle}
         className={cn(
-          'fixed z-10 w-[min(20rem,calc(100vw-2rem))] rounded-xl border border-line-strong/80 bg-surface/85 p-4 text-ink shadow-pop backdrop-blur-md outline-none transition-all duration-200 motion-reduce:transition-none',
+          'pointer-events-auto fixed z-20 w-[min(20rem,calc(100vw-2rem))] rounded-xl border border-line-strong/80 bg-surface/85 p-4 text-ink shadow-pop backdrop-blur-md outline-none transition-all duration-200 motion-reduce:transition-none',
           !(isDesktop && rect) && 'bottom-20 left-1/2 -translate-x-1/2 md:bottom-auto md:top-1/2 md:-translate-y-1/2',
         )}
       >
