@@ -10,8 +10,8 @@ import { reducedMotion } from './motion';
  * trust score land. One clock (requestAnimationFrame) walks LOOP seconds; every part
  * with data-at="t1 t2 ..." gets data-st = how many of its times have passed, and CSS
  * transitions in index.css (.hs-*) animate between states. With reduced motion the
- * scene is drawn once at FINAL. The clock stops off-screen, in a hidden tab and when
- * the page's "Pause motion" button is on. All data is fictional.
+ * scene is drawn once at FINAL. The clock stops off-screen and in a hidden tab.
+ * All data is fictional.
  */
 
 const LOOP = 10;
@@ -56,11 +56,9 @@ const CHIPS = [
 // Shield outline from the HireCert mark (32-unit box)
 const SHIELD = 'M6 4h14l6 6v6.5c0 6.2-4.2 10.6-10 12.5C10.2 27.1 6 22.7 6 16.5V4z';
 
-const HeroScan = ({ paused }) => {
+const HeroScan = () => {
   const ref = useRef(null);
   const numRef = useRef(null);
-  const syncRef = useRef(null);
-  const pausedRef = useRef(paused);
   const id = useId().replace(/[^a-zA-Z0-9]/g, '');
 
   useLayoutEffect(() => {
@@ -97,12 +95,11 @@ const HeroScan = ({ paused }) => {
       frame = requestAnimationFrame(tick);
     };
     const sync = () => {
-      const run = visible && !document.hidden && !pausedRef.current;
+      const run = visible && !document.hidden;
       root.toggleAttribute('data-run', run);
       if (run && !frame) { last = performance.now(); frame = requestAnimationFrame(tick); }
       if (!run && frame) { cancelAnimationFrame(frame); frame = 0; }
     };
-    syncRef.current = sync;
     apply(0);
     const io = new IntersectionObserver(([e]) => { visible = e.isIntersecting; sync(); });
     io.observe(root);
@@ -111,11 +108,9 @@ const HeroScan = ({ paused }) => {
       io.disconnect();
       document.removeEventListener('visibilitychange', sync);
       cancelAnimationFrame(frame);
-      syncRef.current = null;
     };
   }, []);
 
-  useEffect(() => { pausedRef.current = paused; syncRef.current?.(); }, [paused]);
 
   const [tl, tr, br, bl] = [toScene(0, 0), toScene(250, 0), toScene(250, 300), toScene(0, 300)];
   const shadow = [tl, tr, br, bl].map(([x, y]) => `${x + 14},${y + 24}`).join(' ');
