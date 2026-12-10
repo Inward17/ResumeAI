@@ -149,18 +149,20 @@ class TestTeamsAndRoles:
 
 
 class TestApiKeys:
-    async def test_key_keeps_recruiter_rights_even_if_creator_is_restricted(self, client, anon_client, mock_db):
+    async def test_key_acts_as_recruiter_and_dies_if_creator_is_restricted(self, client, anon_client, mock_db):
         from app.main import app
         from app.auth import get_current_user
         org_id, assigned, other = await _workspace(client, mock_db)
         created = (await client.post("/api/org/api-keys", json={"name": "ATS"})).json()
-        # The creator becomes an interviewer: the key still acts as a Recruiter (documented in SECURITY.md)
-        await mock_db.org_members.update_one({"uid": TEST_USER_UID}, {"$set": {"role": "interviewer"}})
         headers = {"Authorization": f"Bearer {created['key']}"}
         with patch("app.auth.AUTH_DISABLED", False):
             app.dependency_overrides.pop(get_current_user)
+            # Recruiter rights: every job in the workspace, and stage changes
             resp = await anon_client.get("/api/jobs", headers=headers)
             assert {j["id"] for j in resp.json()} == {assigned, other}
             resp = await anon_client.put(f"/api/v1/jobs/{other}/candidates/cand-b/status",
                                          json={"status": "Shortlisted"}, headers=headers)
             assert resp.status_code == 200
+            # The creator becomes an interviewer (even without the role route): the key stops working
+            await mock_db.org_members.update_one({"uid": TEST_USER_UID}, {"$set": {"role": "interviewer"}})
+            assert (await anon_client.get("/api/jobs", headers=headers)).status_code == 401

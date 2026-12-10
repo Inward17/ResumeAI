@@ -104,7 +104,7 @@ class TestRecord:
         assert [e["action"] for e in events] == ["job.created", "job.updated", "member.role_changed", "api_key.created",
                                                  "api_key.revoked", "invite.created", "job.deleted"]
         assert events[1]["details"]["fields"] == ["job_title"]
-        assert events[2]["target"] == {"uid": "rec"} and events[2]["details"] == {"from": "member", "to": "admin"}
+        assert events[2]["target"] == {"uid": "rec"} and events[2]["details"] == {"from": "member", "to": "admin", "api_keys_revoked": 0}
         assert "@" not in str(events)  # no email address at rest, not even the actor's or the invitee's
         assert key["key"] not in str(events)  # never the key itself
         assert events[-1]["details"]["job_title"] == "QA Lead"

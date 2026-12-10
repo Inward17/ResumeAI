@@ -7,7 +7,9 @@ Organizations: every user works inside one active organization.
 - Members join through email invites (link always; email via Composio Gmail
   when COMPOSIO_API_KEY is set).
 - Workspace API keys ("rai_...") act as the member who created them, inside
-  that key's organization, always with Recruiter ("member") rights.
+  that key's organization, always with Recruiter ("member") rights. Only
+  owners and admins create them; a key stops working when its creator leaves
+  or is no longer an owner or admin.
 - Roles and what they may do: PERMISSIONS below.
 
 ponytail: one active org per user (users.org_id); add an org switcher if
@@ -28,6 +30,7 @@ from fastapi import HTTPException
 
 from app import telemetry
 from app.database import db
+from app.services import audit
 from app.services.provider_keys import key_for
 from app.services.quota import quota_limit, refund_quota, use_quota
 
@@ -177,13 +180,27 @@ async def user_for_api_key(raw: str):
     key = await db.api_keys.find_one({"key_hash": hash_secret(raw), "revoked_at": None})
     if not key:
         return None
-    # A key stops working once its creator leaves the workspace
-    if not await db.org_members.find_one({"org_id": key["org_id"], "uid": key["created_by"]}, {"_id": 1}):
+    # A key stops working once its creator leaves the workspace or can no longer create keys
+    creator_member = await db.org_members.find_one({"org_id": key["org_id"], "uid": key["created_by"]}, {"role": 1})
+    if not creator_member or creator_member.get("role") not in MANAGER_ROLES:
         return None
     await db.api_keys.update_one({"_id": key["_id"]}, {"$set": {"last_used_at": datetime.utcnow()}})
     creator = await db.users.find_one({"uid": key["created_by"]}, {"email": 1, "name": 1}) or {}
     return AuthUser(uid=key["created_by"], email=creator.get("email"), name=creator.get("name"),
                     provider="api_key", org_id=key["org_id"], api_key_prefix=key.get("prefix"))
+
+
+async def set_member_role(actor, org_id: str, member: dict, role: str, **audit_details) -> int:
+    """Change a member's role, revoke their workspace API keys if the new role can't create keys,
+    and record it. Returns how many keys were revoked."""
+    await db.org_members.update_one({"_id": member["_id"]}, {"$set": {"role": role}})
+    revoked = 0
+    if role not in MANAGER_ROLES:  # only owners and admins create keys (org_routes.create_api_key)
+        revoked = (await db.api_keys.update_many({"org_id": org_id, "created_by": member["uid"], "revoked_at": None},
+                                                 {"$set": {"revoked_at": datetime.utcnow()}})).modified_count
+    await audit.record(actor, "member.role_changed", org_id, target={"uid": member["uid"]},
+                       details={"from": member["role"], "to": role, "api_keys_revoked": revoked, **audit_details})
+    return revoked
 
 
 def email_delivery_configured() -> bool:

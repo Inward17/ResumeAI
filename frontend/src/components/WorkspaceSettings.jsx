@@ -112,8 +112,8 @@ export const TeamSettings = () => {
   const manager = org.role === 'owner' || org.role === 'admin';
   const run = (fn, success) => async (...args) => {
     try {
-      await fn(...args);
-      if (success) toast({ title: success });
+      const res = await fn(...args);
+      if (success) toast(typeof success === 'function' ? success(res) : { title: success });
       window.dispatchEvent(new Event('resumeai:org'));
       await load();
     } catch (err) {
@@ -231,7 +231,8 @@ export const TeamSettings = () => {
                 onSelect: () => setConfirm({ title: 'Leave this workspace?', description: 'You’ll lose access to its jobs and candidates until someone invites you again.', label: 'Leave', run: () => removeMember(m.uid).then(() => window.location.assign(`${import.meta.env.BASE_URL}dashboard`)) }) });
             } else if (manager && !self && m.role !== 'owner') {
               ASSIGNABLE_ROLES.filter((r) => r.id !== m.role).forEach((r) => actions.push({
-                label: `Make ${ROLE_LABEL[r.id].toLowerCase()}`, onSelect: run(() => changeMemberRole(m.uid, r.id), 'Role updated'),
+                label: `Make ${ROLE_LABEL[r.id].toLowerCase()}`, onSelect: run(() => changeMemberRole(m.uid, r.id), (res) => ({ title: 'Role updated',
+                  description: res?.api_keys_revoked ? `Their ${res.api_keys_revoked} API key${res.api_keys_revoked === 1 ? ' was' : 's were'} revoked: only owners and admins can hold keys.` : undefined })),
               }));
               actions.push({ separator: true });
               actions.push({ label: 'Remove from workspace', Icon: Trash2, danger: true,
