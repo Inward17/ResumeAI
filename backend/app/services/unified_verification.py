@@ -108,6 +108,7 @@ class UnifiedVerificationService:
         portfolios: Optional[Dict[str, str]] = None,
         portfolio_claims: Optional[List[dict]] = None,
         previous: Optional[dict] = None,
+        resume_version: Optional[str] = None,
     ) -> VerificationDataModel:
         """
         Run all verifications concurrently and store results.
@@ -123,6 +124,8 @@ class UnifiedVerificationService:
             portfolio_claims: claims about those found in the resume text
             previous: the candidate's stored verification doc; sources it checked fine are
                 reused instead of re-run (Retry re-runs only the ones that failed)
+            resume_version: the resume version checked (app.services.app_resume.version); the
+                result is stored for that version only, beside other versions' results
             
         Returns:
             Complete verification data model
@@ -190,7 +193,7 @@ class UnifiedVerificationService:
                     logger.warning("Verification error for %s (candidate %s): %s", task_names[i], candidate_id, result)
         
         # Build and persist unified verification data
-        verification_data = await self._build_and_persist(candidate_id, cache=run_cache)
+        verification_data = await self._build_and_persist(candidate_id, cache=run_cache, resume_version=resume_version)
         
         # Clear run-local cache after persistence
         run_cache.clear(candidate_id)
@@ -322,6 +325,7 @@ class UnifiedVerificationService:
         self,
         candidate_id: str,
         cache: Optional[VerificationCache] = None,
+        resume_version: Optional[str] = None,
     ) -> VerificationDataModel:
         """Build verification model from cache and persist to MongoDB"""
         cached = (cache or self.cache).get_all(candidate_id)
@@ -555,6 +559,7 @@ class UnifiedVerificationService:
         # Create verification data model
         verification_data = VerificationDataModel(
             candidateId=candidate_id,
+            resumeVersion=resume_version,
             createdAt=now,
             updatedAt=now,
             githubData=github_data,
@@ -646,13 +651,16 @@ class UnifiedVerificationService:
         # that is gone on re-verification (e.g. the resume no longer links GitHub)
         # must not keep showing the result from an earlier run
         cleared = {field: "" for field in type(verification_data).model_fields
-                   if field not in doc and field != "createdAt"}
+                   if field not in doc and field not in ("createdAt", "resumeVersion")}
         update = {"$set": doc, "$setOnInsert": {"createdAt": created_at}}
         if cleared:
             update["$unset"] = cleared
 
+        # One result per resume version; results from before versions have no resumeVersion
+        version = verification_data.resumeVersion
         await self.db.verification_data.update_one(
-            {"candidateId": verification_data.candidateId},
+            {"candidateId": verification_data.candidateId,
+             "resumeVersion": version if version else {"$exists": False}},
             update,
             upsert=True
         )

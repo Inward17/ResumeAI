@@ -8,8 +8,13 @@ who can see only job A must not see the job-B upload. The candidate record holds
 upload, for matching the next one. Applications saved before this copy existed have none and
 fall back to the candidate record.
 
-Verification results (``verification_data``) stay per person: the latest check of the profiles.
+Verification results (``verification_data``) are kept per resume version (``resumeVersion``,
+see version()): a check started from job A checks A's resume and rescores only applications with
+the same version. Results from before versions have no resumeVersion and are read as a fallback.
 """
+import hashlib
+import json
+
 from app.database import db
 
 # What one upload produced; identity (candidate_id, org_id, owner_uid) and person-level
@@ -19,8 +24,43 @@ FIELDS = ("filename", "uploaded_at", "parsed", "github_username", "linkedin_url"
           "hidden_text_unchecked", "education", "experience_companies", "universities", "companies")
 
 
+# What verification checks: two uploads that agree on these share one verification result
+_VERSION_FIELDS = ("parsed", "github_username", "linkedin_url", "coding_profiles", "coding_claims", "portfolios",
+                   "portfolio_claims")
+
+
+def version(candidate: dict | None) -> str:
+    """The resume version: stored on the copy, else computed (applications from before copies)."""
+    candidate = candidate or {}
+    if candidate.get("version"):
+        return candidate["version"]
+    data = json.dumps({k: candidate.get(k) for k in _VERSION_FIELDS}, sort_keys=True, default=str)
+    return hashlib.sha256(data.encode()).hexdigest()[:16]
+
+
 def snapshot(candidate: dict | None) -> dict:
-    return {k: candidate[k] for k in FIELDS if k in (candidate or {})}
+    out = {k: candidate[k] for k in FIELDS if k in (candidate or {})}
+    out["version"] = version(out)
+    return out
+
+
+def of_candidate(candidate_id: str) -> dict:
+    """verification_data docs of a person (they use either id field name)."""
+    return {"$or": [{"candidateId": candidate_id}, {"candidate_id": candidate_id}]}
+
+
+def pick(docs, resume_version: str) -> dict | None:
+    """From one person's verification docs: the one for this resume version, else one from before versions."""
+    docs = list(docs)
+    return next((d for d in docs if d.get("resumeVersion") == resume_version), None) or \
+        next((d for d in docs if not d.get("resumeVersion")), None)
+
+
+async def verification(candidate_id: str, resume_version: str, projection: dict | None = None) -> dict | None:
+    """The verification result for this resume version (see pick)."""
+    if projection:
+        projection = {**projection, "resumeVersion": 1}
+    return pick(await db.verification_data.find(of_candidate(candidate_id), projection).to_list(None), resume_version)
 
 
 def overlay(candidate: dict | None, application: dict | None) -> dict:

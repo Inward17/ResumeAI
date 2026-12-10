@@ -181,3 +181,51 @@ async def test_recovered_old_task_without_a_copy_keeps_the_applications_resume(c
     await resume.process_resume_task({"task_id": "old", "job_id": job_a, "filename": "old.txt",
                                       "owner_uid": TEST_USER_UID, "resolved_candidate_id": cid})
     assert (await mock_db.applications.find_one({"job_id": job_a}))["resume"]["parsed"]["skills"] == "Python, FastAPI"
+
+
+def _fake_verification(mock_db, credibility):
+    """Stands in for the verification service: stores a result per resume version, scored by GitHub handle."""
+    from unittest.mock import MagicMock
+
+    async def run(candidate_id, github_username=None, resume_version=None, **_):
+        doc = {"candidateId": candidate_id, "resumeVersion": resume_version, "updatedAt": datetime.utcnow(),
+               "verificationStatus": {"github": "verified", "checked": github_username},
+               "matchScore": {"overallCredibility": credibility[github_username]}}
+        await mock_db.verification_data.replace_one({"candidateId": candidate_id, "resumeVersion": resume_version},
+                                                    doc, upsert=True)
+        result = MagicMock()
+        result.matchScore.overallCredibility = doc["matchScore"]["overallCredibility"]
+        result.to_mongo_dict.return_value = dict(doc)
+        return result
+    return patch.object(resume.unified_verification_service, "run_unified_verification", side_effect=run)
+
+
+async def test_verify_from_one_job_leaves_other_resume_versions_alone(client, mock_db):
+    credibility = {"jane-first": 80, "jane-second": 40}
+    with _fake_verification(mock_db, credibility):
+        _, job_a, job_b, cid = await _two_jobs(client, mock_db)
+        a, b = await _row(client, job_a), await _row(client, job_b)
+        assert (a["verification_score"], a["verification_status"]["checked"]) == (80, "jane-first")
+        assert (b["verification_score"], b["verification_status"]["checked"]) == (40, "jane-second")
+        assert await mock_db.verification_data.count_documents({}) == 2  # one per resume version
+
+        # Verify started from job A checks A's resume and rescores only A
+        credibility["jane-first"] = 95
+        await resume.process_verify_task({"task_id": "v1", "resolved_candidate_id": cid, "job_id": job_a})
+    a, b = await _row(client, job_a), await _row(client, job_b)
+    assert (a["verification_score"], a["verification_status"]["checked"]) == (95, "jane-first")
+    assert (b["verification_score"], b["verification_status"]["checked"]) == (40, "jane-second")
+
+    # Removing A takes its version's result; removing B (the last application) purges the rest
+    assert (await client.delete(f"/api/v1/jobs/{job_a}/candidates/{cid}")).status_code == 200
+    left = await mock_db.verification_data.find({}).to_list(None)
+    assert [d["verificationStatus"]["checked"] for d in left] == ["jane-second"]
+    assert (await client.delete(f"/api/v1/jobs/{job_b}/candidates/{cid}")).status_code == 200
+    assert await mock_db.verification_data.count_documents({}) == 0
+
+
+async def test_results_from_before_versions_are_still_read(client, mock_db):
+    _, job_a, _, cid = await _two_jobs(client, mock_db)
+    await mock_db.verification_data.insert_one({"candidateId": cid, "updatedAt": datetime.utcnow(),
+                                                "verificationStatus": {"github": "verified", "checked": "legacy"}})
+    assert (await _row(client, job_a))["verification_status"]["checked"] == "legacy"

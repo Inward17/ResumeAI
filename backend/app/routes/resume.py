@@ -599,6 +599,8 @@ async def _verify_candidate(candidate: dict, previous: dict = None) -> dict | No
         portfolios=portfolios,
         portfolio_claims=candidate.get("portfolio_claims") or [],
         previous=previous,
+        # Stored for this resume version only (app.services.app_resume)
+        resume_version=app_resume.version(candidate),
     )
     print(f"[VERIFY] Verification complete for {candidate_id}")
     if result is None:
@@ -958,13 +960,13 @@ def _verify_task_id(candidate_id: str) -> str:
 
 
 async def _current_verification(candidate_id: str, candidate: dict | None = None) -> dict | None:
-    """The stored verification doc, or None when it predates the resume on file (a replacement
-    upload may list other profiles: its scores must not show the earlier resume's credibility)."""
-    verification = await db.verification_data.find_one(
-        {"$or": [{"candidateId": candidate_id}, {"candidate_id": candidate_id}]})
-    if verification:
-        if candidate is None:
-            candidate = await db.candidates.find_one({"candidate_id": candidate_id}, {"uploaded_at": 1})
+    """The stored verification result for this resume version (``candidate``: as the application
+    sees them, app.services.app_resume). A result from before versions counts only if it isn't
+    older than the resume (a replacement upload may list other profiles)."""
+    if candidate is None:
+        candidate = await db.candidates.find_one({"candidate_id": candidate_id})
+    verification = await app_resume.verification(candidate_id, app_resume.version(candidate))
+    if verification and not verification.get("resumeVersion"):
         uploaded = (candidate or {}).get("uploaded_at")
         if uploaded and (verification.get("updatedAt") or datetime.min) < uploaded:
             return None
@@ -1007,8 +1009,10 @@ async def process_verify_task(task: dict):
     if not error and not candidate:
         error = "The candidate no longer exists."
     if not error:
+        person = candidate
         # The resume of the job the check was started from (each application keeps its own)
         candidate = await app_resume.in_job(candidate, task.get("job_id"))
+        checked = app_resume.version(candidate)
         await provider_keys.use_org(org_id)
         previous = None
         if task.get("only_failed"):
@@ -1022,7 +1026,9 @@ async def process_verify_task(task: dict):
             print(f"[VERIFY] Verification failed for {candidate_id}: {e!r}")
             traceback.print_exc()
             error = f"Verification failed ({type(e).__name__}). Try again later."
-        for job_id in await db.applications.distinct("job_id", {"candidate_id": candidate_id}):
+        # Only applications with the resume version just checked: another version may list other profiles
+        apps = await db.applications.find({"candidate_id": candidate_id}, {"job_id": 1, "resume": 1}).to_list(None)
+        for job_id in [a["job_id"] for a in apps if app_resume.version(app_resume.overlay(person, a)) == checked]:
             try:
                 await _create_application(candidate_id, job_id, verification_data=verification, existing_only=True)
             except JobDeleted:
@@ -1355,6 +1361,13 @@ async def _remove(org_id: str | None, job_id: str, candidate_id: str, pair: dict
         removed["candidates"] = (await db.candidates.delete_many({"candidate_id": candidate_id})).deleted_count
         removed["verification_data"] = (await db.verification_data.delete_many(
             {"$or": [{"candidateId": candidate_id}, {"candidate_id": candidate_id}]})).deleted_count
+    elif removed["applications"]:
+        # Results for resume versions no remaining application has go with this application
+        person = await db.candidates.find_one({"candidate_id": candidate_id})
+        left = [app_resume.version(app_resume.overlay(person, a))
+                async for a in db.applications.find({"candidate_id": candidate_id}, {"resume": 1})]
+        removed["verification_data"] = (await db.verification_data.delete_many(
+            {**app_resume.of_candidate(candidate_id), "resumeVersion": {"$exists": True, "$nin": left}})).deleted_count
 
     if not any(removed.values()) and not pending:
         raise HTTPException(404, "Candidate not found")
@@ -1408,17 +1421,18 @@ async def verification_progress(job_id: str, candidate_id: str):
     return {"status": (task or {}).get("status"), "error": (task or {}).get("error")}
 
 
-async def _verification_by_candidate(collection, candidate_ids: List[str]) -> Dict[str, dict]:
-    """Fetch verification docs for many candidates in one query (docs use either id field name)."""
-    by_id: Dict[str, dict] = {}
+async def _verification_by_candidate(collection, candidate_ids: List[str]) -> Dict[str, List[dict]]:
+    """Fetch verification docs for many candidates in one query (docs use either id field name),
+    every resume version's (app.services.app_resume.pick chooses one)."""
+    by_id: Dict[str, List[dict]] = {}
     cursor = db[collection].find(
         {"$or": [{"candidateId": {"$in": candidate_ids}}, {"candidate_id": {"$in": candidate_ids}}]},
-        {"candidateId": 1, "candidate_id": 1, "verificationStatus": 1, "matchScore": 1, "codingProfilesData": 1,
-         "portfoliosData": 1},
+        {"candidateId": 1, "candidate_id": 1, "resumeVersion": 1, "verificationStatus": 1, "matchScore": 1,
+         "codingProfilesData": 1, "portfoliosData": 1},
     )
     async for doc in cursor:
         cid = doc.get("candidateId") or doc.get("candidate_id")
-        by_id.setdefault(cid, doc)
+        by_id.setdefault(cid, []).append(doc)
     return by_id
 
 
@@ -1502,6 +1516,7 @@ async def get_job_candidates(job_id: str, skip: int = 0, limit: int = 1000):
             {"candidate_id": 1, "total_score": 1, "submitted_at": 1},
         )
     }
+    # Every version's result per person; each row picks its application's resume version
     verification_by_id = await _verification_by_candidate("verification_data", candidate_ids)
     result = []
     for app in applications:
@@ -1514,7 +1529,7 @@ async def get_job_candidates(job_id: str, skip: int = 0, limit: int = 1000):
         parsed = candidate.get("parsed", {}) if candidate else {}
         personal_info = parsed.get("personal_info", {})
         
-        verification = verification_by_id.get(candidate_id)
+        verification = app_resume.pick(verification_by_id.get(candidate_id) or [], app_resume.version(candidate))
 
         # Read stored skill_matches from application document (computed at upload time)
         score_details = app.get("score_details") or {}
