@@ -223,6 +223,29 @@ class TestStaleRun:
         # and its result is dropped: the new run saves the application
         assert await mock_db.applications.count_documents({}) == 0
 
+    async def test_removed_while_verifying_still_cleans_up(self, mock_db):
+        """Recovery gave up on the task and the candidate was removed (task deleted with them) while
+        this worker was still verifying: the removal cleanup runs instead of keeping its results."""
+        from app.services import task_queue as tq
+        await _candidate(mock_db, github_username="jane")
+        await mock_db.tasks.update_one({"task_id": "c1"}, {"$set": {"status": "queued", "attempts": 0}})
+        queue = tq.TaskQueue()
+        task = await queue._claim()
+
+        async def removed_meanwhile(*args, **kwargs):
+            await mock_db.verification_data.insert_one({"candidateId": "c1", "late": True})
+            await mock_db.tasks.delete_many({"task_id": "c1"})
+            await mock_db.candidates.delete_many({"candidate_id": "c1"})
+            return _verified_result()
+
+        async def handler(t):
+            await resume._run_unified_verification("c1", JOB_ID, t["task_id"])
+        queue._handler, queue._slots = handler, asyncio.Semaphore(0)
+        with patch.object(resume.unified_verification_service, "run_unified_verification", new=removed_meanwhile):
+            await queue._run(task)
+        assert await mock_db.verification_data.count_documents({}) == 0
+        assert await mock_db.applications.count_documents({}) == 0
+
     async def test_outside_the_queue_writes_are_unchanged(self, mock_db):
         await _candidate(mock_db)
         await resume._run_unified_verification("c1", JOB_ID)

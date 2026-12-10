@@ -23,7 +23,7 @@ from app.utils.file_utils import (MAX_DOCUMENT_PAGES, UnreadableDocument, conten
 from app.services.quota import rate_limit, refund_quota, use_quota
 from app.org import ensure_org, reject_api_key, verification_settings
 from app.services.skill_matching.pipeline import run_unified_skill_scoring
-from app.services.task_queue import task_queue, claim_held, claimed, IN_PROGRESS_STATUSES, TERMINAL_STATUSES, UPLOADS_ONLY
+from app.services.task_queue import task_queue, claim_taken, claimed, IN_PROGRESS_STATUSES, TERMINAL_STATUSES, UPLOADS_ONLY
 from app.services import blind, cover_letter_service
 from app.services import provider_keys, retention, upload_store
 from app.services import erasure
@@ -681,8 +681,9 @@ async def _run_unified_verification(candidate_id: str, job_id: str, task_id: str
         # The application is still created, with scores re-read from the DB
         verification_dict = None
 
-    # This run's task was re-queued and picked up again (it stopped heartbeating): the newer run saves the result
-    if not await claim_held(task_id):
+    # This run's task was re-queued and picked up again (it stopped heartbeating): the newer run saves the result.
+    # A task that is gone was removed with its candidate or job: carry on, so the cleanup below runs.
+    if await claim_taken(task_id):
         print(f"[APP] Task {task_id} was taken over by another run; dropping this result")
         return
 
@@ -697,7 +698,7 @@ async def _run_unified_verification(candidate_id: str, job_id: str, task_id: str
     except CandidateRemoved:
         # The candidate was removed (and purged) while this resume was screened: don't keep
         # verification results this run wrote for them, and don't add them back to the job
-        await db.verification_data.delete_many({"$or": [{"candidateId": candidate_id}, {"candidate_id": candidate_id}]})
+        await _drop_late_verification(candidate_id)
         await db.tasks.update_one(
             claimed(task_id),
             {"$set": {"status": "failed", "completed_at": datetime.utcnow(),
@@ -734,6 +735,11 @@ class JobDeleted(Exception):
 
 class CandidateRemoved(Exception):
     """The candidate was removed from every job (and purged) while a resume was being screened."""
+
+
+async def _drop_late_verification(candidate_id: str) -> None:
+    """Delete verification results a run wrote after its candidate was removed and purged."""
+    await db.verification_data.delete_many({"$or": [{"candidateId": candidate_id}, {"candidate_id": candidate_id}]})
 
 
 UNCHECKED_SCORE_NOTE = ("Not scored: the check for hidden text in this file couldn't run, so read the resume "
@@ -998,8 +1004,12 @@ async def process_verify_task(task: dict):
             print(f"[VERIFY] Verification failed for {candidate_id}: {e!r}")
             traceback.print_exc()
             error = f"Verification failed ({type(e).__name__}). Try again later."
-        if not await claim_held(task["task_id"]):
+        if await claim_taken(task["task_id"]):
             return  # taken over by a newer run, which saves the result
+        if not await db.candidates.find_one({"candidate_id": candidate_id}, {"_id": 1}):
+            # Removed while it was being checked: don't keep the results this run wrote for them
+            await _drop_late_verification(candidate_id)
+            error = "The candidate no longer exists."
         for job_id in await db.applications.distinct("job_id", {"candidate_id": candidate_id}):
             try:
                 await _create_application(candidate_id, job_id, verification_data=verification, existing_only=True)

@@ -18,7 +18,7 @@ Because claiming is atomic, any number of backend processes (or dedicated
 
 Each claim gets a ``claim_id``. The handler's task writes go through ``claimed()``, so a
 worker whose task was re-queued (it stopped heartbeating) and claimed again can't
-overwrite the new run's status, and ``claim_held()`` lets it drop its result.
+overwrite the new run's status, and ``claim_taken()`` lets it drop its result.
 """
 import os
 import uuid
@@ -65,12 +65,17 @@ def claimed(task_id: str) -> dict:
     return {"task_id": task_id}
 
 
-async def claim_held(task_id: str) -> bool:
-    """False when this run's task was re-queued or claimed by another run (its result must be dropped)."""
+async def claim_taken(task_id: str) -> bool:
+    """True when this run's task was re-queued or claimed by another run, which saves the result.
+
+    False while this run holds the claim, outside a queue run, and when the task is gone: it was
+    deleted with its candidate or job, so the caller's removal cleanup must still run.
+    """
     current = _current_claim.get()
     if not current or current[0] != task_id:
-        return True
-    return bool(await db.tasks.find_one(claimed(task_id), {"_id": 1}))
+        return False
+    doc = await db.tasks.find_one({"task_id": task_id}, {"worker_id": 1, "claim_id": 1})
+    return bool(doc) and (doc.get("worker_id"), doc.get("claim_id")) != (current[1]["worker_id"], current[1]["claim_id"])
 
 
 class TaskQueue:

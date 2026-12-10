@@ -330,7 +330,7 @@ class TestClaimFencing:
 
         async def stale_handler(task):
             await mock_db.tasks.update_one(tq.claimed("t1"), {"$set": {"status": "done"}})
-            assert not await tq.claim_held("t1")
+            assert await tq.claim_taken("t1")
             raise RuntimeError("late crash")
         old._handler, old._slots = stale_handler, asyncio.Semaphore(0)
         await old._run(first)
@@ -344,4 +344,4 @@ class TestClaimFencing:
         await mock_db.tasks.update_one({"task_id": "t1"}, {"$set": {"status": "queued"}})
         assert await queue._claim()
         tq._current_claim.set(("t1", {"worker_id": queue.worker_id, "claim_id": first["claim_id"]}))
-        assert not await tq.claim_held("t1")
+        assert await tq.claim_taken("t1")
