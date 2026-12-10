@@ -17,7 +17,7 @@ from app.org import (
     PERMISSIONS, email_delivery_configured, hash_secret, job_filter, join_url, membership, new_api_key, oid,
     reject_api_key, require_manager, send_invite_email, verification_settings,
 )
-from app.services import audit, integrations, provider_keys
+from app.services import audit, erasure, integrations, provider_keys
 from app.services.quota import QUOTAS, quota_limit, rate_limit, require_verified_email
 from app.services.task_queue import IN_PROGRESS_STATUSES
 from app.services.usage_service import AI_PROVIDERS, INTEGRATION_PROVIDERS, PROVIDERS, check, provider_status
@@ -179,16 +179,33 @@ class ConfirmDelete(BaseModel):
     confirm: str = Field(max_length=200)
 
 
-async def check_workspace_erasable(org_id: str) -> None:
-    """409 while something running would recreate data or leave a calendar event nobody can cancel."""
-    job_ids = [str(j["_id"]) async for j in db.jobs.find({"org_id": org_id}, {"_id": 1})]
-    ours = {"$or": [{"org_id": org_id}, {"job_id": {"$in": job_ids}}]}
-    if await db.tasks.find_one({**ours, "status": {"$in": IN_PROGRESS_STATUSES}}, {"_id": 1}):
-        raise HTTPException(409, "Resumes are still being screened in this workspace. Try again when they have finished.")
-    upcoming = {"$or": [{"status": "booking"}, {"status": "scheduled", "end": {"$gte": datetime.utcnow()}}]}
-    if await db.interviews.find_one({"$and": [ours, upcoming]}, {"_id": 1}):
-        raise HTTPException(409, "This workspace has upcoming interviews. Cancel them on the Interviews page first, "
-                                 "so the calendar events are removed and the candidates are told.")
+async def _job_ids(org_id: str) -> list:
+    return [str(j["_id"]) async for j in db.jobs.find({"org_id": org_id}, {"_id": 1})]
+
+
+async def check_workspace_erasable(org_id: str, by: str) -> str:
+    """Fence the workspace's applications against new bookings (the removal lease bookings respect,
+    app.services.erasure), then 409 while something running would recreate data or leave a calendar
+    event nobody can cancel. Returns the lease token; release_workspace() gives it back if not erased."""
+    job_ids = await _job_ids(org_id)
+    token = await erasure.start_workspace_removal(job_ids, by)
+    try:
+        ours = {"$or": [{"org_id": org_id}, {"job_id": {"$in": job_ids}}]}
+        if await db.tasks.find_one({**ours, "status": {"$in": IN_PROGRESS_STATUSES}}, {"_id": 1}):
+            raise HTTPException(409, "Resumes are still being screened in this workspace. Try again when they have finished.")
+        upcoming = {"$or": [{"status": "booking"}, {"status": "scheduled", "end": {"$gte": datetime.utcnow()}}]}
+        if await db.interviews.find_one({"$and": [ours, upcoming]}, {"_id": 1}):
+            raise HTTPException(409, "This workspace has upcoming interviews. Cancel them on the Interviews page first, "
+                                     "so the calendar events are removed and the candidates are told.")
+    except HTTPException:
+        await erasure.end_workspace_removal(job_ids, token)
+        raise
+    # ponytail: the lease lasts erasure.LEASE_SECONDS; a deletion running longer than that is not re-fenced
+    return token
+
+
+async def release_workspace(org_id: str, token: str) -> None:
+    await erasure.end_workspace_removal(await _job_ids(org_id), token)
 
 
 async def erase_workspace(org_id: str) -> dict:
@@ -248,7 +265,7 @@ async def delete_org(body: ConfirmDelete, user: AuthUser = Depends(get_current_u
     org = await db.orgs.find_one({"_id": ObjectId(m["org_id"])}, {"name": 1})
     if not org or body.confirm.strip() != org["name"]:
         raise HTTPException(400, "Type the workspace name exactly to confirm")
-    await check_workspace_erasable(m["org_id"])
+    await check_workspace_erasable(m["org_id"], user.uid)
     return await erase_workspace(m["org_id"])
 
 

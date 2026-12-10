@@ -189,3 +189,61 @@ class TestWorkspaceDeletion:
                                              "end": datetime.utcnow() + timedelta(days=1)})
         assert (await client.request("DELETE", "/api/org", json={"confirm": name})).status_code == 409
         assert await mock_db.orgs.count_documents({}) == 1
+
+    async def test_409_while_a_booking_holds_the_application(self, client, mock_db):
+        from app.services import erasure
+        org_id = await _org(client, mock_db)
+        name = (await client.get("/api/org")).json()["name"]
+        job_id = await create_owned_job(mock_db, org_id=org_id)
+        await add_candidate(mock_db, job_id, "c1", org_id=org_id)
+        await add_candidate(mock_db, job_id, "c2", org_id=org_id)
+        token = await erasure.start_booking(job_id, "c1")  # booking started; no interview written yet
+        assert (await client.request("DELETE", "/api/org", json={"confirm": name})).status_code == 409
+        assert await mock_db.orgs.count_documents({}) == 1 and await mock_db.applications.count_documents({}) == 2
+        assert not await mock_db.applications.find_one({"removing": {"$exists": True}})  # fence given back
+        await erasure.end_booking(job_id, "c1", token)
+        assert (await client.request("DELETE", "/api/org", json={"confirm": name})).status_code == 200
+
+    async def test_booking_cannot_start_once_deletion_passed_its_checks(self, client, mock_db, monkeypatch):
+        from fastapi import HTTPException
+        from app.routes import job_routes
+        from app.services import erasure
+        org_id = await _org(client, mock_db)
+        name = (await client.get("/api/org")).json()["name"]
+        job_id = await create_owned_job(mock_db, org_id=org_id)
+        await add_candidate(mock_db, job_id, "c1", org_id=org_id)
+        refused = []
+        real_erase_job = job_routes.erase_job
+
+        async def erase_job_racing(job):
+            try:
+                await erasure.start_booking(job_id, "c1")
+            except HTTPException as e:
+                refused.append(e.status_code)
+            return await real_erase_job(job)
+        monkeypatch.setattr(job_routes, "erase_job", erase_job_racing)
+        assert (await client.request("DELETE", "/api/org", json={"confirm": name})).status_code == 200
+        assert refused and refused[0] in (404, 409)
+
+
+class TestAccountDeletionManyWorkspaces:
+    async def test_every_membership_is_dropped(self, client, mock_db, monkeypatch):
+        import mongomock_motor
+        real = mongomock_motor.AsyncCursor.to_list
+
+        async def capped(self, length=None, *a, **k):  # the mock ignores length; real Motor doesn't
+            items = await real(self)
+            return items if length is None else items[:length]
+        monkeypatch.setattr(mongomock_motor.AsyncCursor, "to_list", capped)
+        for i in range(105):
+            org = f"org-{i}"
+            await mock_db.org_members.insert_one({"org_id": org, "uid": "friend", "role": "member"})
+            await mock_db.jobs.insert_one({"org_id": org, "team_uids": ["friend"]})
+            await mock_db.user_connections.insert_one({"uid": "friend", "org_id": org, "provider": "google"})
+        await mock_db.users.insert_one({"uid": "friend", "email": "friend@example.com"})
+        _sign_in_as(_person("friend"))
+        r = await client.request("DELETE", "/api/auth/me", json={"confirm": "DELETE"})
+        assert r.status_code == 200
+        assert await mock_db.org_members.count_documents({"uid": "friend"}) == 0
+        assert await mock_db.jobs.count_documents({"team_uids": "friend"}) == 0
+        assert await mock_db.user_connections.count_documents({"uid": "friend"}) == 0

@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from app.auth import AuthUser, get_current_user, upsert_user
 from app.database import db
 from app.org import reject_api_key
-from app.routes.org_routes import ConfirmDelete, check_workspace_erasable, drop_membership, erase_workspace
+from app.routes.org_routes import ConfirmDelete, check_workspace_erasable, drop_membership, erase_workspace, release_workspace
 from app.services import audit
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -59,13 +59,19 @@ async def delete_me(body: ConfirmDelete, user: AuthUser = Depends(get_current_us
     reject_api_key(user)
     if body.confirm != "DELETE":
         raise HTTPException(400, 'Type DELETE to confirm')
-    members = await db.org_members.find({"uid": user.uid}).to_list(100)
+    members = [m async for m in db.org_members.find({"uid": user.uid})]  # every one, however many
     owned = [m["org_id"] for m in members if m["role"] == "owner"]
     # Check everything before changing anything
-    for org_id in owned:
-        if await db.org_members.find_one({"org_id": org_id, "uid": {"$ne": user.uid}}, {"_id": 1}):
-            raise HTTPException(409, "You own a workspace with other members. Remove them first (ownership can't be transferred yet), then delete your account.")
-        await check_workspace_erasable(org_id)
+    fenced = []
+    try:
+        for org_id in owned:
+            if await db.org_members.find_one({"org_id": org_id, "uid": {"$ne": user.uid}}, {"_id": 1}):
+                raise HTTPException(409, "You own a workspace with other members. Remove them first (ownership can't be transferred yet), then delete your account.")
+            fenced.append((org_id, await check_workspace_erasable(org_id, user.uid)))
+    except HTTPException:
+        for org_id, token in fenced:
+            await release_workspace(org_id, token)
+        raise
     for org_id in owned:
         await erase_workspace(org_id)
     for m in members:
