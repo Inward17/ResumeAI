@@ -171,11 +171,16 @@ async def _classify_intent(user_message: str, candidate_name: str) -> Dict[str, 
 # 2. DATA FETCHER — Get candidate + verification data from MongoDB
 # ═════════════════════════════════════════════════════════════════════
 
-async def _fetch_candidate_context(candidate_id: str) -> Dict[str, Any]:
-    """Load candidate resume data and verification data from MongoDB."""
+async def _fetch_candidate_context(candidate_id: str, job_id: str | None = None) -> Dict[str, Any]:
+    """Load candidate resume data and verification data from MongoDB.
+
+    job_id: read the resume that job's application keeps (app.services.app_resume)."""
+    from app.services import app_resume
     candidate_doc = await db.candidates.find_one(
         {"$or": [{"candidateId": candidate_id}, {"candidate_id": candidate_id}]}
     )
+    if candidate_doc and job_id:
+        candidate_doc = await app_resume.in_job(candidate_doc, job_id)
     verification_doc = await db.verification_data.find_one(
         {"$or": [{"candidateId": candidate_id}, {"candidate_id": candidate_id}]}
     )
@@ -621,7 +626,8 @@ Provide a clear authenticity verdict."""
 # 4. PUBLIC API — Main entrypoint
 # ═════════════════════════════════════════════════════════════════════
 
-async def fact_check(candidate_id: str, user_message: str, candidate_name: str = "the candidate") -> Dict[str, Any]:
+async def fact_check(candidate_id: str, user_message: str, candidate_name: str = "the candidate",
+                     job_id: str | None = None) -> Dict[str, Any]:
     """
     Main entrypoint for the Fact Checker service.
 
@@ -633,6 +639,8 @@ async def fact_check(candidate_id: str, user_message: str, candidate_name: str =
         The interviewer's free-form question or claim.
     candidate_name : str
         Display name for the candidate.
+    job_id : str, optional
+        The job whose application's resume is checked.
 
     Returns
     -------
@@ -648,7 +656,7 @@ async def fact_check(candidate_id: str, user_message: str, candidate_name: str =
     print(f"[FactChecker] Routing → {condition} | extracted='{extracted[:60]}'")
 
     # Step 2: Fetch candidate context from DB
-    ctx = await _fetch_candidate_context(candidate_id)
+    ctx = await _fetch_candidate_context(candidate_id, job_id)
     candidate = ctx["candidate"]
     verification = ctx["verification"]
 

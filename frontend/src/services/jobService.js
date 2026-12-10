@@ -419,7 +419,8 @@ export const getEvaluation = async (jobId, candidateId) => {
 };
 
 /** AI Fact Checker (POST /api/fact-checker/:candidateId) */
-export const factCheck = async (candidateId, message, candidateName) => {
+// jobId: the job the interviewer is in; its application's resume is the one checked
+export const factCheck = async (candidateId, message, candidateName, jobId) => {
     const response = await apiFetch(
         `/api/fact-checker/${candidateId}`,
         {
@@ -427,7 +428,7 @@ export const factCheck = async (candidateId, message, candidateName) => {
             headers: { 'Content-Type': 'application/json' },
             // The backend caps candidate_name at 120 characters, counted by code point
             // (Python len); Array.from splits by code point so emoji aren't cut in half
-            body: JSON.stringify({ message, candidate_name: Array.from(candidateName || '').slice(0, 120).join('') }),
+            body: JSON.stringify({ message, candidate_name: Array.from(candidateName || '').slice(0, 120).join(''), job_id: jobId || null }),
         }
     );
     if (!response.ok) {

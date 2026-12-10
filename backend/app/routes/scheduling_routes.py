@@ -29,7 +29,7 @@ from app.auth import AuthUser, get_current_user, require_job_action
 from app.database import db
 from app.org import APP_URL, RESTRICTED_ROLES, access, job_filter, oid, reject_api_key, require_action, send_email
 from app.routes.evaluation_routes import EARLY_STATUSES
-from app.services import blind, erasure, integrations, provider_keys, scheduling
+from app.services import app_resume, blind, erasure, integrations, provider_keys, scheduling
 from app.services.integrations import ProviderError
 from app.services.quota import rate_limit
 from app.services.scheduling import iso, local_time, naive, utc
@@ -139,9 +139,11 @@ def schedule_url(token: str) -> str:
 
 
 async def _candidate(job_id: str, candidate_id: str) -> dict:
-    if not await db.applications.find_one({"job_id": job_id, "candidate_id": candidate_id}, {"_id": 1}):
+    app = await db.applications.find_one({"job_id": job_id, "candidate_id": candidate_id}, {"resume.parsed.personal_info": 1})
+    if not app:
         raise HTTPException(404, "Candidate not found")
-    doc = await db.candidates.find_one({"candidate_id": candidate_id}, {"parsed.personal_info": 1}) or {}
+    # Contact details from the resume this application keeps (app.services.app_resume)
+    doc = app_resume.overlay(await db.candidates.find_one({"candidate_id": candidate_id}, {"parsed.personal_info": 1}), app)
     info = (doc.get("parsed") or {}).get("personal_info") or {}
     return {"name": info.get("full_name") or "Candidate", "email": (info.get("email") or "").strip()}
 

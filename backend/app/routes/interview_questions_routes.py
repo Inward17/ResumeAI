@@ -9,7 +9,7 @@ from app.services.quota import rate_limit, refund_quota, use_quota
 from bson import ObjectId
 
 from app.database import db
-from app.services import blind
+from app.services import app_resume, blind
 from app.services.interview_questions_service import generate_interview_questions
 
 router = APIRouter(prefix="/jobs", tags=["interview-questions"])
@@ -59,6 +59,8 @@ async def get_interview_questions(job_id: str, candidate_id: str, regenerate: bo
     candidate = await db.candidates.find_one({"candidate_id": candidate_id})
     if not candidate:
         raise HTTPException(404, "Candidate not found")
+    # The resume this application was scored on, not another job's later upload
+    candidate = app_resume.overlay(candidate, application)
 
     # Verification data (optional — may not exist)
     verification = await db.verification_data.find_one({

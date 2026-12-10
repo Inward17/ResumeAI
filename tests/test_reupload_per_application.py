@@ -1,0 +1,152 @@
+"""
+A re-upload of the same person to another job of the workspace must not change what an earlier
+application shows or is scored on: each application keeps its own resume (app.services.app_resume).
+"""
+import copy
+import os
+from datetime import datetime
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from bson import ObjectId
+
+from app.routes import resume
+from tests.conftest import TEST_USER_UID, create_owned_job
+from tests.test_rbac import _sign_in_as, _user
+
+
+def _resume(skills, email, github):
+    return {"personal_info": {"full_name": "Jane Doe", "phone_number": "+1 555-987-6543", "email": email,
+                              "github": f"https://github.com/{github}"},
+            "skills": skills, "education": ["B.Tech in CS, Northfield Institute, 2021"], "experience": []}
+
+
+FIRST = _resume("Python, FastAPI", "jane.a@example.com", "jane-first")
+SECOND = _resume("Rust, Embedded C", "jane.b@example.com", "jane-second")
+
+
+async def _scoring(required_skills, preferred_skills, parsed, github_v2_data):
+    """Role match from the resume it is given: high for the Python resume, low otherwise."""
+    return {"skill_scores": [], "jd_match_score": 9.0 if "Python" in parsed.get("skills", "") else 1.0}
+
+
+@pytest.fixture(autouse=True)
+def _pipeline():
+    with patch.object(resume, "run_unified_skill_scoring", side_effect=_scoring), \
+         patch("app.services.embedding_service.generate_embedding", return_value=[0.0] * 384), \
+         patch.object(resume.unified_verification_service, "run_unified_verification", AsyncMock(return_value=None)):
+        yield
+
+
+async def _upload(mock_db, job_id, task_id, parsed):
+    with open(os.path.join(resume.RESUMES_DIR, f"{task_id}.txt"), "w") as f:
+        f.write("resume")
+    await mock_db.tasks.insert_one({"task_id": task_id, "job_id": job_id, "status": "processing"})
+    with patch.object(resume, "parse_resume", AsyncMock(return_value=copy.deepcopy(parsed))):
+        await resume._parse_and_verify(f"{task_id}.txt", task_id, job_id, TEST_USER_UID)
+    return (await mock_db.tasks.find_one({"task_id": task_id}))["resolved_candidate_id"]
+
+
+async def _two_jobs(client, mock_db):
+    job_a = await create_owned_job(mock_db, job_title="A")
+    job_b = await create_owned_job(mock_db, job_title="B")
+    await client.get("/api/org")  # the owner's workspace; the jobs move into it
+    org_id = (await mock_db.users.find_one({"uid": TEST_USER_UID}))["org_id"]
+    cid = await _upload(mock_db, job_a, "t1", FIRST)
+    assert await _upload(mock_db, job_b, "t2", SECOND) == cid  # same person: one candidate record
+    return org_id, job_a, job_b, cid
+
+
+async def _row(client, job_id):
+    return (await client.get(f"/api/v1/jobs/{job_id}/candidates")).json()["candidates"][0]
+
+
+async def test_earlier_job_keeps_its_resume_and_scores(client, mock_db):
+    _, job_a, job_b, cid = await _two_jobs(client, mock_db)
+    a, b = await _row(client, job_a), await _row(client, job_b)
+    assert a["skills"] == ["Python", "FastAPI"] and a["email"] == "jane.a@example.com"
+    assert a["github_url"] == "https://github.com/jane-first" and a["filename"] == "t1.txt"
+    assert a["jd_match_score"] == 90.0
+    assert b["skills"] == ["Rust", "Embedded C"] and b["email"] == "jane.b@example.com" and b["jd_match_score"] == 10.0
+    # The person record holds the latest upload (for matching the next one)
+    assert (await mock_db.candidates.find_one({"candidate_id": cid}))["parsed"]["skills"] == "Rust, Embedded C"
+
+    # A Verify run rescores every application on its own resume
+    await resume.process_verify_task({"task_id": "v1", "resolved_candidate_id": cid, "job_id": job_a})
+    assert (await _row(client, job_a))["jd_match_score"] == 90.0
+    assert (await _row(client, job_b))["jd_match_score"] == 10.0
+
+
+async def test_reupload_to_the_same_job_replaces_its_resume(client, mock_db):
+    _, job_a, _, _ = await _two_jobs(client, mock_db)
+    await _upload(mock_db, job_a, "t3", SECOND)
+    assert (await _row(client, job_a))["skills"] == ["Rust", "Embedded C"]
+
+
+async def test_legacy_application_falls_back_to_candidate(client, mock_db):
+    job = await create_owned_job(mock_db)
+    await client.get("/api/org")
+    await mock_db.candidates.insert_one({"candidate_id": "old", "parsed": FIRST, "filename": "old.pdf"})
+    await mock_db.applications.insert_one({"job_id": job, "candidate_id": "old", "status": "Under Review",
+                                           "application_date": datetime.utcnow(), "score_details": {}})
+    row = await _row(client, job)
+    assert row["skills"] == ["Python", "FastAPI"] and row["filename"] == "old.pdf"
+
+
+async def test_hiring_manager_on_one_job_never_sees_the_other_upload(client, mock_db):
+    org_id, job_a, job_b, cid = await _two_jobs(client, mock_db)
+    await mock_db.org_members.insert_one({"org_id": org_id, "uid": "hm", "email": "hm@example.com", "role": "hiring_manager"})
+    await mock_db.users.insert_one({"uid": "hm", "org_id": org_id})
+    assert (await client.put(f"/api/jobs/{job_a}/team", json={"team_uids": ["hm"]})).status_code == 200
+    seen = {}
+
+    async def fake_questions(job, candidate, verification, cover_letter):
+        seen["questions"] = candidate["parsed"]["skills"]
+        return [{"question": "Q"}]
+
+    async def fake_fact_check(candidate_id, user_message, candidate_name, job_id=None):
+        from app.services.fact_checker_service import _fetch_candidate_context
+        seen["fact"] = (await _fetch_candidate_context(candidate_id, job_id))["candidate"]["parsed"]["skills"]
+        return {"response": "ok", "condition": "general_qa", "extracted_query": user_message}
+
+    _sign_in_as(_user("hm"))
+    try:
+        assert (await client.get(f"/api/v1/jobs/{job_b}/candidates")).status_code == 404
+        row = await _row(client, job_a)
+        assert row["email"] == "jane.a@example.com" and "Rust" not in str(row)
+
+        with patch("app.routes.interview_questions_routes.generate_interview_questions", side_effect=fake_questions), \
+             patch("app.routes.fact_checker_routes.fact_check", side_effect=fake_fact_check):
+            assert (await client.get(f"/api/jobs/{job_a}/candidates/{cid}/interview-questions")).status_code == 200
+            # Asking for job B's resume is refused; without a job, the caller's own job is used
+            r = await client.post(f"/api/fact-checker/{cid}", json={"message": "hi", "job_id": job_b})
+            assert r.status_code == 404
+            assert (await client.post(f"/api/fact-checker/{cid}", json={"message": "hi"})).status_code == 200
+    finally:
+        from app.main import app
+        from app.auth import get_current_user
+        app.dependency_overrides.pop(get_current_user, None)
+    assert seen == {"questions": "Python, FastAPI", "fact": "Python, FastAPI"}
+
+
+async def test_blind_masking_hides_every_uploads_details(client, mock_db):
+    org_id, job_a, job_b, cid = await _two_jobs(client, mock_db)
+    await mock_db.orgs.update_one({"_id": ObjectId(org_id)}, {"$set": {"blind_screening": True}})
+    from app.services import blind
+    masker = await blind.masker(job_a, cid)
+    assert masker.text("jane.a@example.com jane.b@example.com jane-first jane-second") == \
+        "[hidden] [hidden] [hidden] [hidden]"
+    assert (await _row(client, job_a))["email"] is None
+
+
+async def test_removal_and_anonymise_clear_the_kept_resume(client, mock_db):
+    org_id, job_a, job_b, cid = await _two_jobs(client, mock_db)
+    assert (await mock_db.applications.find_one({"job_id": job_a}))["resume"]["parsed"]["skills"] == "Python, FastAPI"
+    assert (await client.delete(f"/api/v1/jobs/{job_a}/candidates/{cid}")).status_code == 200
+    assert not await mock_db.applications.find_one({"job_id": job_a})
+
+    from app.services import retention
+    await retention.anonymise_candidate(job_b, cid, org_id)
+    app = await mock_db.applications.find_one({"job_id": job_b})
+    assert "resume" not in app and app.get("anonymized_at")
+    assert "Rust" not in str(await mock_db.candidates.find_one({"candidate_id": cid}))

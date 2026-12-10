@@ -448,7 +448,9 @@ async def analyze_and_store(job_id: str, candidate_id: str) -> dict | None:
     if not letter:
         return None
     job = await db.jobs.find_one({"_id": ObjectId(job_id)}) or {}
-    candidate = await db.candidates.find_one({"candidate_id": candidate_id}) or {}
+    from app.services import app_resume
+    # The resume this application keeps, not another job's later upload
+    candidate = app_resume.overlay(await db.candidates.find_one({"candidate_id": candidate_id}), app)
     analysis, error = await analyze_letter(letter.get("text") or "", job, candidate.get("parsed") or {})
     update = {
         "cover_letter.analysis": analysis,

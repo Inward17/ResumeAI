@@ -29,6 +29,7 @@ from app.services import provider_keys, retention, upload_store
 from app.services import erasure
 from app.services.status_history import history_entry, set_status
 from app.services import audit
+from app.services import app_resume
 
 # Gemini concurrency, retries and rate-limit backoff are handled in
 # app.services.parser; the number of resumes processed at once is set by
@@ -272,13 +273,16 @@ def _read_bytes(path: str) -> bytes:
 
 @telemetry.traced("resume.parse")
 async def _parse_and_store(filename: str, task_id: str, owner_uid: str | None = None, org_id: str | None = None,
-                           text: str | None = None, path: str | None = None, extracted=None) -> str:
+                           text: str | None = None, path: str | None = None, extracted=None,
+                           snapshot_out: dict | None = None) -> str:
     """Background task to parse resume and store in candidates collection. Returns the resolved candidate ID.
 
     org_id is the workspace of the job the resume was uploaded to; duplicates are matched within it.
     text, when given, is the resume part of a combined cover letter + resume PDF.
     path is the worker's temporary copy of the upload; without it the file is read from RESUMES_DIR.
     extracted is the file's Extracted text (or the error that ended reading it) when already read.
+    snapshot_out, when given, receives this upload's resume (app.services.app_resume), for the
+    application to keep: the candidate record may be replaced by another job's upload meanwhile.
     """
     candidate_id = task_id
     try:
@@ -398,30 +402,31 @@ async def _parse_and_store(filename: str, task_id: str, owner_uid: str | None = 
                     {"$set": {"status": "parsed", "parsed_at": datetime.utcnow(), "resolved_candidate_id": real_candidate_id}}
                 )
                 
-                # Optionally update the existing candidate doc with the new parsed resume (fresh snapshot)
-                await db.candidates.update_one(
-                    {"candidate_id": real_candidate_id},
-                    {"$set": {
-                        "org_id": org_id,
-                        "filename": filename,
-                        "uploaded_at": datetime.utcnow(),
-                        "parsed": parsed,
-                        "github_username": extract_github_username(github_url),
-                        "linkedin_url": extract_linkedin_url(linkedin_url),
-                        "coding_profiles": coding_profiles,
-                        "coding_claims": coding_claims,
-                        "portfolios": portfolios,
-                        "portfolio_claims": portfolio_claims,
-                        "project_links": project_links,
-                        "hidden_text": hidden_text,
-                        "hidden_text_unchecked": hidden_text_unchecked,
-                        "education": education,
-                        "experience_companies": experience_companies,
-                        "universities": parsed.get("university") or [],
-                        "companies": parsed.get("company") or [],
-                        "skills_embedding": skills_embedding
-                    }}
-                )
+                # The candidate record keeps the latest upload (for matching the next one); each
+                # application keeps the resume it was scored on (app.services.app_resume)
+                latest = {
+                    "org_id": org_id,
+                    "filename": filename,
+                    "uploaded_at": datetime.utcnow(),
+                    "parsed": parsed,
+                    "github_username": extract_github_username(github_url),
+                    "linkedin_url": extract_linkedin_url(linkedin_url),
+                    "coding_profiles": coding_profiles,
+                    "coding_claims": coding_claims,
+                    "portfolios": portfolios,
+                    "portfolio_claims": portfolio_claims,
+                    "project_links": project_links,
+                    "hidden_text": hidden_text,
+                    "hidden_text_unchecked": hidden_text_unchecked,
+                    "education": education,
+                    "experience_companies": experience_companies,
+                    "universities": parsed.get("university") or [],
+                    "companies": parsed.get("company") or [],
+                    "skills_embedding": skills_embedding
+                }
+                await db.candidates.update_one({"candidate_id": real_candidate_id}, {"$set": latest})
+                if snapshot_out is not None:
+                    snapshot_out.update(app_resume.snapshot(latest))
                 return real_candidate_id
         
         # Store in candidates collection
@@ -462,6 +467,8 @@ async def _parse_and_store(filename: str, task_id: str, owner_uid: str | None = 
         await db.candidates.update_one(
             {"candidate_id": candidate_id}, {"$set": candidate_doc}, upsert=True
         )
+        if snapshot_out is not None:
+            snapshot_out.update(app_resume.snapshot(candidate_doc))
         
         # Update task status
         await db.tasks.update_one(
@@ -618,7 +625,7 @@ def _shortlisted(details: dict, threshold: int) -> bool:
     return role is not None and role * 10 >= threshold and not details.get("missing_required_skills")
 
 
-async def _defer_verification(candidate_id: str, job_id: str) -> bool:
+async def _defer_verification(candidate_id: str, job_id: str, resume: dict | None = None) -> bool:
     """In shortlist mode, save the application with the cheap scores and say whether to stop there.
 
     True: verification waits for the threshold or a Verify click (credibility shows "Not checked yet").
@@ -630,12 +637,15 @@ async def _defer_verification(candidate_id: str, job_id: str) -> bool:
     settings = await verification_settings((job or {}).get("org_id"))
     if settings["mode"] != "shortlist":
         return False
-    details = await _create_application(candidate_id, job_id, not_checked=True)
+    details = await _create_application(candidate_id, job_id, not_checked=True, resume=resume)
     return not _shortlisted(details, settings["threshold"])
 
 
-async def _run_unified_verification(candidate_id: str, job_id: str, task_id: str = None):
-    """Background task to run unified verification after parsing"""
+async def _run_unified_verification(candidate_id: str, job_id: str, task_id: str = None, *, resume: dict | None = None):
+    """Background task to run unified verification after parsing.
+
+    resume: this upload's resume (app.services.app_resume); without it (a retry after a crash),
+    the candidate record's latest one. The application keeps it."""
     if not task_id:
         task_id = candidate_id
 
@@ -654,8 +664,10 @@ async def _run_unified_verification(candidate_id: str, job_id: str, task_id: str
                           "error": "The parsed candidate could not be found. Re-upload the resume to retry."}}
             )
             return
+        resume = resume or app_resume.snapshot(candidate)
+        candidate = {**candidate, **resume}
 
-        if await _defer_verification(candidate_id, job_id):
+        if await _defer_verification(candidate_id, job_id, resume):
             await db.tasks.update_one(
                 {"task_id": task_id},
                 {"$set": {"status": "done", "completed_at": datetime.utcnow(),
@@ -684,7 +696,7 @@ async def _run_unified_verification(candidate_id: str, job_id: str, task_id: str
     # Create application record AFTER verification has fully resolved.
     # The task only reports success once the candidate is saved to the job's pipeline.
     try:
-        await _create_application(candidate_id, job_id, verification_data=verification_dict)
+        await _create_application(candidate_id, job_id, verification_data=verification_dict, resume=resume)
     except JobDeleted:
         # The job was deleted while this resume was screened (its tasks went with it)
         print(f"[APP] Job {job_id} was deleted; {candidate_id} not added to it")
@@ -737,7 +749,8 @@ UNCHECKED_SCORE_NOTE = ("Not scored: the check for hidden text in this file coul
 
 @telemetry.traced("resume.score")
 async def _create_application(candidate_id: str, job_id: str, verification_data: dict = None, *,
-                              not_checked: bool = False, existing_only: bool = False) -> dict | None:
+                              not_checked: bool = False, existing_only: bool = False,
+                              resume: dict | None = None) -> dict | None:
     """Create application record linking candidate to job with scores; returns its score_details.
 
     Raises JobDeleted, and leaves no application behind, when the job no longer exists.
@@ -745,6 +758,9 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
     credibility is "not checked yet" rather than "unverified".
     existing_only: only rescore an application that exists (a Verify run must not
     bring back a candidate removed meanwhile); returns None when there is none.
+    resume: the upload being added (app.services.app_resume), stored on the application. Without
+    it the application is rescored on the resume it already keeps (the candidate record's for
+    applications saved before applications kept one).
 
     Args:
         candidate_id: The candidate's unique ID
@@ -756,12 +772,20 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
     Raises on any scoring or database failure: the caller decides how the task ends,
     so a candidate is never reported as processed without being saved to the job.
     """
+    # The resume this application is scored on: never another job's later upload
+    candidate_doc = await db.candidates.find_one({"candidate_id": candidate_id})
+    if not candidate_doc:
+        raise CandidateRemoved(candidate_id)
+    own = resume if resume is not None else ((await db.applications.find_one(
+        {"candidate_id": candidate_id, "job_id": job_id}, {"resume": 1})) or {}).get("resume")
+    candidate_doc = {**candidate_doc, **(own or {})}
+
     # ── Step 1: Get verification data ──────────────────────────────────
     verification = verification_data  # Use passed-in data if available
     
     if verification is None:
         # Fallback: the stored result, only if it was made for the resume on file
-        verification = await _current_verification(candidate_id)
+        verification = await _current_verification(candidate_id, candidate_doc)
 
         print(f"[APP] DB fallback query for {candidate_id}: found={'yes' if verification else 'NO'}")
     else:
@@ -798,9 +822,6 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
     )
 
     # ── Step 3: Load candidate resume + job requirements ──────────────
-    candidate_doc = await db.candidates.find_one({"candidate_id": candidate_id})
-    if not candidate_doc:
-        raise CandidateRemoved(candidate_id)
     parsed_resume = candidate_doc.get("parsed", {})
     job_doc = await db.jobs.find_one({"_id": ObjectId(job_id)})
     if not job_doc:
@@ -857,7 +878,8 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
     result = await db.applications.update_one(
         {"candidate_id": candidate_id, "job_id": job_id},
         {
-            "$set": {"score_details": score_details, "updated_at": now},
+            "$set": {"score_details": score_details, "updated_at": now,
+                     **({"resume": resume} if resume is not None else {})},
             "$setOnInsert": {"application_date": now, "status": "Under Review", "recruiter_notes": "",
                              "status_history": [history_entry("Under Review", None, now)]},
         },
@@ -895,6 +917,7 @@ async def _parse_and_verify(filename: str, task_id: str, job_id: str, owner_uid:
                             path: str | None = None, extracted=None):
     """Combined background task: parse resume, then run verification"""
     # A task re-queued after a crash during verification was already parsed and its file deleted
+    upload = {}  # this upload's resume, for the application (app.services.app_resume)
     if resolved_candidate_id:
         real_candidate_id = resolved_candidate_id
     else:
@@ -904,7 +927,8 @@ async def _parse_and_verify(filename: str, task_id: str, job_id: str, owner_uid:
             job = None
         real_candidate_id = await _parse_and_store(filename, task_id, owner_uid, (job or {}).get("org_id"),
                                                    **({"text": text} if text is not None else {}), path=path,
-                                                   **({"extracted": extracted} if extracted is not None else {}))
+                                                   **({"extracted": extracted} if extracted is not None else {}),
+                                                   snapshot_out=upload)
     # The candidate is stored (or the parse failed for good): the file isn't needed any more.
     # Not in a finally, so a cancelled task keeps its file for the retry.
     await remove_stored_file(filename)
@@ -912,7 +936,7 @@ async def _parse_and_verify(filename: str, task_id: str, job_id: str, owner_uid:
     # Check if parsing succeeded before verification
     task = await db.tasks.find_one({"task_id": task_id})
     if task and task.get("status") != "failed":
-        await _run_unified_verification(real_candidate_id, job_id, task_id)
+        await _run_unified_verification(real_candidate_id, job_id, task_id, **({"resume": upload} if upload else {}))
 
 
 async def _use_job_keys(job_id: str | None):
@@ -980,6 +1004,8 @@ async def process_verify_task(task: dict):
     if not error and not candidate:
         error = "The candidate no longer exists."
     if not error:
+        # The resume of the job the check was started from (each application keeps its own)
+        candidate = await app_resume.in_job(candidate, task.get("job_id"))
         await provider_keys.use_org(org_id)
         previous = None
         if task.get("only_failed"):
@@ -1478,8 +1504,10 @@ async def get_job_candidates(job_id: str, skip: int = 0, limit: int = 1000):
     for app in applications:
         candidate_id = app.get("candidate_id")
         
-        # Get candidate data
+        # Get candidate data: the resume this application was scored on, not another job's later upload
         candidate = candidates_by_id.get(candidate_id)
+        if candidate:
+            candidate = app_resume.overlay(candidate, app)
         parsed = candidate.get("parsed", {}) if candidate else {}
         personal_info = parsed.get("personal_info", {})
         
@@ -1543,8 +1571,9 @@ async def get_job_candidates(job_id: str, skip: int = 0, limit: int = 1000):
     # Blind screening: masked here, so every caller of this list (UI, MCP) gets the masked view
     is_blind = job_id in await blind.blind_job_ids([job_id])
     if is_blind:
-        result = [blind.Masker(row["candidate_id"], candidates_by_id.get(row["candidate_id"]) or {}).row(row)
-                  if not blind.is_revealed(app) else row for app, row in zip(applications, result)]
+        masks = await blind.maskers((job_id, row["candidate_id"]) for row in result)
+        result = [masks[(job_id, row["candidate_id"])].row(row) if (job_id, row["candidate_id"]) in masks else row
+                  for row in result]
     return {"job_id": job_id, "blind_screening": is_blind, "candidates": result}
 
 
