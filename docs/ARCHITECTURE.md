@@ -72,7 +72,7 @@ Interview questions (`GET /api/jobs/{job}/candidates/{candidate}/interview-quest
 | `upload_files` | Uploaded file not yet processed | `_id` (stored name), `data` (bytes), `expires_at` (TTL); deleted once processed |
 | `rate_limits` | User (or IP, API key) × bucket × minute | `count`, `expires_at` (TTL) |
 | `candidates` | Parsed resume | `candidate_id`, `parsed.personal_info`, `parsed.skills/education/experience`, `github_username`, `linkedin_url` |
-| `applications` | Candidate × job | `status`, `status_history` (every change, newest 50: `status`, `at`, `by`, `source` human/ai/system), `identity_revealed` (`by`, `by_name`, `at`, `reason`: blind screening reveal, recorded by Reveal identity or the first move to Interview/Offer/Hired), `score_details` (`jd_match_score` 0–10, `overall_score`, `skill_matches`), `interview_questions` |
+| `applications` | Candidate × job | `status`, `status_history` (every change, newest 50: `status`, `at`, `by`, `source` human/ai/system), `identity_revealed` (`by`, `by_name`, `at`, `reason`: blind screening reveal, recorded by Reveal identity or a person's first move to Interview/Offer/Hired; API keys and automatic moves never reveal), `score_details` (`jd_match_score` 0–10, `overall_score`, `skill_matches`), `interview_questions` |
 | `verification_data` | Candidate | `verificationStatus` (github / linkedin / webCheck), source details, discrepancies |
 | `evaluations` | Submitted interview | per-question covered points, total score |
 | `scorecards` | Job × candidate × interviewer | `status` (requested/draft/submitted), `ratings` (1–4 + evidence per competency), `recommendation`, `history`; the template is `jobs.scorecard` |
