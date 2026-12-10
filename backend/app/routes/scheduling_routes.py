@@ -335,13 +335,14 @@ async def _post_slack(iv: dict, what: str) -> dict:
     return await integrations.slack_notify(iv["org_id"], text, [i.get("email") for i in iv.get("interviewers", [])])
 
 
-async def _take_back_event(conn: dict, event_id: str, interview_id) -> None:
-    """Delete an event this booking created but couldn't record; if that fails, the log keeps its id."""
+async def _take_back_event(conn: dict, event_id: str, iv: dict) -> None:
+    """Delete an event this booking created but couldn't record; if that fails, keep it for the cleanup sweep."""
     try:
         await scheduling.cancel_event(conn, event_id)
     except Exception:
         logger.error("Interview %s: calendar event %s (%s) was created but not saved and couldn't be deleted",
-                     interview_id, event_id, conn["provider"])
+                     iv["_id"], event_id, conn["provider"])
+        await erasure.keep_unsaved_event(iv, conn, event_id, "booking_not_saved")
 
 
 async def _book(iv: dict, start: datetime, user: Optional[AuthUser], tz: Optional[str] = None) -> dict:
@@ -375,17 +376,18 @@ async def _book(iv: dict, start: datetime, user: Optional[AuthUser], tz: Optiona
         try:
             stored = await db.interviews.find_one({"_id": iv["_id"]}, {"provider_event_id": 1})
         except Exception:
-            logger.error("Interview %s: calendar event %s (%s) may not be saved; left in place",
+            logger.error("Interview %s: calendar event %s (%s) may not be saved; left for the cleanup sweep",
                          iv["_id"], event["event_id"], conn["provider"])
+            await erasure.keep_unsaved_event(iv, conn, event["event_id"], "booking_unconfirmed")
             raise exc
         if (stored or {}).get("provider_event_id") != event["event_id"]:
-            await _take_back_event(conn, event["event_id"], iv["_id"])
+            await _take_back_event(conn, event["event_id"], iv)
             raise
         if not isinstance(exc, Exception):
             raise
         saved = await db.interviews.find_one({"_id": iv["_id"]})
     if saved is None:  # the claim was lost to a cancel or another booking
-        await _take_back_event(conn, event["event_id"], iv["_id"])
+        await _take_back_event(conn, event["event_id"], iv)
         raise HTTPException(409, "This interview changed while it was being booked. Refresh and try again.")
     iv = saved
     # From here the booking stands: later failures must not reset it (email and Slack never raise)

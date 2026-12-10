@@ -84,7 +84,7 @@ Interview questions (`GET /api/jobs/{job}/candidates/{candidate}/interview-quest
 | `slack_connections` | Workspace | encrypted `bot_token` or `webhook`, `team`, `channel_id` |
 | `oauth_states` | Pending OAuth sign-in | PKCE `verifier`, `uid`, `org_id`, `provider`, `expires_at` (TTL) |
 | `file_cleanup` | Resume file a removal couldn't delete | absolute `path`, `attempts`, `last_try` |
-| `calendar_tombstones` | Calendar event left behind by a removed candidate's cancelled interview | `org_id`, `organizer_uid`, `provider`, `provider_account`, `provider_event_id`, `start`/`end` |
+| `calendar_tombstones` | Calendar event left behind by a removed candidate's cancelled interview; or one a booking created but couldn't record or delete (with `interview_id` and `reason`), retried by the task dispatcher's sweep: kept if the interview is scheduled with that event, deleted otherwise | `org_id`, `organizer_uid`, `provider`, `provider_account`, `provider_event_id`, `start`/`end`, `interview_id`, `reason` |
 | `audit_events` | Recorded action (append-only, best-effort: written after the change, a failed write is logged, not raised; TTL `AUDIT_RETENTION_DAYS`, default 730) | `org_id`, `at`, `actor` (user / api_key with `key_prefix` / system / ai, with role and name, no email), `action`, `target` (job_id, candidate_id, uid, invite_id...), `details` (ids and names only, never resume text or email addresses; uploads list `task_ids`), `request_id` |
 | `interviews` | Scheduled or proposed interview | `org_id`, `job_id`, `candidate_id`, `interviewer_uids`, `organizer_uid`, `provider`, `start`/`end` (UTC), `status` (proposed/booking/scheduled/cancelled), `provider_event_id`, `join_url`, `token_hash` + `offered_slots` + `token_expires_at`, `history` |
 
