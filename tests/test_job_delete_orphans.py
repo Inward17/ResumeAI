@@ -65,3 +65,32 @@ async def test_script_dry_run_lists_then_apply_purges(client, mock_db, resumes_d
 
     everywhere = await purge_orphans(mock_db, log=lines.append)
     assert everywhere["found"] == ["other-orphan"]
+
+
+async def test_verify_run_finishing_after_job_delete_leaves_no_results(client, mock_db, owned_job_id):
+    """A Verify run still waiting on a provider when its candidate's only job is deleted:
+    the results it saves afterwards are removed, not left behind without a candidate."""
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from app.routes import resume
+    from tests.test_verification_reliability import _applied, _url
+
+    await client.get("/api/org")
+    await _applied(mock_db, owned_job_id)
+    assert (await client.post(_url(owned_job_id) + "?full=true")).status_code == 202
+    task = await mock_db.tasks.find_one({"task_id": "verify:cand-1"})
+
+    model = MagicMock()
+    model.to_mongo_dict.return_value = {"matchScore": {"overallCredibility": 70.0}}
+
+    async def slow_provider(*args, **kwargs):
+        # The job is deleted (and the candidate purged) while the checks run; the service then saves its result
+        assert (await client.delete(f"/api/jobs/{owned_job_id}")).status_code == 200
+        assert await mock_db.candidates.count_documents({"candidate_id": "cand-1"}) == 0
+        await mock_db.verification_data.update_one({"candidateId": "cand-1"}, {"$set": {"matchScore": {}}}, upsert=True)
+        return model
+
+    with patch.object(resume.unified_verification_service, "run_unified_verification", AsyncMock(side_effect=slow_provider)), \
+         patch.object(resume.provider_keys, "use_org", AsyncMock()):
+        await resume.process_verify_task(task)
+    assert await mock_db.verification_data.count_documents({}) == 0
+    assert await mock_db.candidates.count_documents({}) == 0

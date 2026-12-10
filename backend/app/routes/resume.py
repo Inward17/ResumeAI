@@ -692,7 +692,7 @@ async def _run_unified_verification(candidate_id: str, job_id: str, task_id: str
     except CandidateRemoved:
         # The candidate was removed (and purged) while this resume was screened: don't keep
         # verification results this run wrote for them, and don't add them back to the job
-        await db.verification_data.delete_many({"$or": [{"candidateId": candidate_id}, {"candidate_id": candidate_id}]})
+        await _drop_verification(candidate_id)
         await db.tasks.update_one(
             {"task_id": task_id},
             {"$set": {"status": "failed", "completed_at": datetime.utcnow(),
@@ -721,6 +721,11 @@ async def _run_unified_verification(candidate_id: str, job_id: str, task_id: str
             {"task_id": task_id},
             {"$set": {"status": "done", "completed_at": datetime.utcnow(), "result": task_result}}
         )
+
+
+async def _drop_verification(candidate_id: str) -> int:
+    return (await db.verification_data.delete_many(
+        {"$or": [{"candidateId": candidate_id}, {"candidate_id": candidate_id}]})).deleted_count
 
 
 class JobDeleted(Exception):
@@ -993,6 +998,12 @@ async def process_verify_task(task: dict):
             print(f"[VERIFY] Verification failed for {candidate_id}: {e!r}")
             traceback.print_exc()
             error = f"Verification failed ({type(e).__name__}). Try again later."
+        if not await db.candidates.find_one({"candidate_id": candidate_id}, {"_id": 1}):
+            # Purged while the checks ran (their job was deleted or they were removed): the
+            # results this run just saved belong to no one, so they go too. Checked after the
+            # save, so whichever runs first, nothing is left behind.
+            await _drop_verification(candidate_id)
+            error = "The candidate no longer exists."
         for job_id in await db.applications.distinct("job_id", {"candidate_id": candidate_id}):
             try:
                 await _create_application(candidate_id, job_id, verification_data=verification, existing_only=True)
@@ -1343,8 +1354,7 @@ async def purge_unused_candidate(candidate_id: str, org_id: str | None, removed_
         pending += await delete_task_files(others)
         removed["tasks"] = (await db.tasks.delete_many(others)).deleted_count
         removed["candidates"] = (await db.candidates.delete_many({"candidate_id": candidate_id})).deleted_count
-        removed["verification_data"] = (await db.verification_data.delete_many(
-            {"$or": [{"candidateId": candidate_id}, {"candidate_id": candidate_id}]})).deleted_count
+        removed["verification_data"] = await _drop_verification(candidate_id)
     return purged, removed, pending
 
 
