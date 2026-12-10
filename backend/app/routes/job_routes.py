@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from app.auth import AuthUser, get_current_user, require_job_action, visible_job
 from app.database import db
 from app.org import access, job_filter, reject_api_key, require_action
-from app.routes.resume import delete_task_files
+from app.routes.resume import delete_task_files, purge_unused_candidate
 from app.services import audit
 
 # Everyone who made it past screening, so hiring someone doesn't lower the shortlist rate
@@ -251,13 +251,9 @@ async def delete_job(job_id: str, job: dict = Depends(require_job_action("job.de
         raise HTTPException(status_code=404, detail="Job not found")
 
     # Drop the job's pipeline and stop screening resumes still waiting in the queue.
-    # Candidate records stay: the same person can be in other jobs' pipelines.
-    # The sample job's fictional candidates (is_sample) exist only for it, so they go too.
-    sample_ids = await db.applications.distinct("candidate_id", {"job_id": job_id, "is_sample": True}) if job.get("is_sample") else []
+    # Candidates still in another job's pipeline stay; the rest are purged below.
+    candidate_ids = await db.applications.distinct("candidate_id", {"job_id": job_id})
     await db.applications.delete_many({"job_id": job_id})
-    if sample_ids:
-        await db.candidates.delete_many({"candidate_id": {"$in": sample_ids}, "is_sample": True})
-        await db.verification_data.delete_many({"candidate_id": {"$in": sample_ids}, "is_sample": True})
     await db.evaluations.delete_many({"job_id": job_id})
     await db.scorecards.delete_many({"job_id": job_id})
     # Open scheduling links for the job stop working (already-booked interviews keep their calendar events)
@@ -269,8 +265,14 @@ async def delete_job(job_id: str, job: dict = Depends(require_job_action("job.de
     # updates then find nothing, and _create_application won't save to a deleted job.
     # Waiting cover letters hold the letter text, so they go too.
     await db.tasks.delete_many({"job_id": job_id})
+    # People in no other job: their resume, verification data and files go too (same purge as
+    # removing a candidate), so nothing is left that no job, removal or retention can reach.
+    # ponytail: a few queries per candidate; batch them if jobs get very large.
+    purged = 0
+    for candidate_id in candidate_ids:
+        purged += (await purge_unused_candidate(candidate_id, job.get("org_id"), True))[0]
     await audit.record(user, "job.deleted", job.get("org_id"), target={"job_id": job_id},
-                       details={"job_title": job.get("job_title")})
+                       details={"job_title": job.get("job_title"), "candidates_purged": purged})
 
     return {"message": "Job deleted successfully"}
 

@@ -58,7 +58,8 @@ class TestJobDelete:
         assert await mock_db.applications.count_documents({"job_id": job_id}) == 0
         assert await mock_db.evaluations.count_documents({"job_id": job_id}) == 0
         assert await mock_db.tasks.count_documents({"job_id": job_id, "status": "queued"}) == 0
-        assert await mock_db.candidates.count_documents({"candidate_id": "c1"}) == 1
+        # c1 was in no other job, so it is purged with the job (test_job_delete_orphans.py)
+        assert await mock_db.candidates.count_documents({"candidate_id": "c1"}) == 0
 
 
 class TestCandidateScores:
