@@ -192,8 +192,8 @@ class TestParseStep:
             from app.utils.file_utils import Extracted
             return Extracted(["text"])
 
-        with patch("app.routes.resume.extract_document", side_effect=slow_read), \
-             patch("app.routes.resume.TEXT_EXTRACT_TIMEOUT_SECONDS", 0.05), \
+        with patch("app.utils.file_utils.extract_document", side_effect=slow_read), \
+             patch("app.routes.resume.TEXT_EXTRACT_TIMEOUT_SECONDS", 0.05),              patch("app.services.cover_letter_service.TEXT_EXTRACT_TIMEOUT_SECONDS", 0.05), \
              patch("app.routes.resume.parse_resume", new=AsyncMock()) as parse:
             await process_resume_task(task)
         doc = await mock_db.tasks.find_one({"task_id": "t1"})

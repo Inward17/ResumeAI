@@ -15,7 +15,7 @@ from difflib import SequenceMatcher
 from app.database import db
 from app.services.fact_checker_service import AIServiceUnavailable, _call_groq
 from app.services.task_queue import IN_PROGRESS_STATUSES, UPLOADS_ONLY
-from app.utils.file_utils import extract_document
+from app.utils.file_utils import UnreadableDocument, extract_document_bounded
 from app.utils.text_utils import as_data
 
 logger = logging.getLogger(__name__)
@@ -44,14 +44,6 @@ def content_matches_extension(ext: str, content: bytes) -> bool:
     if ext == "txt":
         return b"\x00" not in content[:4096]
     return content.startswith(_MAGIC.get(ext, (b"\x00\x00invalid",)))
-
-
-def extract_pages(filename: str, content: bytes) -> list[str]:
-    """Visible text per page for PDFs (so a letter page can be split off), else one 'page'.
-
-    Hidden text is left out, as for resumes. Raises UnreadableDocument for a scanned PDF.
-    """
-    return extract_document(filename, content).pages
 
 
 # ── Classification ─────────────────────────────────────────────────────────
@@ -242,16 +234,22 @@ async def prepare_upload(task: dict, path: str) -> dict:
     """Classify one uploaded document before it is parsed as a resume.
 
     Returns {"kind": "cover_letter"} when the task is now a pending letter (the caller deletes the file),
-    else {"kind": "resume", "resume_text": str|None, "letter_text": str|None} where the
-    texts are set only when a combined letter+resume PDF was split.
-    Any failure here falls back to the normal resume path.
+    else {"kind": "resume", "resume_text": str|None, "letter_text": str|None, "extracted": ...} where the
+    texts are set only when a combined letter+resume PDF was split, and "extracted" is the file's
+    Extracted text, or the TimeoutError/UnreadableDocument that ended reading it, so the resume
+    path doesn't read the file a second time (None when reading wasn't attempted).
+    Any other failure here falls back to the normal resume path.
     """
-    resume = {"kind": "resume", "resume_text": None, "letter_text": None}
+    resume = {"kind": "resume", "resume_text": None, "letter_text": None, "extracted": None}
     filename = task.get("original_filename") or task["filename"]
     try:
         content = await asyncio.to_thread(_read_bytes, path)
-        pages = await asyncio.wait_for(asyncio.to_thread(extract_pages, task["filename"], content),
-                                       TEXT_EXTRACT_TIMEOUT_SECONDS)
+        try:
+            extracted = await extract_document_bounded(task["filename"], content, TEXT_EXTRACT_TIMEOUT_SECONDS)
+        except (TimeoutError, UnreadableDocument) as e:
+            return {**resume, "extracted": e}
+        resume["extracted"] = extracted
+        pages = extracted.pages
         text = "\n".join(pages)
         if not text.strip():
             return resume

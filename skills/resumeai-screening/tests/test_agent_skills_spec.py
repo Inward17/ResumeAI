@@ -52,7 +52,7 @@ class SpecTest(unittest.TestCase):
         if "metadata" in self.meta:
             self.assertIsInstance(self.meta["metadata"], dict)
         if "license" in self.meta:
-            with open(os.path.join(SKILL, "..", "..", "LICENSE"), encoding="utf-8") as fh:
+            with open(os.path.join(SKILL, "LICENSE"), encoding="utf-8") as fh:
                 self.assertIn(self.meta["license"], fh.readline())
 
     def test_body_size(self):

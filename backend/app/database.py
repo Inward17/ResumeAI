@@ -99,6 +99,7 @@ _INDEXES = [
     ("usage_quotas", [("expires_at", ASCENDING)], {"expireAfterSeconds": 0}),
     ("oauth_states", [("expires_at", ASCENDING)], {"expireAfterSeconds": 0}),
     ("rate_limits", [("expires_at", ASCENDING)], {"expireAfterSeconds": 0}),
+    ("invite_email_locks", [("expires_at", ASCENDING)], {"expireAfterSeconds": 0}),
     ("upload_files", [("expires_at", ASCENDING)], {"expireAfterSeconds": 0}),
     ("provider_keys", [("org_id", ASCENDING), ("provider", ASCENDING)], {"unique": True}),
     ("user_connections", [("uid", ASCENDING), ("org_id", ASCENDING), ("provider", ASCENDING)], {"unique": True}),

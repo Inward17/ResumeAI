@@ -1,0 +1,48 @@
+ResumeAI (HireCert)
+Copyright 2025-2026 Sarthak Kotkar (github.com/Inward17) and the ResumeAI contributors
+
+This product includes software developed as part of the ResumeAI project:
+https://github.com/Inward17/ResumeAI
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Attribution
+-----------
+Under section 4(d) of the Apache License, any distribution of this software
+or of a work based on it must keep this NOTICE file (or its text) with it.
+If you build an application or service on ResumeAI, please also credit the
+project where you list third-party software, for example:
+
+    Built on ResumeAI by Sarthak Kotkar - https://github.com/Inward17/ResumeAI
+
+Code contributed before the switch to Apache 2.0 was published under the
+MIT License. Its notice is kept here, as the MIT License requires:
+
+    MIT License
+
+    Copyright (c) 2025 ResumeAI contributors
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+
+The skills/resumeai-screening folder stays under the MIT License (see its
+LICENSE file).
+
+"ResumeAI" and "HireCert" are names of this project. The Apache License does
+not grant permission to use them (section 6) except to describe where the
+software came from.

@@ -126,4 +126,10 @@ docs/                    Architecture, setup guides, reports
 
 ## License
 
-[MIT](LICENSE)
+[Apache License 2.0](LICENSE). Copyright 2025-2026 Sarthak Kotkar and the ResumeAI contributors.
+
+If you use or redistribute ResumeAI, keep the [NOTICE](NOTICE) file with it (Apache 2.0, section 4(d)) and please credit the project:
+
+> Built on [ResumeAI](https://github.com/Inward17/ResumeAI) by Sarthak Kotkar
+
+The names ResumeAI and HireCert are not licensed for use beyond saying where the software came from. Contributors sign the [CLA](CLA.md). The `skills/resumeai-screening` folder is MIT-licensed.

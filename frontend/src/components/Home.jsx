@@ -1,6 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, CalendarClock, Globe, MessageSquareText, PenLine, Pause, Play } from 'lucide-react';
+import { ArrowRight, CalendarClock, Globe, MessageSquareText, PenLine } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import { useReveal } from '../hooks/useReveal';
 import HireCertLogo, { HireCertMark } from './brand/HireCertLogo';
@@ -46,10 +46,10 @@ const SIGNALS = [
 
 // Real product facts only
 const STATS = [
-  { n: 3, label: 'Verification sources', text: 'GitHub, LinkedIn and the web' },
+  { n: 13, label: 'Evidence sources', text: 'GitHub, LinkedIn, the web and 10 profile sites' },
   { n: 5, label: 'Team roles', text: 'Owner to interviewer' },
   { n: 3, label: 'Resume formats', text: 'PDF, DOCX and TXT' },
-  { n: 2, label: 'Calendar providers', text: 'Google and Microsoft' },
+  { n: 3, label: 'Integrations', text: 'Google, Microsoft and Slack' },
 ];
 
 const STEPS = [
@@ -179,17 +179,11 @@ const Header = ({ user, loading }) => {
   );
 };
 
-const Hero = ({ user, loading, paused }) => {
+const Hero = ({ user, loading }) => {
   const parallaxRef = useParallax();
   return (
     <section aria-labelledby="hero-title" className="hc-a hc-grain">
       <Frame className="flex min-h-[calc(100svh-4rem-3.5rem)] flex-col">
-        <div className="grid grid-cols-2 border-b border-hc-fg/15 md:grid-cols-3">
-          <Label className="px-4 py-3 md:px-8">Certified hiring</Label>
-          <Label className="hidden border-l border-hc-fg/15 px-8 py-3 md:block">Evidence-based resume screening</Label>
-          <Label className="border-l border-hc-fg/15 px-4 py-3 text-right md:px-8">Open source</Label>
-        </div>
-
         <div className="grid flex-1 lg:grid-cols-12">
           <div className="flex flex-col justify-between gap-10 px-4 pb-10 pt-10 md:px-8 lg:col-span-7 lg:pb-12 lg:pt-14">
             <h1 id="hero-title" className="font-display text-[clamp(3rem,14vw,9rem)] font-normal uppercase leading-[0.88] tracking-[-0.025em] lg:text-[min(8vw,7.5rem)]">
@@ -211,7 +205,7 @@ const Hero = ({ user, loading, paused }) => {
             className="relative flex items-center justify-center overflow-hidden border-t border-hc-fg/15 px-4 py-8 md:px-8 lg:col-span-5 lg:border-l lg:border-t-0 lg:px-6">
             <div className="hc-par-y relative w-full max-w-[600px]" style={{ '--s': 0.06 }}>
               <div className="hc-par" style={{ '--d': -10 }}>
-                <HeroScan paused={paused} />
+                <HeroScan />
               </div>
             </div>
           </figure>
@@ -221,8 +215,8 @@ const Hero = ({ user, loading, paused }) => {
   );
 };
 
-// Slow strip of what gets checked; the button pauses every looping animation on the page
-const Marquee = ({ paused, onToggle }) => {
+// Slow strip of what gets checked
+const Marquee = () => {
   const items = (hidden) => (
     <ul className={cn('flex shrink-0', hidden && 'hc-marquee-dup')} aria-hidden={hidden || undefined} aria-label={hidden ? undefined : 'What HireCert checks'}>
       {SIGNALS.map((s) => (
@@ -237,12 +231,6 @@ const Marquee = ({ paused, onToggle }) => {
       <div className="flex min-w-0 flex-1 items-center overflow-hidden">
         <div className="hc-marquee">{items(false)}{items(true)}</div>
       </div>
-      <button type="button" onClick={onToggle} aria-pressed={paused}
-        className="flex shrink-0 items-center gap-2 border-l border-hc-fg/15 px-4 text-[0.65rem] font-medium uppercase tracking-[0.16em] text-hc-muted hover:text-hc-fg motion-reduce:hidden">
-        {paused ? <Play className="h-3.5 w-3.5" aria-hidden="true" /> : <Pause className="h-3.5 w-3.5" aria-hidden="true" />}
-        <span className="hidden sm:inline">{paused ? 'Play' : 'Pause'} motion</span>
-        <span className="sr-only sm:hidden">Pause motion</span>
-      </button>
     </div>
   );
 };
@@ -495,11 +483,10 @@ const Home = () => {
   const { user, loading } = useAuth();
   const countRef = useCountUp();
   const wordmarkRef = useReveal();
-  const [paused, setPaused] = useState(false);
   useLandingHead();
 
   return (
-    <div ref={countRef} className={cn('hc-a min-h-[100dvh] overflow-x-clip font-sans', paused && 'hc-paused')}>
+    <div ref={countRef} className="hc-a min-h-[100dvh] overflow-x-clip font-sans">
       <a href="#main" className="sr-only z-50 bg-hc-fg px-4 py-2 text-sm text-hc-bg focus:not-sr-only focus:fixed focus:left-3 focus:top-3">
         Skip to content
       </a>
@@ -507,8 +494,8 @@ const Home = () => {
       <Header user={user} loading={loading} />
 
       <main id="main" tabIndex={-1} className="outline-none">
-        <Hero user={user} loading={loading} paused={paused} />
-        <Marquee paused={paused} onToggle={() => setPaused((p) => !p)} />
+        <Hero user={user} loading={loading} />
+        <Marquee />
         <Problem />
         <Inside />
         <How />

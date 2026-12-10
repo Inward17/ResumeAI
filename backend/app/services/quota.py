@@ -25,6 +25,8 @@ QUOTAS = {
     "ai_call": ("QUOTA_AI_CALLS_PER_DAY", 300, "AI calls"),
     # Verify / Retry on one candidate (verification at upload is covered by the upload quota)
     "verification": ("QUOTA_VERIFICATIONS_PER_DAY", 300, "verification runs"),
+    # Emails sent with the server's (or workspace's) Composio mail account: invites, interview emails
+    "email": ("QUOTA_EMAILS_PER_DAY", 30, "emails sent"),
 }
 
 
@@ -45,8 +47,9 @@ def require_verified_email(user) -> None:
 
     Workspace API keys (``user.org_id`` set) pass: only verified owners/admins can create them.
     AUTH_DISABLED's dev user and Google sign-ins carry email_verified=True.
+    ``None`` means no signed-in person (a public page acting for the workspace).
     """
-    if user.org_id is None and not user.email_verified:
+    if user is not None and user.org_id is None and not user.email_verified:
         raise HTTPException(403, VERIFY_EMAIL_DETAIL)
 
 
@@ -54,6 +57,7 @@ async def use_quota(org_id: str, kind: str, amount: int = 1, feature: str = None
     """Count ``amount`` against the workspace's limit for today (UTC); 429 if it would go over.
 
     ``user`` is the caller; an unverified email gets 403 before anything is counted.
+    Pass ``user=None`` only for work started from a public page (no signed-in person).
     ``feature`` (e.g. "fact_checker") is also counted in the same daily doc, for usage by feature.
     """
     require_verified_email(user)
