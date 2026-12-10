@@ -16,8 +16,15 @@ from app.database import db
 from app.services import audit
 
 HISTORY_LIMIT = 50
-# Blind screening (services/blind.py): the first move to one of these records the identity reveal
+# Blind screening (services/blind.py): a person's first move to one of these records the identity reveal
 REVEAL_STATUSES = {"interview", "offer", "hired"}
+
+
+def reveals_identity(actor) -> bool:
+    """Only a person signed in to the app can reveal a masked candidate. API keys (MCP included)
+    and automatic moves ("system", e.g. a candidate booking through a scheduling link) can't:
+    the candidate stays masked until a person moves or reveals them."""
+    return not isinstance(actor, str) and actor is not None and getattr(actor, "provider", None) != "api_key"
 
 
 def history_entry(status: str, by: str | None, at: datetime | None = None, source: str = "system") -> dict:
@@ -46,7 +53,7 @@ async def set_status(job_id: str, candidate_id: str, status: str, actor, *, sour
         projection={"status": 1, "updated_at": 1, "application_date": 1, "status_history": 1},
     )
     if before:
-        if status.strip().lower() in REVEAL_STATUSES:
+        if status.strip().lower() in REVEAL_STATUSES and reveals_identity(actor):
             await db.applications.update_one(
                 {"_id": before["_id"], "identity_revealed": None},
                 {"$set": {"identity_revealed": {"by": by, "at": now, "reason": f"Moved to {status}"}}})

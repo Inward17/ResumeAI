@@ -1,6 +1,6 @@
 """
 Blind screening (app/services/blind.py): identity masked server-side in every candidate surface
-until a reveal is recorded (owner/admin "Reveal identity", or the first move to Interview); scores unchanged.
+until a reveal is recorded (owner/admin "Reveal identity", or a person's first move to Interview); scores unchanged.
 """
 from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, patch
@@ -222,6 +222,35 @@ class TestRevealAndSettings:
         app.dependency_overrides.pop(get_current_user, None)
         r = await client.post(f"/api/v1/jobs/{job_id}/candidates/cand-1/reveal", headers={"Authorization": f"Bearer {key}"})
         assert r.status_code == 403
+
+    async def test_api_key_and_mcp_moves_do_not_reveal(self, client, mock_db, test_user):
+        """Automated clients may move the stage, but only a person's move reveals the candidate."""
+        _, job_id = await _setup(client, mock_db)
+        key = (await client.post("/api/org/api-keys", json={"name": "k"})).json()["key"]
+        path = f"/api/v1/jobs/{job_id}/candidates/cand-1/status"
+        from app.main import app
+        from app.auth import get_current_user
+        app.dependency_overrides.pop(get_current_user, None)
+        r = await client.put(path, json={"status": "Interview"}, headers={"Authorization": f"Bearer {key}"})
+        assert r.status_code == 200
+        async with _serving():
+            await _call(client, key, "update_candidate_status", job_id=job_id, candidate_id="cand-1", status="Offer")
+        app_doc = await mock_db.applications.find_one({"job_id": job_id, "candidate_id": "cand-1"})
+        assert app_doc["status"] == "Offer" and not app_doc.get("identity_revealed")
+        _sign_in_as(test_user)
+        _, row = await _row(client, job_id)
+        assert row["identity_hidden"] is True and not leaks(row)
+        # A person's next move is the recorded reveal
+        assert (await client.put(path, json={"status": "Hired"})).status_code == 200
+        _, row = await _row(client, job_id)
+        assert row["name"] == NAME and row["identity_revealed"]["reason"] == "Moved to Hired"
+
+    def test_only_a_person_reveals(self, test_user):
+        from types import SimpleNamespace
+        from app.services.status_history import reveals_identity
+        assert reveals_identity(test_user)
+        assert not reveals_identity("system") and not reveals_identity(None)
+        assert not reveals_identity(SimpleNamespace(uid="key-1", provider="api_key", via="mcp"))
 
 
 class TestOtherSurfaces:
