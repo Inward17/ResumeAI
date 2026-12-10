@@ -155,7 +155,7 @@ const Hero = ({ user, loading }) => {
   return (
     <section aria-labelledby="hero-title" className="hc-a hc-grain">
       <Frame className="flex min-h-[calc(100svh-4rem-3.5rem)] flex-col">
-        <div className="border-b border-hc-fg/15 px-4 py-3 md:px-8">
+        <div className="border-b border-hc-fg/15 px-4 py-3 text-center md:px-8">
           <Label>Certified hiring · Evidence-based resume screening</Label>
         </div>
 
