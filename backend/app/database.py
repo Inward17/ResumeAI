@@ -90,6 +90,9 @@ _INDEXES = [
     # One "Try a sample pipeline" job per workspace (app/routes/onboarding_routes.py)
     ("jobs", [("org_id", ASCENDING)], {"unique": True, "partialFilterExpression": {"is_sample": True},
                                        "name": "one_sample_job_per_org"}),
+    # One personal workspace per user, even when the first requests arrive together (app.org.ensure_org)
+    ("orgs", [("personal_owner_uid", ASCENDING)], {"unique": True, "name": "one_personal_org_per_user",
+                                                   "partialFilterExpression": {"personal_owner_uid": {"$exists": True}}}),
     ("org_members", [("org_id", ASCENDING), ("uid", ASCENDING)], {"unique": True}),
     ("org_members", [("uid", ASCENDING)], {}),
     ("invites", [("token", ASCENDING)], {"unique": True}),
