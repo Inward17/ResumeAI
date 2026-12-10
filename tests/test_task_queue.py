@@ -317,3 +317,31 @@ class TestBulkUploadEndToEnd:
         assert len(resp.json()["candidates"]) == 100
         progress = (await client.get(f"/api/v1/jobs/{owned_job_id}/tasks")).json()["counts"]
         assert progress["done"] == 100 and progress["queued"] == 0
+
+
+class TestClaimFencing:
+    async def test_stale_worker_writes_are_ignored_after_reclaim(self, mock_db):
+        await _insert_task(mock_db, "t1")
+        old, new = tq.TaskQueue(), tq.TaskQueue()
+        first = await old._claim()
+        await mock_db.tasks.update_one({"task_id": "t1"}, {"$set": {"status": "queued"}, "$unset": {"worker_id": ""}})
+        second = await new._claim()
+        assert first["claim_id"] != second["claim_id"]
+
+        async def stale_handler(task):
+            await mock_db.tasks.update_one(tq.claimed("t1"), {"$set": {"status": "done"}})
+            assert not await tq.claim_held("t1")
+            raise RuntimeError("late crash")
+        old._handler, old._slots = stale_handler, asyncio.Semaphore(0)
+        await old._run(first)
+        doc = await mock_db.tasks.find_one({"task_id": "t1"})
+        assert doc["status"] == "processing" and doc["claim_id"] == second["claim_id"] and "error" not in doc
+
+    async def test_same_worker_reclaiming_does_not_match_its_old_claim(self, mock_db):
+        await _insert_task(mock_db, "t1")
+        queue = tq.TaskQueue()
+        first = await queue._claim()
+        await mock_db.tasks.update_one({"task_id": "t1"}, {"$set": {"status": "queued"}})
+        assert await queue._claim()
+        tq._current_claim.set(("t1", {"worker_id": queue.worker_id, "claim_id": first["claim_id"]}))
+        assert not await tq.claim_held("t1")
