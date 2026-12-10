@@ -18,7 +18,7 @@ FastAPI backend (backend/app/main.py)
    └─ External APIs ........... Gemini, Groq, GitHub, Firecrawl, Apify, DuckDuckGo, Composio
 ```
 
-Any number of API and worker processes can share one database: no state that matters lives in process memory or on local disk. Uploads are in `upload_files` until processed, tasks are claimed atomically with heartbeats (a clean shutdown re-queues its tasks at once; a crashed process's tasks are re-queued after `TASK_STALE_SECONDS`; each claim has a `claim_id`, and a worker's task updates only apply while it still holds its claim, so a slow worker whose task was re-queued can't overwrite the newer run or save its result), rate limits are counters in `rate_limits`, workspace provider keys are read per request, and project reviews keep their progress on the candidate.
+Any number of API and worker processes can share one database: no state that matters lives in process memory or on local disk. Uploads are in `upload_files` until processed, tasks are claimed atomically with heartbeats (a clean shutdown re-queues its tasks at once; a crashed process's tasks are re-queued after `TASK_STALE_SECONDS`; each claim has a `claim_id`, and a worker's task updates only apply while it still holds its claim, so a slow worker whose task was re-queued can't overwrite the newer run or save its result; verification results carry the start of the run that made them (`runStartedAt`) and are only replaced by a run that started later), rate limits are counters in `rate_limits`, workspace provider keys are read per request, and project reviews keep their progress on the candidate.
 
 ## Request flow: screening a batch of resumes
 

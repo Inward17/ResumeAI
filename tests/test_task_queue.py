@@ -343,5 +343,58 @@ class TestClaimFencing:
         first = await queue._claim()
         await mock_db.tasks.update_one({"task_id": "t1"}, {"$set": {"status": "queued"}})
         assert await queue._claim()
-        tq._current_claim.set(("t1", {"worker_id": queue.worker_id, "claim_id": first["claim_id"]}))
+        tq._current_claim.set(("t1", {"worker_id": queue.worker_id, "claim_id": first["claim_id"]}, first["started_at"]))
         assert await tq.claim_taken("t1")
+
+
+class TestVerificationResultFencing:
+    """An older run finishing last can't replace a newer run's verification result."""
+
+    @staticmethod
+    def _result(score):
+        from app.models.verification_data_model import MatchScoreModel, VerificationDataModel
+        return VerificationDataModel(candidateId="cand-1", matchScore=MatchScoreModel(overallCredibility=score))
+
+    @staticmethod
+    async def _stored(mock_db):
+        return (await mock_db.verification_data.find_one({"candidateId": "cand-1"}))["matchScore"]["overallCredibility"]
+
+    async def test_older_run_finishing_last_does_not_overwrite(self, mock_db):
+        from app.services.unified_verification import unified_verification_service as svc
+        # Two runs for one person (e.g. an upload and a Verify click), the upload claimed first
+        await _insert_task(mock_db, "upload-1")
+        old_queue, new_queue = tq.TaskQueue(), tq.TaskQueue()
+        old = await old_queue._claim()
+        await _insert_task(mock_db, "verify:cand-1")
+        new = await new_queue._claim()
+        await mock_db.tasks.update_one({"task_id": "verify:cand-1"},
+                                       {"$set": {"started_at": old["started_at"] + timedelta(seconds=5)}})
+        new = await mock_db.tasks.find_one({"task_id": "verify:cand-1"})
+
+        tq._current_claim.set(("verify:cand-1", {"worker_id": new_queue.worker_id, "claim_id": new["claim_id"]},
+                               new["started_at"]))
+        await svc._persist_to_db(self._result(80))
+        tq._current_claim.set(("upload-1", {"worker_id": old_queue.worker_id, "claim_id": old["claim_id"]},
+                               old["started_at"]))
+        await svc._persist_to_db(self._result(40))
+        assert await self._stored(mock_db) == 80
+        assert await mock_db.verification_data.count_documents({}) == 1
+
+    async def test_run_whose_claim_was_taken_saves_nothing(self, mock_db):
+        from app.services.unified_verification import unified_verification_service as svc
+        await _insert_task(mock_db, "t1")
+        old_queue = tq.TaskQueue()
+        old = await old_queue._claim()
+        await mock_db.tasks.update_one({"task_id": "t1"}, {"$set": {"status": "queued"}, "$unset": {"worker_id": ""}})
+        assert await tq.TaskQueue()._claim()
+        tq._current_claim.set(("t1", {"worker_id": old_queue.worker_id, "claim_id": old["claim_id"]}, old["started_at"]))
+        await svc._persist_to_db(self._result(40))
+        assert await mock_db.verification_data.count_documents({}) == 0
+
+    async def test_newer_run_replaces_older_and_legacy_results(self, mock_db):
+        from app.services.unified_verification import unified_verification_service as svc
+        await mock_db.verification_data.insert_one({"candidateId": "cand-1", "matchScore": {"overallCredibility": 10}})
+        await svc._persist_to_db(self._result(50))  # outside the queue: stamped now
+        assert await self._stored(mock_db) == 50
+        await svc._persist_to_db(self._result(60))
+        assert await self._stored(mock_db) == 60
