@@ -94,3 +94,67 @@ async def test_verify_run_finishing_after_job_delete_leaves_no_results(client, m
         await resume.process_verify_task(task)
     assert await mock_db.verification_data.count_documents({}) == 0
     assert await mock_db.candidates.count_documents({}) == 0
+
+
+async def test_interrupted_job_delete_is_finished_by_a_retry(client, mock_db, resumes_dir):
+    """The cleanup is recorded before the job goes: a retry after a failure part-way finishes it."""
+    from unittest.mock import patch
+    from app.routes import job_routes
+
+    org_id = await _org(client, mock_db)
+    job = await create_owned_job(mock_db, org_id=org_id)
+    for cid in ("c1", "c2"):
+        await add_candidate(mock_db, job, cid, org_id=org_id, files_dir=resumes_dir)
+
+    real = job_routes.purge_unused_candidate
+    calls = []
+
+    async def fail_once(*args, **kwargs):
+        calls.append(args[0])
+        if len(calls) == 2:
+            raise RuntimeError("database went away")
+        return await real(*args, **kwargs)
+
+    with patch.object(job_routes, "purge_unused_candidate", fail_once):
+        try:
+            failed = (await client.delete(f"/api/jobs/{job}")).status_code
+        except RuntimeError:
+            failed = 500
+    assert failed == 500
+    # The job is gone and one candidate is left, but the cleanup is still on record
+    assert await mock_db.jobs.count_documents({}) == 0
+    assert await mock_db.candidates.count_documents({}) == 1
+    assert await mock_db.job_cleanups.count_documents({"job_id": job}) == 1
+
+    assert (await client.delete(f"/api/jobs/{job}")).status_code == 200
+    for coll in ("candidates", "verification_data", "applications", "tasks", "job_cleanups"):
+        assert await mock_db[coll].count_documents({}) == 0, coll
+    assert os.listdir(resumes_dir) == []
+    # Finished: nothing left to resume
+    assert (await client.delete(f"/api/jobs/{job}")).status_code == 404
+
+
+async def test_unfinished_cleanup_is_not_reachable_from_another_workspace(client, mock_db):
+    await _org(client, mock_db)
+    await mock_db.job_cleanups.insert_one({"job_id": "65a000000000000000000001", "org_id": "other-org",
+                                           "candidate_ids": []})
+    assert (await client.delete("/api/jobs/65a000000000000000000001")).status_code == 404
+    assert await mock_db.job_cleanups.count_documents({}) == 1
+
+
+async def test_script_finishes_unfinished_job_deletions(client, mock_db):
+    from app.routes import job_routes
+
+    org_id = await _org(client, mock_db)
+    job = await create_owned_job(mock_db, org_id=org_id)
+    await add_candidate(mock_db, job, "c1", org_id=org_id)
+    # A deletion that stopped right after the job document went
+    await job_routes.start_job_cleanup(job, {"org_id": org_id, "job_title": "x"})
+    await mock_db.jobs.delete_many({})
+
+    lines = []
+    dry = await purge_orphans(mock_db, org_id=org_id, log=lines.append)
+    assert dry["unfinished_jobs"] == [job] and await mock_db.candidates.count_documents({}) == 1
+    await purge_orphans(mock_db, org_id=org_id, apply=True, log=lines.append)
+    for coll in ("candidates", "applications", "job_cleanups"):
+        assert await mock_db[coll].count_documents({}) == 0, coll

@@ -6,6 +6,7 @@ candidate records, resume files and verification data of people who were in no o
 Nothing in the app can open, remove or expire those records, so this finds them and purges
 them with the same purge as removing a candidate (app.routes.resume.purge_unused_candidate).
 A candidate with any application, or a resume still being screened, is left alone.
+Job deletions that stopped part-way (left in ``job_cleanups``) are finished first.
 
 Dry run by default; prints counts per workspace and candidate ids only (no personal data).
 Safe to re-run.
@@ -22,6 +23,13 @@ from collections import Counter
 
 async def purge_orphans(db, org_id: str | None = None, apply: bool = False, log=print) -> dict:
     query = {"org_id": org_id} if org_id else {}
+    unfinished = [c["job_id"] async for c in db.job_cleanups.find(query, {"job_id": 1})]
+    if unfinished:
+        log(f"{len(unfinished)} job deletion(s) not finished: {', '.join(unfinished)}")
+        if apply:
+            from app.routes.job_routes import finish_job_cleanup
+            for job_id in unfinished:
+                await finish_job_cleanup(job_id)
     per_org = Counter()
     found, purged = [], 0
     async for cand in db.candidates.find(query, {"candidate_id": 1, "org_id": 1}):
@@ -38,7 +46,7 @@ async def purge_orphans(db, org_id: str | None = None, apply: bool = False, log=
         log(f"  {org}: {n}")
     log(f"{len(found)} candidate(s) in no job: {', '.join(found)}")
     log(f"Done: {purged} of {len(found)} purged" if apply else "Dry run: nothing changed. Re-run with --apply to purge.")
-    return {"found": found, "purged": purged, "per_workspace": dict(per_org)}
+    return {"found": found, "purged": purged, "per_workspace": dict(per_org), "unfinished_jobs": unfinished}
 
 
 async def main(args):

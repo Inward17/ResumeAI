@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import List, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
+from pymongo.errors import DuplicateKeyError
 
 from app.auth import AuthUser, get_current_user, require_job_action, visible_job
 from app.database import db
@@ -240,19 +241,65 @@ async def set_job_team(job_id: str, body: TeamUpdate, job: dict = Depends(requir
     return (await _with_candidate_counts([job_helper({**job, "team_uids": uids})]))[0]
 
 
-@router.delete("/{job_id}")
-async def delete_job(job_id: str, job: dict = Depends(require_job_action("job.delete")),
-                     user: AuthUser = Depends(get_current_user)):
-    """Delete a job posting"""
-    reject_api_key(user)  # erases the job's whole pipeline: a signed-in person, not an integration
-    result = await db.jobs.delete_one({"_id": job["_id"]})
+async def _job_to_delete(job_id: str, user: AuthUser = Depends(get_current_user)) -> dict:
+    """The job to delete; or, once the job document is gone, its unfinished cleanup so a retry can finish it."""
+    try:
+        return await require_job_action("job.delete")(job_id, user)
+    except HTTPException as e:
+        if e.status_code != 404:
+            raise
+        acc = await access(user)
+        left = await db.job_cleanups.find_one({"job_id": job_id, "org_id": acc["org_id"]})
+        if not left:
+            raise
+        require_action(acc, "job.delete")
+        return {"_id": None, "org_id": left["org_id"], "job_title": left.get("job_title")}
 
-    if result.deleted_count == 0:
-        raise HTTPException(status_code=404, detail="Job not found")
+
+@router.delete("/{job_id}")
+async def delete_job(job_id: str, job: dict = Depends(_job_to_delete),
+                     user: AuthUser = Depends(get_current_user)):
+    """Delete a job posting with its pipeline, and purge candidates who are in no other job.
+
+    The cleanup is recorded in ``job_cleanups`` before the job document goes, so if it stops
+    part-way, calling this again (or scripts/purge_orphan_candidates.py --apply) finishes it.
+    """
+    reject_api_key(user)  # erases the job's whole pipeline: a signed-in person, not an integration
+    if job["_id"] is not None:
+        await start_job_cleanup(job_id, job)
+        # The job goes first, so workers stop saving to it (_create_application raises JobDeleted)
+        await db.jobs.delete_one({"_id": job["_id"]})
+    purged = await finish_job_cleanup(job_id)
+    await audit.record(user, "job.deleted", job.get("org_id"), target={"job_id": job_id},
+                       details={"job_title": job.get("job_title"), "candidates_purged": purged})
+
+    return {"message": "Job deleted successfully"}
+
+
+async def start_job_cleanup(job_id: str, job: dict) -> None:
+    """Record what deleting the job must clean up, before anything is deleted."""
+    update = {"$setOnInsert": {"org_id": job.get("org_id"), "job_title": job.get("job_title"),
+                               "started_at": datetime.utcnow()},
+              "$addToSet": {"candidate_ids": {"$each": await db.applications.distinct("candidate_id", {"job_id": job_id})}}}
+    try:
+        await db.job_cleanups.update_one({"job_id": job_id}, update, upsert=True)
+    except DuplicateKeyError:  # a second delete of the same job inserted it first
+        await db.job_cleanups.update_one({"job_id": job_id}, update)
+
+
+async def finish_job_cleanup(job_id: str) -> int:
+    """Remove a deleted job's pipeline and purge its candidates who are in no other job.
+
+    Every step can run again, so an interrupted cleanup is finished by running this again.
+    The record is removed only at the end. Returns how many candidates were purged.
+    """
+    # Applications saved after the record was made are added before they are deleted
+    late = await db.applications.distinct("candidate_id", {"job_id": job_id})
+    if late:
+        await db.job_cleanups.update_one({"job_id": job_id}, {"$addToSet": {"candidate_ids": {"$each": late}}})
+    cleanup = await db.job_cleanups.find_one({"job_id": job_id}) or {}
 
     # Drop the job's pipeline and stop screening resumes still waiting in the queue.
-    # Candidates still in another job's pipeline stay; the rest are purged below.
-    candidate_ids = await db.applications.distinct("candidate_id", {"job_id": job_id})
     await db.applications.delete_many({"job_id": job_id})
     await db.evaluations.delete_many({"job_id": job_id})
     await db.scorecards.delete_many({"job_id": job_id})
@@ -269,12 +316,10 @@ async def delete_job(job_id: str, job: dict = Depends(require_job_action("job.de
     # removing a candidate), so nothing is left that no job, removal or retention can reach.
     # ponytail: a few queries per candidate; batch them if jobs get very large.
     purged = 0
-    for candidate_id in candidate_ids:
-        purged += (await purge_unused_candidate(candidate_id, job.get("org_id"), True))[0]
-    await audit.record(user, "job.deleted", job.get("org_id"), target={"job_id": job_id},
-                       details={"job_title": job.get("job_title"), "candidates_purged": purged})
-
-    return {"message": "Job deleted successfully"}
+    for candidate_id in cleanup.get("candidate_ids") or []:
+        purged += (await purge_unused_candidate(candidate_id, cleanup.get("org_id"), True))[0]
+    await db.job_cleanups.delete_many({"job_id": job_id})
+    return purged
 
 
 @router.put("/{job_id}/blind-screening", response_model=JobResponse)
