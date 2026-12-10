@@ -68,9 +68,9 @@ const Label = ({ as: Tag = 'p', children, className, ...props }) => (
   <Tag className={cn('text-[0.7rem] font-medium uppercase tracking-[0.18em] text-hc-muted', className)} {...props}>{children}</Tag>
 );
 
-// Centered page frame: full-width on phones, ~10-11% side breathing room on laptop/desktop (no side borders)
+// Centered page frame: full-width on phones, ~5-7% side breathing room on tablet/laptop (no side borders)
 const Frame = ({ className, children }) => (
-  <div className={cn('mx-auto w-full max-w-6xl md:w-[84%] lg:w-[78%]', className)}>{children}</div>
+  <div className={cn('mx-auto w-full max-w-[1280px] md:w-[90%] lg:w-[86%]', className)}>{children}</div>
 );
 
 // Section title that rises out of a mask when it scrolls into view
