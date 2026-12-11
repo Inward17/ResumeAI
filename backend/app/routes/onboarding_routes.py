@@ -123,8 +123,8 @@ async def _seed(job: dict, owner_uid: str, now) -> str:
 
 @router.delete("/sample")
 async def remove_sample(user: AuthUser = Depends(get_current_user)):
-    """Delete the sample job, its pipeline and its fictional candidates. Nothing else is touched;
-    resumes someone uploaded to the sample job keep their candidate record, like any deleted job's."""
+    """Delete the sample job, its pipeline and its fictional candidates. As for any deleted job,
+    a resume someone uploaded to it is purged unless that person is also in another job."""
     acc = await _caller(user)
     require_action(acc, "job.delete")
     job = await _sample_job(acc["org_id"])

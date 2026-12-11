@@ -69,7 +69,7 @@ class TestSamplePipeline:
         await mock_db.candidates.insert_one({"candidate_id": "real-1", "parsed": {}})
         await mock_db.verification_data.insert_one({"candidate_id": "real-1", "candidateId": "real-1"})
         job_id = (await client.post("/api/onboarding/sample")).json()["job_id"]
-        # A resume someone uploaded into the sample job keeps its candidate record
+        # A resume someone uploaded into the sample job only: purged like any deleted job's
         await mock_db.applications.insert_one({"job_id": job_id, "candidate_id": "uploaded", "status": "Under Review"})
         await mock_db.candidates.insert_one({"candidate_id": "uploaded", "parsed": {}})
 
@@ -78,7 +78,7 @@ class TestSamplePipeline:
         for coll in ("candidates", "applications", "verification_data"):
             assert await mock_db[coll].count_documents({"is_sample": True}) == 0
         assert await mock_db.applications.count_documents({"job_id": job_id}) == 0
-        assert await mock_db.candidates.find_one({"candidate_id": "uploaded"})
+        assert not await mock_db.candidates.find_one({"candidate_id": "uploaded"})
         assert await mock_db.applications.find_one({"candidate_id": "real-1"})
         assert await mock_db.candidates.find_one({"candidate_id": "real-1"})
         assert await mock_db.verification_data.find_one({"candidate_id": "real-1"})
