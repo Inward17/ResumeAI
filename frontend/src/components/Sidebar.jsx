@@ -10,11 +10,11 @@ import { IconButton } from './common';
 import { Avatar, AvatarImage, AvatarFallback } from './ui/avatar';
 
 export const NAV_ITEMS = [
-  { to: '/dashboard', label: 'Overview', Icon: LayoutDashboard },
-  { to: '/jobs', label: 'Jobs', Icon: Briefcase },
-  { to: '/interviews', label: 'Interviews', Icon: CalendarCheck },
-  { to: '/reports', label: 'Reports', Icon: BarChart3 },
-  { to: '/settings', label: 'Settings', Icon: Settings },
+  { to: '/dashboard', label: 'Overview', Icon: LayoutDashboard, tourId: 'overview' },
+  { to: '/jobs', label: 'Jobs', Icon: Briefcase, tourId: 'jobs' },
+  { to: '/interviews', label: 'Interviews', Icon: CalendarCheck, tourId: 'interviews' },
+  { to: '/reports', label: 'Reports', Icon: BarChart3, tourId: 'reports' },
+  { to: '/settings', label: 'Settings', Icon: Settings, tourId: 'settings' },
 ];
 
 const THEME_NEXT = { system: 'light', light: 'dark', dark: 'system' };
@@ -70,10 +70,11 @@ const Sidebar = () => {
 
         <nav className="flex-1 space-y-0.5 px-3 py-2" aria-label="Main navigation">
           <p className="truncate px-3 pb-2 text-[11px] font-medium uppercase tracking-[0.08em] text-ink-3" title={orgName || undefined}>{orgName || 'Workspace'}</p>
-          {NAV_ITEMS.map(({ to, label, Icon }) => (
+          {NAV_ITEMS.map(({ to, label, Icon, tourId }) => (
             <NavLink
               key={to}
               to={to}
+              data-tour={tourId}
               className={({ isActive }) => cn(
                 'flex items-center gap-3 rounded-md border px-3 py-[7px] text-sm transition-colors',
                 isActive ? 'border-line bg-surface font-medium text-ink shadow-[0_1px_2px_rgb(0_0_0/0.05)]' : 'border-transparent text-ink-2 hover:bg-subtle hover:text-ink',
@@ -112,10 +113,11 @@ const Sidebar = () => {
         className="relative z-40 flex w-full shrink-0 border-t border-line bg-canvas pb-[env(safe-area-inset-bottom)] md:hidden"
         aria-label="Main navigation"
       >
-        {NAV_ITEMS.map(({ to, label, Icon }) => (
+        {NAV_ITEMS.map(({ to, label, Icon, tourId }) => (
           <NavLink
             key={to}
             to={to}
+            data-tour={tourId}
             className={({ isActive }) => cn(
               'flex h-14 flex-1 flex-col items-center justify-center gap-1 text-[11px] font-medium transition-colors',
               isActive ? 'text-ink' : 'text-ink-3',

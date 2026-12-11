@@ -718,7 +718,7 @@ async def _run_unified_verification(candidate_id: str, job_id: str, task_id: str
     except CandidateRemoved:
         # The candidate was removed (and purged) while this resume was screened: don't keep
         # verification results this run wrote for them, and don't add them back to the job
-        await _drop_late_verification(candidate_id)
+        await _drop_verification(candidate_id)
         await db.tasks.update_one(
             claimed(task_id),
             {"$set": {"status": "failed", "completed_at": datetime.utcnow(),
@@ -749,17 +749,18 @@ async def _run_unified_verification(candidate_id: str, job_id: str, task_id: str
         )
 
 
+async def _drop_verification(candidate_id: str) -> int:
+    """Delete a candidate's verification results (purge, or results a run wrote after the purge)."""
+    return (await db.verification_data.delete_many(
+        {"$or": [{"candidateId": candidate_id}, {"candidate_id": candidate_id}]})).deleted_count
+
+
 class JobDeleted(Exception):
     """The job was deleted while its resume was being screened."""
 
 
 class CandidateRemoved(Exception):
     """The candidate was removed from every job (and purged) while a resume was being screened."""
-
-
-async def _drop_late_verification(candidate_id: str) -> None:
-    """Delete verification results a run wrote after its candidate was removed and purged."""
-    await db.verification_data.delete_many({"$or": [{"candidateId": candidate_id}, {"candidate_id": candidate_id}]})
 
 
 UNCHECKED_SCORE_NOTE = ("Not scored: the check for hidden text in this file couldn't run, so read the resume "
@@ -1045,8 +1046,10 @@ async def process_verify_task(task: dict):
         if await claim_taken(task["task_id"]):
             return  # taken over by a newer run, which saves the result
         if not await db.candidates.find_one({"candidate_id": candidate_id}, {"_id": 1}):
-            # Removed while it was being checked: don't keep the results this run wrote for them
-            await _drop_late_verification(candidate_id)
+            # Purged while the checks ran (their job was deleted or they were removed): the
+            # results this run just saved belong to no one, so they go too. Checked after the
+            # save, so whichever runs first, nothing is left behind.
+            await _drop_verification(candidate_id)
             error = "The candidate no longer exists."
         # Only applications with the resume version just checked: another version may list other profiles
         apps = await db.applications.find({"candidate_id": candidate_id}, {"job_id": 1, "resume": 1}).to_list(None)
@@ -1370,36 +1373,51 @@ async def _remove(org_id: str | None, job_id: str, candidate_id: str, pair: dict
     pending = await delete_task_files(tasks)
     removed["tasks"] = (await db.tasks.delete_many(tasks)).deleted_count
 
-    # Purge the person once no job holds them: only a candidate of this workspace (or one
-    # whose application we just removed), and not while another job is still screening them
+    purged, more, purge_pending = await purge_unused_candidate(candidate_id, org_id, bool(removed["applications"]))
+    removed["tasks"] += more.pop("tasks")
+    removed.update(more)
+    pending += purge_pending
+
+    if not any(removed.values()) and not pending:
+        raise HTTPException(404, "Candidate not found")
+    return removed, purged, pending, kept
+
+
+async def purge_unused_candidate(candidate_id: str, org_id: str | None, removed_application: bool) -> tuple:
+    """Purge a person once no job holds them: candidate record (resume, project reviews), resume
+    file, verification data (coding profiles, portfolios) and their remaining tasks (cover letters).
+
+    Only a candidate of this workspace (or one whose application the caller just removed), and
+    not while any job still has an application for them or is screening them. Applications under
+    a removal or booking lease still exist, so those candidates are left to that removal.
+    Used by candidate removal, job deletion and scripts/purge_orphan_candidates.py.
+    Returns (purged, removed counts, files pending cleanup).
+    """
+    removed = {"tasks": 0, "candidates": 0, "verification_data": 0}
     candidate = await db.candidates.find_one({"candidate_id": candidate_id}, {"org_id": 1, "filename": 1})
     purged = bool(
         candidate
-        and (removed["applications"] or candidate.get("org_id") == org_id)
+        and (removed_application or candidate.get("org_id") == org_id)
         and not await db.applications.find_one({"candidate_id": candidate_id}, {"_id": 1})
         and not await db.tasks.find_one(_tasks_of(candidate_id, status={"$in": _IN_FLIGHT}), {"_id": 1})
     )
-    removed.update(candidates=0, verification_data=0)
+    pending = 0
     if purged:
         if candidate.get("filename"):
             pending += await _delete_stored_uploads([candidate["filename"]])
         others = _tasks_of(candidate_id)  # finished tasks in jobs it was removed from earlier
         pending += await delete_task_files(others)
-        removed["tasks"] += (await db.tasks.delete_many(others)).deleted_count
+        removed["tasks"] = (await db.tasks.delete_many(others)).deleted_count
         removed["candidates"] = (await db.candidates.delete_many({"candidate_id": candidate_id})).deleted_count
-        removed["verification_data"] = (await db.verification_data.delete_many(
-            {"$or": [{"candidateId": candidate_id}, {"candidate_id": candidate_id}]})).deleted_count
-    elif removed["applications"]:
-        # Results for resume versions no remaining application has go with this application
+        removed["verification_data"] = await _drop_verification(candidate_id)
+    elif candidate and removed_application:
+        # Results for resume versions no remaining application has go with the removed application
         person = await db.candidates.find_one({"candidate_id": candidate_id})
         left = [app_resume.version(app_resume.overlay(person, a))
                 async for a in db.applications.find({"candidate_id": candidate_id}, {"resume": 1})]
         removed["verification_data"] = (await db.verification_data.delete_many(
             {**app_resume.of_candidate(candidate_id), "resumeVersion": {"$exists": True, "$nin": left}})).deleted_count
-
-    if not any(removed.values()) and not pending:
-        raise HTTPException(404, "Candidate not found")
-    return removed, purged, pending, kept
+    return purged, removed, pending
 
 
 VERIFY_PATH = "/{job_id}/candidates/{candidate_id}/verify"
