@@ -310,3 +310,31 @@ class TestDeletingMarker:
         for coll in ("applications", "evaluations", "scorecards", "interviews", "tasks", "candidates", "verification_data"):
             assert await mock_db[coll].count_documents({}) == 0, coll
         assert os.listdir(resumes_dir) == []
+
+    @pytest.mark.parametrize("route", ["org", "account"])
+    async def test_resumes_after_memberships_are_gone(self, client, mock_db, monkeypatch, route):
+        import mongomock_motor
+        org_id = await _org(client, mock_db)
+        name = (await client.get("/api/org")).json()["name"]
+        await create_owned_job(mock_db, org_id=org_id)
+        real = mongomock_motor.AsyncMongoMockCollection.delete_one
+        crashed = []
+
+        async def crash_once_on_org_record(self, *a, **k):
+            if self.name == "orgs" and not crashed:
+                crashed.append(True)
+                raise RuntimeError("worker died")
+            return await real(self, *a, **k)
+        monkeypatch.setattr(mongomock_motor.AsyncMongoMockCollection, "delete_one", crash_once_on_org_record)
+        with pytest.raises(RuntimeError):
+            await client.request("DELETE", "/api/org", json={"confirm": name})
+        # Interrupted between the last membership and the workspace record
+        assert await mock_db.org_members.count_documents({"org_id": org_id}) == 0
+        assert await mock_db.orgs.count_documents({}) == 1
+
+        if route == "org":
+            r = await client.request("DELETE", "/api/org", json={"confirm": name})
+        else:
+            r = await client.request("DELETE", "/api/auth/me", json={"confirm": "DELETE"})
+        assert r.status_code == 200, r.text
+        assert await mock_db.orgs.count_documents({"_id": __import__("bson").ObjectId(org_id)}) == 0

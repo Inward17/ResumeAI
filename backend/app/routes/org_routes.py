@@ -296,6 +296,11 @@ async def delete_org(body: ConfirmDelete, user: AuthUser = Depends(get_current_u
     """The owner deletes the workspace, typing its name to confirm. Permanent. Retrying resumes a
     deletion that stopped part-way."""
     reject_api_key(user)
+    # A deletion this person started resumes even after the final step removed their membership
+    pending = await db.orgs.find_one({"deleting.by": user.uid, "name": body.confirm.strip()}, {"_id": 1})
+    if pending:
+        await begin_workspace_deletion(str(pending["_id"]), user.uid)
+        return await erase_workspace(str(pending["_id"]))
     m = await membership(user, allow_deleting=True)
     if m["role"] != "owner":
         raise HTTPException(403, "Only the workspace owner can delete it")

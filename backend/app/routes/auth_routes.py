@@ -61,6 +61,9 @@ async def delete_me(body: ConfirmDelete, user: AuthUser = Depends(get_current_us
         raise HTTPException(400, 'Type DELETE to confirm')
     members = [m async for m in db.org_members.find({"uid": user.uid})]  # every one, however many
     owned = [m["org_id"] for m in members if m["role"] == "owner"]
+    # Workspaces whose deletion they started and that stopped after their membership went
+    owned += [str(o["_id"]) async for o in db.orgs.find({"deleting.by": user.uid}, {"_id": 1})
+              if str(o["_id"]) not in owned]
     # Check everything before changing anything
     fenced = []
     try:
