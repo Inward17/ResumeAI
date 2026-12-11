@@ -182,7 +182,7 @@ async def _fetch_candidate_context(candidate_id: str, job_id: str | None = None)
     if candidate_doc and job_id:
         candidate_doc = await app_resume.in_job(candidate_doc, job_id)
     # The result for that resume's version (app.services.app_resume)
-    verification_doc = await app_resume.verification(candidate_id, app_resume.version(candidate_doc)) \
+    verification_doc = await app_resume.verification(candidate_id, candidate_doc) \
         if candidate_doc else None
     return {
         "candidate": candidate_doc or {},

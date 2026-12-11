@@ -51,7 +51,7 @@ async def _context(job_id: str, candidate_id: str):
     # Projects from the resume this application keeps, not another job's later upload
     candidate = app_resume.overlay(candidate, app)
     verification = await app_resume.verification(
-        candidate_id, app_resume.version(candidate),
+        candidate_id, candidate,
         {"portfoliosData": 1, "githubData.github_v2_data.homepages": 1,
          "githubData.github_v2_data.resumeVerification.matches": 1})
     return candidate, verification

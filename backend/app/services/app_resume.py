@@ -10,7 +10,8 @@ fall back to the candidate record.
 
 Verification results (``verification_data``) are kept per resume version (``resumeVersion``,
 see version()): a check started from job A checks A's resume and rescores only applications with
-the same version. Results from before versions have no resumeVersion and are read as a fallback.
+the same version. Results from before versions have no resumeVersion: only applications from
+before resume copies (no stored version) read them; they can't be tied to any one upload.
 """
 import hashlib
 import json
@@ -49,18 +50,23 @@ def of_candidate(candidate_id: str) -> dict:
     return {"$or": [{"candidateId": candidate_id}, {"candidate_id": candidate_id}]}
 
 
-def pick(docs, resume_version: str) -> dict | None:
-    """From one person's verification docs: the one for this resume version, else one from before versions."""
+def pick(docs, candidate: dict | None) -> dict | None:
+    """From one person's verification docs, the one for ``candidate``'s resume version (``candidate``
+    as the application sees them, see overlay). None when that version wasn't checked yet: a result
+    from before versions is used only by an application from before resume copies (no stored version)."""
     docs = list(docs)
-    return next((d for d in docs if d.get("resumeVersion") == resume_version), None) or \
-        next((d for d in docs if not d.get("resumeVersion")), None)
+    resume_version = version(candidate)
+    exact = next((d for d in docs if d.get("resumeVersion") == resume_version), None)
+    if exact or (candidate or {}).get("version"):
+        return exact
+    return next((d for d in docs if not d.get("resumeVersion")), None)
 
 
-async def verification(candidate_id: str, resume_version: str, projection: dict | None = None) -> dict | None:
-    """The verification result for this resume version (see pick)."""
+async def verification(candidate_id: str, candidate: dict | None, projection: dict | None = None) -> dict | None:
+    """The verification result for ``candidate``'s resume version (see pick)."""
     if projection:
         projection = {**projection, "resumeVersion": 1}
-    return pick(await db.verification_data.find(of_candidate(candidate_id), projection).to_list(None), resume_version)
+    return pick(await db.verification_data.find(of_candidate(candidate_id), projection).to_list(None), candidate)
 
 
 def overlay(candidate: dict | None, application: dict | None) -> dict:

@@ -961,11 +961,12 @@ def _verify_task_id(candidate_id: str) -> str:
 
 async def _current_verification(candidate_id: str, candidate: dict | None = None) -> dict | None:
     """The stored verification result for this resume version (``candidate``: as the application
-    sees them, app.services.app_resume). A result from before versions counts only if it isn't
-    older than the resume (a replacement upload may list other profiles)."""
+    sees them, app.services.app_resume). A result from before versions counts only for an application
+    from before resume copies, and only if it isn't older than the resume (a replacement upload may
+    list other profiles)."""
     if candidate is None:
         candidate = await db.candidates.find_one({"candidate_id": candidate_id})
-    verification = await app_resume.verification(candidate_id, app_resume.version(candidate))
+    verification = await app_resume.verification(candidate_id, candidate)
     if verification and not verification.get("resumeVersion"):
         uploaded = (candidate or {}).get("uploaded_at")
         if uploaded and (verification.get("updatedAt") or datetime.min) < uploaded:
@@ -1529,7 +1530,7 @@ async def get_job_candidates(job_id: str, skip: int = 0, limit: int = 1000):
         parsed = candidate.get("parsed", {}) if candidate else {}
         personal_info = parsed.get("personal_info", {})
         
-        verification = app_resume.pick(verification_by_id.get(candidate_id) or [], app_resume.version(candidate))
+        verification = app_resume.pick(verification_by_id.get(candidate_id) or [], candidate)
 
         # Read stored skill_matches from application document (computed at upload time)
         score_details = app.get("score_details") or {}

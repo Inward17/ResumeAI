@@ -224,8 +224,26 @@ async def test_verify_from_one_job_leaves_other_resume_versions_alone(client, mo
     assert await mock_db.verification_data.count_documents({}) == 0
 
 
-async def test_results_from_before_versions_are_still_read(client, mock_db):
+LEGACY_RESULT = {"verificationStatus": {"github": "verified", "checked": "legacy"}}
+
+
+async def test_versioned_application_never_shows_a_result_from_before_versions(client, mock_db):
     _, job_a, _, cid = await _two_jobs(client, mock_db)
-    await mock_db.verification_data.insert_one({"candidateId": cid, "updatedAt": datetime.utcnow(),
-                                                "verificationStatus": {"github": "verified", "checked": "legacy"}})
-    assert (await _row(client, job_a))["verification_status"]["checked"] == "legacy"
+    await mock_db.verification_data.insert_one({"candidateId": cid, "updatedAt": datetime.utcnow(), **LEGACY_RESULT})
+    # A's resume version wasn't checked: "not verified yet", not a result that may be for another upload
+    assert (await _row(client, job_a))["verification_status"] is None
+    from app.services import app_resume
+    app = await mock_db.applications.find_one({"job_id": job_a})
+    person = await mock_db.candidates.find_one({"candidate_id": cid})
+    assert await app_resume.verification(cid, app_resume.overlay(person, app)) is None
+    assert await resume._current_verification(cid, app_resume.overlay(person, app)) is None
+
+
+async def test_application_from_before_copies_still_reads_a_result_from_before_versions(client, mock_db):
+    job = await create_owned_job(mock_db)
+    await client.get("/api/org")
+    await mock_db.candidates.insert_one({"candidate_id": "old", "parsed": FIRST})
+    await mock_db.applications.insert_one({"job_id": job, "candidate_id": "old", "status": "Under Review",
+                                           "application_date": datetime.utcnow(), "score_details": {}})
+    await mock_db.verification_data.insert_one({"candidateId": "old", "updatedAt": datetime.utcnow(), **LEGACY_RESULT})
+    assert (await _row(client, job))["verification_status"]["checked"] == "legacy"

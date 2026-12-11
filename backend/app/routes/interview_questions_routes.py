@@ -63,7 +63,7 @@ async def get_interview_questions(job_id: str, candidate_id: str, regenerate: bo
     candidate = app_resume.overlay(candidate, application)
 
     # Verification data (optional — may not exist)
-    verification = await app_resume.verification(candidate_id, app_resume.version(candidate))
+    verification = await app_resume.verification(candidate_id, candidate)
 
     # ── 3. Generate questions via Groq ───────────────────────────────────
     # Only uncached requests reach Groq, so only they count against the daily quota
