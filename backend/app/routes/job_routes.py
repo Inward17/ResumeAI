@@ -245,11 +245,27 @@ async def delete_job(job_id: str, job: dict = Depends(require_job_action("job.de
                      user: AuthUser = Depends(get_current_user)):
     """Delete a job posting"""
     reject_api_key(user)  # erases the job's whole pipeline: a signed-in person, not an integration
-    result = await db.jobs.delete_one({"_id": job["_id"]})
-
-    if result.deleted_count == 0:
+    if not await erase_job(job):
         raise HTTPException(status_code=404, detail="Job not found")
+    await audit.record(user, "job.deleted", job.get("org_id"), target={"job_id": job_id},
+                       details={"job_title": job.get("job_title")})
 
+    return {"message": "Job deleted successfully"}
+
+
+async def erase_job(job: dict) -> bool:
+    """Delete a job and its pipeline; workspace deletion (org_routes) uses it too. False if it was already gone."""
+    job_id = str(job["_id"])
+    result = await db.jobs.delete_one({"_id": job["_id"]})
+    if result.deleted_count == 0:
+        return False
+    await erase_job_data(job)
+    return True
+
+
+async def erase_job_data(job: dict) -> None:
+    """Everything stored for a job except the job record. Safe to run again (workspace deletion resumes with it)."""
+    job_id = str(job["_id"])
     # Drop the job's pipeline and stop screening resumes still waiting in the queue.
     # Candidate records stay: the same person can be in other jobs' pipelines.
     # The sample job's fictional candidates (is_sample) exist only for it, so they go too.
@@ -269,10 +285,6 @@ async def delete_job(job_id: str, job: dict = Depends(require_job_action("job.de
     # updates then find nothing, and _create_application won't save to a deleted job.
     # Waiting cover letters hold the letter text, so they go too.
     await db.tasks.delete_many({"job_id": job_id})
-    await audit.record(user, "job.deleted", job.get("org_id"), target={"job_id": job_id},
-                       details={"job_title": job.get("job_title")})
-
-    return {"message": "Job deleted successfully"}
 
 
 @router.put("/{job_id}/blind-screening", response_model=JobResponse)

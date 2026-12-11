@@ -21,6 +21,8 @@ export const renameOrg = (name) => call('/api/org', send('PATCH', { name }));
 export const setBlindScreening = (enabled) => call('/api/org/blind-screening', send('PUT', { enabled }));
 export const setVerificationSettings = (mode, threshold) => call('/api/org/verification', send('PUT', { mode, threshold }));
 export const changeMemberRole = (uid, role) => call(`/api/org/members/${uid}`, send('PATCH', { role }));
+// Permanent: the owner types the workspace name to confirm (backend refuses otherwise)
+export const deleteWorkspace = (name) => call('/api/org', send('DELETE', { confirm: name }));
 export const removeMember = (uid) => call(`/api/org/members/${uid}`, send('DELETE'));
 
 export const inviteMember = (email, role) => call('/api/org/invites', send('POST', { email, role }));
@@ -85,3 +87,15 @@ export const getOnboarding = () => call('/api/onboarding');
 export const dismissOnboarding = () => call('/api/onboarding/dismiss', send('POST'));
 export const createSampleJob = () => call('/api/onboarding/sample', send('POST'));
 export const removeSampleJob = () => call('/api/onboarding/sample', send('DELETE'));
+
+// The signed-in person's own data (backend: app/routes/auth_routes.py)
+export const deleteMyAccount = () => call('/api/auth/me', send('DELETE', { confirm: 'DELETE' }));
+export const downloadMyData = async () => {
+    const data = await call('/api/auth/me/export');
+    const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'resumeai-my-data.json';
+    a.click();
+    URL.revokeObjectURL(url);
+};

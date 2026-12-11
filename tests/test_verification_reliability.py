@@ -2,6 +2,7 @@
 Verification reliability: retry helper, per-source status, credibility from the sources
 actually checked, DuckDuckGo -> Firecrawl fallback, shortlist mode and Retry/Verify.
 """
+import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -429,6 +430,31 @@ class TestVerifyEndpoint:
             await resume.process_verify_task(task)
         assert await mock_db.applications.count_documents({}) == 0
         run.assert_not_awaited()  # nothing sent out for an application that is gone
+
+    async def test_candidate_removed_during_a_queue_run_keeps_no_results(self, client, mock_db, owned_job_id):
+        """The task and candidate are removed while the worker is checking: its late results are deleted."""
+        from app.routes import resume
+        from app.services import task_queue as tq
+        await client.get("/api/org")
+        await _applied(mock_db, owned_job_id)
+        await client.post(_url(owned_job_id))
+        queue = tq.TaskQueue()
+        task = await queue._claim()
+
+        async def removed_meanwhile(**kwargs):
+            await mock_db.verification_data.insert_one({"candidateId": "cand-1", "late": True})
+            await mock_db.tasks.delete_many({})
+            await mock_db.candidates.delete_many({})
+            await mock_db.applications.delete_many({})
+            return None
+
+        async def handler(t):
+            await resume.process_resume_task(t)
+        queue._handler, queue._slots = handler, asyncio.Semaphore(0)
+        with patch.object(resume.unified_verification_service, "run_unified_verification", new=removed_meanwhile):
+            await queue._run(task)
+        assert await mock_db.verification_data.count_documents({}) == 0
+        assert await mock_db.applications.count_documents({}) == 0 and await mock_db.tasks.count_documents({}) == 0
 
     async def test_deleting_the_job_cancels_queued_verification(self, client, mock_db, owned_job_id):
         """PR #125 review: job cleanup removes the run, and a worker already holding it calls no provider."""

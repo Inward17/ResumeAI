@@ -132,7 +132,8 @@ async def connect_calendar(mock_db, uid, org_id, provider="google", token=None, 
     from app.services import provider_keys
     await mock_db.user_connections.insert_one({
         "uid": uid, "org_id": org_id, "provider": provider, "email": email or f"{uid}@example.com",
-        "access_token": provider_keys.encrypt(token or f"{uid}-token"), "refresh_token": provider_keys.encrypt(f"{uid}-refresh"),
+        "access_token": provider_keys.encrypt(token or f"{uid}-token", org_id),
+        "refresh_token": provider_keys.encrypt(f"{uid}-refresh", org_id),
         "expires_at": datetime.utcnow() + timedelta(seconds=expires_in), "status": "active", "connected_at": datetime.utcnow(),
     })
 
@@ -217,7 +218,7 @@ class TestOAuthFlow:
         assert conn["email"] == "organizer@example.com"
         assert conn["access_token"] != "g-access" and conn["refresh_token"] != "g-refresh"
         from app.services import provider_keys
-        assert provider_keys.decrypt(conn["refresh_token"]) == "g-refresh"
+        assert provider_keys.decrypt(conn["refresh_token"], conn["org_id"]) == "g-refresh"
 
         body = (await client.get("/api/integrations/me")).text
         assert "g-access" not in body and "g-refresh" not in body and conn["access_token"] not in body
@@ -313,7 +314,7 @@ class TestTokenRefresh:
         assert await integrations.access_token(conn) == "g-access-2"
         assert fake.form(fake.calls("oauth2.googleapis.com", "/token")[0])["refresh_token"] == "test-user-refresh"
         stored = await mock_db.user_connections.find_one({})
-        assert provider_keys.decrypt(stored["access_token"]) == "g-access-2" and stored["expires_at"] > datetime.utcnow()
+        assert provider_keys.decrypt(stored["access_token"], org_id) == "g-access-2" and stored["expires_at"] > datetime.utcnow()
 
     async def test_revoked_refresh_token_marks_connection_expired(self, client, mock_db, fake):
         from app.services import integrations
@@ -334,7 +335,7 @@ class TestTokenRefresh:
         conn = await integrations.calendar_connection("test-user", org_id)
         assert await integrations.access_token(conn) == "m-access"
         assert "Calendars.ReadWrite" in fake.form(fake.calls("login.microsoftonline.com")[0])["scope"]
-        assert provider_keys.decrypt((await mock_db.user_connections.find_one({}))["refresh_token"]) == "m-refresh-new"
+        assert provider_keys.decrypt((await mock_db.user_connections.find_one({}))["refresh_token"], org_id) == "m-refresh-new"
 
 
 class TestAccess:
@@ -398,11 +399,28 @@ class TestSlack:
     async def test_slack_errors_are_reported_not_raised(self, client, mock_db, fake):
         from app.services import integrations, provider_keys
         org_id = await org_of(client, mock_db)
-        await mock_db.slack_connections.insert_one({"org_id": org_id, "bot_token": provider_keys.encrypt("xoxb-test"),
+        await mock_db.slack_connections.insert_one({"org_id": org_id, "bot_token": provider_keys.encrypt("xoxb-test", org_id),
                                                     "channel_id": "C0123456"})
         fake.slack_error = "not_in_channel"
         result = await integrations.slack_notify(org_id, "hi")
         assert result["sent"] is False and "invite the app" in result["errors"][0]
+
+    async def test_tokens_from_another_workspace_are_not_used(self, client, mock_db, fake):
+        from app.services import integrations, provider_keys
+        org_id = await org_of(client, mock_db)
+        await mock_db.slack_connections.insert_one({"org_id": org_id, "bot_token": provider_keys.encrypt("xoxb-test", "other-org"),
+                                                    "channel_id": "C0123456"})
+        result = await integrations.slack_notify(org_id, "hi")
+        assert result["sent"] is False and "can't be read" in result["errors"][0]
+        with pytest.raises(integrations.ProviderError, match="Reconnect Slack"):
+            await integrations.slack_channels(org_id)
+        await mock_db.user_connections.insert_one({
+            "uid": "test-user", "org_id": org_id, "provider": "google", "email": "x@example.com",
+            "access_token": provider_keys.encrypt("g-token", "other-org"), "refresh_token": provider_keys.encrypt("g-refresh", "other-org"),
+            "expires_at": datetime.utcnow() + timedelta(hours=1), "status": "active"})
+        conn = await integrations.calendar_connection("test-user", org_id)
+        with pytest.raises(integrations.ProviderError, match="expired"):
+            await integrations.access_token(conn)
 
     @pytest.mark.parametrize("url", [
         "http://hooks.slack.com/services/T/B/x", "https://hooks.slack.com.evil.example/services/T",

@@ -317,3 +317,147 @@ class TestBulkUploadEndToEnd:
         assert len(resp.json()["candidates"]) == 100
         progress = (await client.get(f"/api/v1/jobs/{owned_job_id}/tasks")).json()["counts"]
         assert progress["done"] == 100 and progress["queued"] == 0
+
+
+class TestClaimFencing:
+    async def test_stale_worker_writes_are_ignored_after_reclaim(self, mock_db):
+        await _insert_task(mock_db, "t1")
+        old, new = tq.TaskQueue(), tq.TaskQueue()
+        first = await old._claim()
+        await mock_db.tasks.update_one({"task_id": "t1"}, {"$set": {"status": "queued"}, "$unset": {"worker_id": ""}})
+        second = await new._claim()
+        assert first["claim_id"] != second["claim_id"]
+
+        async def stale_handler(task):
+            await mock_db.tasks.update_one(tq.claimed("t1"), {"$set": {"status": "done"}})
+            assert await tq.claim_taken("t1")
+            raise RuntimeError("late crash")
+        old._handler, old._slots = stale_handler, asyncio.Semaphore(0)
+        await old._run(first)
+        doc = await mock_db.tasks.find_one({"task_id": "t1"})
+        assert doc["status"] == "processing" and doc["claim_id"] == second["claim_id"] and "error" not in doc
+
+    async def test_same_worker_reclaiming_does_not_match_its_old_claim(self, mock_db):
+        await _insert_task(mock_db, "t1")
+        queue = tq.TaskQueue()
+        first = await queue._claim()
+        await mock_db.tasks.update_one({"task_id": "t1"}, {"$set": {"status": "queued"}})
+        assert await queue._claim()
+        tq._current_claim.set(("t1", {"worker_id": queue.worker_id, "claim_id": first["claim_id"]}, first["started_at"]))
+        assert await tq.claim_taken("t1")
+
+
+class TestVerificationResultFencing:
+    """An older run finishing last can't replace a newer run's verification result."""
+
+    @staticmethod
+    def _result(score):
+        from app.models.verification_data_model import MatchScoreModel, VerificationDataModel
+        return VerificationDataModel(candidateId="cand-1", matchScore=MatchScoreModel(overallCredibility=score))
+
+    @staticmethod
+    async def _stored(mock_db):
+        return (await mock_db.verification_data.find_one({"candidateId": "cand-1"}))["matchScore"]["overallCredibility"]
+
+    async def test_older_run_finishing_last_does_not_overwrite(self, mock_db):
+        from app.services.unified_verification import unified_verification_service as svc
+        # Two runs for one person (e.g. an upload and a Verify click), the upload claimed first
+        await _insert_task(mock_db, "upload-1")
+        old_queue, new_queue = tq.TaskQueue(), tq.TaskQueue()
+        old = await old_queue._claim()
+        await _insert_task(mock_db, "verify:cand-1")
+        new = await new_queue._claim()
+        await mock_db.tasks.update_one({"task_id": "verify:cand-1"},
+                                       {"$set": {"started_at": old["started_at"] + timedelta(seconds=5)}})
+        new = await mock_db.tasks.find_one({"task_id": "verify:cand-1"})
+
+        tq._current_claim.set(("verify:cand-1", {"worker_id": new_queue.worker_id, "claim_id": new["claim_id"]},
+                               new["started_at"]))
+        await svc._persist_to_db(self._result(80))
+        tq._current_claim.set(("upload-1", {"worker_id": old_queue.worker_id, "claim_id": old["claim_id"]},
+                               old["started_at"]))
+        await svc._persist_to_db(self._result(40))
+        assert await self._stored(mock_db) == 80
+        assert await mock_db.verification_data.count_documents({}) == 1
+
+    async def test_run_whose_claim_was_taken_saves_nothing(self, mock_db):
+        from app.services.unified_verification import unified_verification_service as svc
+        await _insert_task(mock_db, "t1")
+        old_queue = tq.TaskQueue()
+        old = await old_queue._claim()
+        await mock_db.tasks.update_one({"task_id": "t1"}, {"$set": {"status": "queued"}, "$unset": {"worker_id": ""}})
+        assert await tq.TaskQueue()._claim()
+        tq._current_claim.set(("t1", {"worker_id": old_queue.worker_id, "claim_id": old["claim_id"]}, old["started_at"]))
+        await svc._persist_to_db(self._result(40))
+        assert await mock_db.verification_data.count_documents({}) == 0
+
+    async def test_newer_run_replaces_older_and_legacy_results(self, mock_db):
+        from app.services.unified_verification import unified_verification_service as svc
+        await mock_db.verification_data.insert_one({"candidateId": "cand-1", "matchScore": {"overallCredibility": 10}})
+        await svc._persist_to_db(self._result(50))  # outside the queue: stamped now
+        assert await self._stored(mock_db) == 50
+        await svc._persist_to_db(self._result(60))
+        assert await self._stored(mock_db) == 60
+
+    async def test_fencing_is_per_resume_version(self, mock_db):
+        """An older run can't replace a newer result for its resume version; another version is untouched."""
+        from app.database import _INDEXES
+        from app.models.verification_data_model import MatchScoreModel, VerificationDataModel
+        from app.services.unified_verification import unified_verification_service as svc
+        for collection, keys, options in _INDEXES:
+            if collection == "verification_data":
+                await mock_db[collection].create_index(keys, **options)
+        await mock_db.verification_data.insert_one({"candidateId": "cand-1", "matchScore": {"overallCredibility": 10}})
+        t = datetime.utcnow()
+
+        async def save(version, score, started):
+            # A queue run whose task is gone counts as still holding its claim (claim_taken)
+            tq._current_claim.set((f"run-{version}-{score}", {"worker_id": "w", "claim_id": "c"}, started))
+            await svc._persist_to_db(VerificationDataModel(candidateId="cand-1", resumeVersion=version,
+                                                           matchScore=MatchScoreModel(overallCredibility=score)))
+            tq._current_claim.set(None)
+
+        async def stored(version):
+            doc = await mock_db.verification_data.find_one(
+                {"candidateId": "cand-1", "resumeVersion": version if version else {"$exists": False}})
+            return doc["matchScore"]["overallCredibility"]
+
+        await save("v1", 90, t + timedelta(seconds=10))
+        await save("v1", 40, t)  # older run for v1, finishing last
+        await save("v2", 40, t)  # the same older start, another version: its first result
+        assert (await stored("v1"), await stored("v2"), await stored(None)) == (90, 40, 10)
+        await save("v2", 70, t + timedelta(seconds=20))
+        assert (await stored("v1"), await stored("v2"), await stored(None)) == (90, 70, 10)
+        assert await mock_db.verification_data.count_documents({}) == 3
+
+        # Anonymised results keep their version, so several versions can be anonymised
+        from app.services.retention import anonymised_verification
+        async for v in mock_db.verification_data.find({}):
+            await mock_db.verification_data.replace_one({"_id": v["_id"]}, anonymised_verification(v, t))
+        assert sorted(filter(None, [v.get("resumeVersion") async for v in mock_db.verification_data.find({})])) == ["v1", "v2"]
+
+    async def test_newer_first_result_landing_before_the_fallback_is_kept(self, mock_db, monkeypatch):
+        from app.database import _INDEXES
+        from app.services.unified_verification import unified_verification_service as svc
+        for collection, keys, options in _INDEXES:
+            if collection == "verification_data":
+                await mock_db[collection].create_index(keys, **options)
+        await _insert_task(mock_db, "t1")
+        old_queue = tq.TaskQueue()
+        old = await old_queue._claim()
+        tq._current_claim.set(("t1", {"worker_id": old_queue.worker_id, "claim_id": old["claim_id"]}, old["started_at"]))
+
+        collection_type = type(mock_db.verification_data)
+        real_find = collection_type.find_one
+
+        async def newer_lands_meanwhile(self, *args, **kwargs):
+            result = await real_find(self, *args, **kwargs)
+            if self.name == "verification_data" and result is None:
+                await self.insert_one({"candidateId": "cand-1", "matchScore": {"overallCredibility": 90},
+                                       "runStartedAt": old["started_at"] + timedelta(seconds=5)})
+            return result
+        monkeypatch.setattr(collection_type, "find_one", newer_lands_meanwhile)
+        await svc._persist_to_db(self._result(40))
+        monkeypatch.setattr(collection_type, "find_one", real_find)
+        assert await self._stored(mock_db) == 90
+        assert await mock_db.verification_data.count_documents({}) == 1

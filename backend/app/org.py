@@ -7,7 +7,9 @@ Organizations: every user works inside one active organization.
 - Members join through email invites (link always; email via Composio Gmail
   when COMPOSIO_API_KEY is set).
 - Workspace API keys ("rai_...") act as the member who created them, inside
-  that key's organization, always with Recruiter ("member") rights.
+  that key's organization, always with Recruiter ("member") rights. Only
+  owners and admins create them; a key stops working when its creator leaves
+  or is no longer an owner or admin.
 - Roles and what they may do: PERMISSIONS below.
 
 ponytail: one active org per user (users.org_id); add an org switcher if
@@ -19,15 +21,17 @@ import logging
 import os
 import re
 import secrets
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Optional
 
 import httpx
 from bson import ObjectId
 from fastapi import HTTPException
+from pymongo.errors import DuplicateKeyError
 
 from app import telemetry
 from app.database import db
+from app.services import audit
 from app.services.provider_keys import key_for
 from app.services.quota import quota_limit, refund_quota, use_quota
 
@@ -75,8 +79,29 @@ def join_url(token: str) -> str:
     return f"{APP_URL.rstrip('/')}/join/{token}"
 
 
-async def ensure_org(user) -> str:
-    """The user's active organization id, creating a personal one on first use."""
+DELETING = "This workspace is being deleted."
+
+
+async def refuse_if_deleting(org_id: str) -> None:
+    """409 while the workspace's deletion runs (orgs.deleting, set by org_routes before any cleanup)."""
+    try:
+        oid_ = ObjectId(org_id)
+    except Exception:  # not an ObjectId: no such workspace record
+        return
+    if await db.orgs.find_one({"_id": oid_, "deleting": {"$exists": True}}, {"_id": 1}):
+        raise HTTPException(status_code=409, detail=DELETING)
+
+
+async def ensure_org(user, allow_deleting: bool = False) -> str:
+    """The user's active organization id, creating a personal one on first use.
+    409 while that workspace is being deleted, unless ``allow_deleting`` (the deletion itself)."""
+    org_id = await _ensure_org(user)
+    if not allow_deleting:
+        await refuse_if_deleting(org_id)
+    return org_id
+
+
+async def _ensure_org(user) -> str:
     if getattr(user, "org_id", None):  # API keys carry their organization
         return user.org_id
     doc = await db.users.find_one({"uid": user.uid}, {"org_id": 1})
@@ -87,11 +112,7 @@ async def ensure_org(user) -> str:
     if member:
         org_id = member["org_id"]
     else:
-        now = datetime.utcnow()
-        label = (user.name or (user.email or "My").split("@")[0]).split(" ")[0]
-        org_id = str((await db.orgs.insert_one({"name": f"{label}'s workspace", "created_by": user.uid, "created_at": now})).inserted_id)
-        await db.org_members.insert_one({"org_id": org_id, "uid": user.uid, "email": (user.email or "").lower(),
-                                         "name": user.name, "role": "owner", "joined_at": now})
+        org_id = await _personal_org(user)
         # Jobs created before organizations existed become this workspace's jobs
         await db.jobs.update_many({"owner_uid": user.uid, "org_id": {"$exists": False}}, {"$set": {"org_id": org_id}})
 
@@ -99,14 +120,50 @@ async def ensure_org(user) -> str:
     return org_id
 
 
-async def membership(user) -> dict:
+async def _personal_org(user) -> str:
+    """Create the user's personal workspace once, even when several first requests arrive together.
+
+    ``orgs.personal_owner_uid`` has a unique partial index (app.database): the request that loses
+    the insert joins the winner's workspace. A personal workspace the user was since removed from
+    gives up the marker, so a new one can be created.
+    """
+    label = (user.name or (user.email or "My").split("@")[0]).split(" ")[0]
+    for _ in range(3):
+        now = datetime.utcnow()
+        try:
+            org_id = str((await db.orgs.insert_one({"name": f"{label}'s workspace", "created_by": user.uid,
+                                                    "created_at": now, "personal_owner_uid": user.uid})).inserted_id)
+        except DuplicateKeyError:
+            existing = await db.orgs.find_one({"personal_owner_uid": user.uid}, {"_id": 1, "created_at": 1})
+            if not existing:
+                continue
+            org_id = str(existing["_id"])
+            if not await db.org_members.find_one({"org_id": org_id, "uid": user.uid}, {"_id": 1}):
+                # Being created right now (owner not added yet), or one the user was removed from
+                in_flight = (existing.get("created_at") or now) > now - timedelta(minutes=1) and                     not await db.org_members.find_one({"org_id": org_id}, {"_id": 1})
+                if not in_flight:
+                    await db.orgs.update_one({"_id": existing["_id"], "personal_owner_uid": user.uid},
+                                             {"$unset": {"personal_owner_uid": ""}})
+                    continue
+        try:
+            await db.org_members.update_one(
+                {"org_id": org_id, "uid": user.uid},
+                {"$setOnInsert": {"email": (user.email or "").lower(), "name": user.name, "role": "owner", "joined_at": now}},
+                upsert=True)
+        except DuplicateKeyError:  # the other request added the owner first
+            pass
+        return org_id
+    raise HTTPException(503, "Couldn't set up your workspace. Try again.")
+
+
+async def membership(user, allow_deleting: bool = False) -> dict:
     """{org_id, role} for the caller; 403 if they were removed from their active org."""
-    org_id = await ensure_org(user)
+    org_id = await ensure_org(user, allow_deleting)
     member = await db.org_members.find_one({"org_id": org_id, "uid": user.uid})
     if not member:
         # Removed from the org: fall back to (or create) another workspace
         await db.users.update_one({"uid": user.uid}, {"$unset": {"org_id": ""}})
-        org_id = await ensure_org(user)
+        org_id = await ensure_org(user, allow_deleting)
         member = await db.org_members.find_one({"org_id": org_id, "uid": user.uid})
     return {"org_id": org_id, "role": member["role"] if member else "member"}
 
@@ -136,6 +193,7 @@ def can(role: str, action: str) -> bool:
 async def access(user) -> dict:
     """{org_id, uid, role} for job and candidate routes. Workspace API keys always act as a member (Recruiter)."""
     if getattr(user, "provider", None) == "api_key":
+        await refuse_if_deleting(user.org_id)
         return {"org_id": user.org_id, "uid": user.uid, "role": "member"}
     return {**await membership(user), "uid": user.uid}
 
@@ -177,13 +235,27 @@ async def user_for_api_key(raw: str):
     key = await db.api_keys.find_one({"key_hash": hash_secret(raw), "revoked_at": None})
     if not key:
         return None
-    # A key stops working once its creator leaves the workspace
-    if not await db.org_members.find_one({"org_id": key["org_id"], "uid": key["created_by"]}, {"_id": 1}):
+    # A key stops working once its creator leaves the workspace or can no longer create keys
+    creator_member = await db.org_members.find_one({"org_id": key["org_id"], "uid": key["created_by"]}, {"role": 1})
+    if not creator_member or creator_member.get("role") not in MANAGER_ROLES:
         return None
     await db.api_keys.update_one({"_id": key["_id"]}, {"$set": {"last_used_at": datetime.utcnow()}})
     creator = await db.users.find_one({"uid": key["created_by"]}, {"email": 1, "name": 1}) or {}
     return AuthUser(uid=key["created_by"], email=creator.get("email"), name=creator.get("name"),
                     provider="api_key", org_id=key["org_id"], api_key_prefix=key.get("prefix"))
+
+
+async def set_member_role(actor, org_id: str, member: dict, role: str, **audit_details) -> int:
+    """Change a member's role, revoke their workspace API keys if the new role can't create keys,
+    and record it. Returns how many keys were revoked."""
+    await db.org_members.update_one({"_id": member["_id"]}, {"$set": {"role": role}})
+    revoked = 0
+    if role not in MANAGER_ROLES:  # only owners and admins create keys (org_routes.create_api_key)
+        revoked = (await db.api_keys.update_many({"org_id": org_id, "created_by": member["uid"], "revoked_at": None},
+                                                 {"$set": {"revoked_at": datetime.utcnow()}})).modified_count
+    await audit.record(actor, "member.role_changed", org_id, target={"uid": member["uid"]},
+                       details={"from": member["role"], "to": role, "api_keys_revoked": revoked, **audit_details})
+    return revoked
 
 
 def email_delivery_configured() -> bool:

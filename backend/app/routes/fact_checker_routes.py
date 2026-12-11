@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from app.auth import AuthUser, get_current_user, refuse_sample, require_candidate_access
 from app.database import db
 from app.org import access, ensure_org, job_filter
-from app.services.quota import rate_limit, use_quota
+from app.services.quota import rate_limit, refund_quota, use_quota
 from pydantic import BaseModel, Field
 
 from app.services import blind
@@ -58,7 +58,8 @@ async def check_fact(candidate_id: str, body: FactCheckRequest, user: AuthUser =
     refuse_sample(bool(await db.candidates.find_one({"candidate_id": candidate_id, "is_sample": True}, {"_id": 1})))
     job_id = await _resume_job(candidate_id, body.job_id, user)
     await rate_limit(user.uid, "ai")
-    await use_quota(await ensure_org(user), "ai_call", feature="fact_checker", user=user)
+    org_id = await ensure_org(user)
+    await use_quota(org_id, "ai_call", feature="fact_checker", user=user)
 
     # Blind screening: the AI gets the pseudonym, and the answer is scrubbed of the candidate's identifiers.
     # ponytail: the resume/GitHub context itself still goes to the AI (ownership checks need the handle)
@@ -70,8 +71,12 @@ async def check_fact(candidate_id: str, body: FactCheckRequest, user: AuthUser =
             candidate_name=masker.pseudonym if masker else (body.candidate_name.strip() or "the candidate"),
             job_id=job_id,
         )
-    except AIServiceUnavailable:
-        raise HTTPException(503, "The AI service is down, so the fact checker can't answer right now. Try again later.")
+    except Exception as e:
+        # No answer, no charge: give the AI call back however the check failed
+        await refund_quota(org_id, "ai_call", feature="fact_checker")
+        if isinstance(e, AIServiceUnavailable):
+            raise HTTPException(503, "The AI service is down, so the fact checker can't answer right now. Try again later.")
+        raise
 
     return {
         "status": "success",

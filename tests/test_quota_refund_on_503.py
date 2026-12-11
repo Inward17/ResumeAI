@@ -76,3 +76,24 @@ async def test_cover_letter_retry_refunds_quota_when_ai_unavailable(client, mock
     assert resp.status_code == 200
     assert resp.json()["cover_letter"]["analysis_status"] == "unavailable"
     assert await _quota_count(mock_db) == 0
+
+
+async def test_fact_checker_refunds_quota_on_503(client, mock_db, owned_job_id, monkeypatch):
+    monkeypatch.setenv("QUOTA_AI_CALLS_PER_DAY", "5")
+    await mock_db.applications.insert_one({"job_id": owned_job_id, "candidate_id": "c1"})
+    await mock_db.candidates.insert_one({"candidate_id": "c1", "parsed": {}})
+    with patch("app.routes.fact_checker_routes.fact_check", new=AsyncMock(side_effect=AIServiceUnavailable("down"))):
+        resp = await client.post("/api/fact-checker/c1", json={"message": "Did they build this?"})
+    assert resp.status_code == 503
+    assert await _quota_count(mock_db) == 0
+
+
+async def test_fact_checker_keeps_charge_when_answered(client, mock_db, owned_job_id, monkeypatch):
+    monkeypatch.setenv("QUOTA_AI_CALLS_PER_DAY", "5")
+    await mock_db.applications.insert_one({"job_id": owned_job_id, "candidate_id": "c1"})
+    await mock_db.candidates.insert_one({"candidate_id": "c1", "parsed": {}})
+    answer = {"response": "Yes", "condition": "general_qa", "extracted_query": ""}
+    with patch("app.routes.fact_checker_routes.fact_check", new=AsyncMock(return_value=answer)):
+        resp = await client.post("/api/fact-checker/c1", json={"message": "Did they build this?"})
+    assert resp.status_code == 200
+    assert await _quota_count(mock_db) == 1

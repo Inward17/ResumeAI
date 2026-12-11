@@ -173,6 +173,9 @@ jobs:
           FIRECRAWL_API_KEY: ${{ secrets.FIRECRAWL_API_KEY }}
           APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
           COMPOSIO_API_KEY: ${{ secrets.COMPOSIO_API_KEY }}
+          PROVIDER_KEYS_SECRET: ${{ secrets.PROVIDER_KEYS_SECRET }}
+          # Optional repository variable: proxies whose X-Forwarded-For uvicorn trusts (docs/DEPLOYMENT.md)
+          FORWARDED_ALLOW_IPS: ${{ vars.FORWARDED_ALLOW_IPS }}
         run: |
           test -n "$HF_TOKEN" || { echo "::error::Add the HF_TOKEN repository secret (see docs/DEPLOYMENT.md)"; exit 1; }
           mkdir -p /tmp/space && cp -r backend/. /tmp/space/
@@ -198,12 +201,14 @@ jobs:
               "CORS_ORIGINS": os.environ["PAGES_ORIGIN"],
               "APP_URL": os.environ["PAGES_URL"],
               "FIREBASE_PROJECT_ID": os.environ.get("FIREBASE_PROJECT_ID", ""),
+              "FORWARDED_ALLOW_IPS": os.environ.get("FORWARDED_ALLOW_IPS", ""),
           }
           for key, value in variables.items():
               if value:
                   api.add_space_variable(space, key, value)
           secrets = {k: os.environ.get(k, "") for k in
-                     ["MONGO_URL", "DB_NAME", "GEMINI_API_KEY", "GROQ_API_KEY", "FIRECRAWL_API_KEY", "APIFY_TOKEN", "COMPOSIO_API_KEY"]}
+                     ["MONGO_URL", "DB_NAME", "GEMINI_API_KEY", "GROQ_API_KEY", "FIRECRAWL_API_KEY", "APIFY_TOKEN", "COMPOSIO_API_KEY",
+                      "PROVIDER_KEYS_SECRET"]}
           secrets["GITHUB_TOKEN"] = os.environ.get("GITHUB_TOKEN_FOR_VERIFICATION", "")
           for key, value in secrets.items():
               if value:

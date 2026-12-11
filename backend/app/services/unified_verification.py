@@ -7,6 +7,7 @@ import os
 from typing import Dict, List, Optional, Any, Tuple
 from datetime import datetime
 
+from pymongo.errors import DuplicateKeyError
 from rapidfuzz import fuzz
 
 from app import database, telemetry
@@ -644,8 +645,21 @@ class UnifiedVerificationService:
         )
     
     async def _persist_to_db(self, verification_data: VerificationDataModel):
-        """Persist verification data to MongoDB"""
+        """Persist verification data to MongoDB, unless a newer run already saved its result.
+
+        Each save carries ``runStartedAt``: the start of the queue claim it ran under (now, outside
+        the queue). A run whose task was taken over by another run saves nothing, and the write is
+        a compare-and-set, so an older run that finishes last can't replace a newer run's result.
+        """
+        from app.services import task_queue  # imports this module's dependents; avoid a cycle
+        run = task_queue.current_run()
+        if run and await task_queue.claim_taken(run[0]):
+            logger.info("Verification of %s dropped: its task was taken over by another run",
+                        verification_data.candidateId)
+            return
+        started = (run and run[1]) or datetime.utcnow()
         doc = verification_data.to_mongo_dict()
+        doc["runStartedAt"] = started
         created_at = doc.pop("createdAt", None)
         # to_mongo_dict leaves out empty fields, so clear them explicitly: a source
         # that is gone on re-verification (e.g. the resume no longer links GitHub)
@@ -656,14 +670,26 @@ class UnifiedVerificationService:
         if cleared:
             update["$unset"] = cleared
 
-        # One result per resume version; results from before versions have no resumeVersion
+        candidate_id = verification_data.candidateId
+        # One result per person and resume version (app.services.app_resume); results from before
+        # versions have no resumeVersion. The compare-and-set and the insert work within that version.
         version = verification_data.resumeVersion
-        await self.db.verification_data.update_one(
-            {"candidateId": verification_data.candidateId,
-             "resumeVersion": version if version else {"$exists": False}},
-            update,
-            upsert=True
-        )
+        this_result = {"candidateId": candidate_id, "resumeVersion": version if version else {"$exists": False}}
+        newer_or_same = {**this_result, "$or": [{"runStartedAt": {"$exists": False}},
+                                                {"runStartedAt": {"$lte": started}}]}
+        if (await self.db.verification_data.update_one(newer_or_same, update)).matched_count:
+            return
+        # No result this run may replace. Only the first result for the version is inserted, and
+        # insert-only: the unique index (app.database) refuses it if another run inserted first,
+        # and the guarded update is then tried once more, so a newer result is never replaced.
+        if not await self.db.verification_data.find_one(this_result, {"_id": 1}):
+            try:
+                await self.db.verification_data.insert_one({**doc, "createdAt": created_at})
+                return
+            except DuplicateKeyError:
+                if (await self.db.verification_data.update_one(newer_or_same, update)).matched_count:
+                    return
+        logger.info("Verification of %s dropped: a newer run already saved its result", candidate_id)
 
 
 def _source_status(value) -> str:

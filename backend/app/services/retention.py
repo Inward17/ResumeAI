@@ -181,6 +181,8 @@ def anonymised_verification(v: dict, now: datetime) -> dict:
     github = v.get("githubData") or {}
     return {
         "_id": v["_id"], "candidateId": v.get("candidateId") or v.get("candidate_id"), "anonymized_at": now,
+        # Kept (a hash, no personal data): one result per resume version, and the unique index needs it
+        **({"resumeVersion": v["resumeVersion"]} if v.get("resumeVersion") else {}),
         "verificationStatus": {
             **{k: status[k] for k in _STATUS_KEYS if isinstance(status.get(k), str)},
             "discrepancies": [{"severity": d.get("severity")} for d in status.get("discrepancies") or [] if isinstance(d, dict)],

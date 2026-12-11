@@ -21,8 +21,13 @@ Retention (app.services.retention) removes and anonymises under the same removal
 ``expect`` (the revision it checked) added to the fenced filters. Once anonymisation starts the
 application is no longer ``active``, so a write that lands on it is scrubbed again (``undo_if_removed``).
 
+Workspace deletion (org_routes.check_workspace_erasable) takes the removal lease on all the
+workspace's applications at once (``start_workspace_removal``), so no booking starts while it runs.
+
 Resume files that can't be deleted are kept in ``file_cleanup`` (absolute path only) and
-retried by every removal and by the task dispatcher's periodic sweep.
+retried by every removal and by the task dispatcher's periodic sweep. A calendar event a booking
+created but couldn't record or take back is kept in ``calendar_tombstones`` with its interview id
+and retried by the same sweep (``retry_unsaved_events``).
 """
 import asyncio
 import logging
@@ -164,6 +169,27 @@ async def booking(job_id: str, candidate_id: str):
         await end_booking(job_id, candidate_id, token)
 
 
+async def start_workspace_removal(job_ids: list, by: str, token: str) -> str:
+    """Take the removal lease on every application of these jobs (workspace deletion), so no booking
+    can start on them; 409, holding nothing, if a booking or a candidate removal holds one.
+    ``token`` is the deletion's own (orgs.deleting.token): a resumed deletion renews its leases."""
+    lease = {"at": datetime.utcnow(), "by": by, "token": token}
+    scope = {"job_id": {"$in": job_ids}}
+    await db.applications.update_many(
+        {**scope, "$and": [{"$or": [*_free("removing")["$or"], {"removing.token": token}]}, _free("booking")]},
+        {"$set": {"removing": lease}})
+    if await db.applications.find_one({**scope, "removing.token": {"$ne": lease["token"]}}, {"_id": 1}):
+        await end_workspace_removal(job_ids, lease["token"])
+        raise HTTPException(409, "An interview is being booked or a candidate removed in this workspace right now. "
+                                 "Try again in a moment.")
+    return lease["token"]
+
+
+async def end_workspace_removal(job_ids: list, token: str) -> None:
+    await db.applications.update_many({"job_id": {"$in": job_ids}, "removing.token": token},
+                                      {"$unset": {"removing": ""}})
+
+
 # ── Files ───────────────────────────────────────────────────────────────
 
 def _unlink(path: str) -> bool:
@@ -221,3 +247,66 @@ async def keep_calendar_tombstones(query: dict) -> int:
             upsert=True)
         kept += 1
     return kept
+
+
+# ── Calendar events a booking created but couldn't record ──────────────
+
+UNSAVED_GRACE_SECONDS = 60  # let a write still in flight land before deciding
+UNSAVED_MAX_BACKOFF_SECONDS = 6 * 3600
+
+
+def _next_try(attempts: int) -> datetime:
+    """Exponential backoff after a failed cleanup: 2, 4, 8 ... minutes, at most 6 hours."""
+    return datetime.utcnow() + timedelta(seconds=min(UNSAVED_MAX_BACKOFF_SECONDS, 60 * 2 ** max(attempts, 1)))
+
+
+async def keep_unsaved_event(iv: dict, conn: dict, event_id: str, reason: str) -> None:
+    """A booking created this event but it isn't known to be recorded, and it couldn't be deleted.
+    Keep it for ``retry_unsaved_events``; never raises (the caller is already failing)."""
+    try:
+        await db.calendar_tombstones.update_one(
+            {"provider_event_id": event_id, "org_id": iv.get("org_id")},
+            {"$setOnInsert": {"interview_id": str(iv["_id"]), "org_id": iv.get("org_id"),
+                              "organizer_uid": iv.get("organizer_uid"), "provider": conn.get("provider"),
+                              "provider_account": conn.get("email"), "provider_event_id": event_id,
+                              "reason": reason, "created_at": datetime.utcnow(), "attempts": 0,
+                              "next_try_at": datetime.utcnow() + timedelta(seconds=UNSAVED_GRACE_SECONDS)}},
+            upsert=True)
+    except Exception:
+        logger.error("Interview %s: calendar event %s (%s) needs cleanup and couldn't be recorded (%s)",
+                     iv.get("_id"), event_id, conn.get("provider"), reason)
+
+
+async def retry_unsaved_events(limit: int = 50) -> int:
+    """For each kept booking event: if its interview is scheduled with this event, the booking is valid and
+    the item goes; otherwise the event is deleted, then the item goes. Returns how many are still pending."""
+    from bson import ObjectId
+    from app.services import integrations, scheduling
+    left = 0
+    now = datetime.utcnow()
+    # Due items, earliest first, so a backlog that keeps failing (backed off) can't starve newer ones.
+    # Items from before next_try_at existed sort first and fall back to the creation grace period.
+    due = {"interview_id": {"$exists": True}, "$or": [
+        {"next_try_at": {"$lte": now}},
+        {"next_try_at": {"$exists": False}, "created_at": {"$lt": now - timedelta(seconds=UNSAVED_GRACE_SECONDS)}}]}
+    async for item in db.calendar_tombstones.find(due).sort("next_try_at", 1).limit(limit):
+        iv = await db.interviews.find_one({"_id": ObjectId(item["interview_id"])}, {"status": 1, "provider_event_id": 1})
+        if iv and iv.get("status") == "scheduled" and iv.get("provider_event_id") == item["provider_event_id"]:
+            await db.calendar_tombstones.delete_one({"_id": item["_id"]})
+            continue
+        conn = await integrations.calendar_connection(item["organizer_uid"], item["org_id"], item.get("provider"))
+        if conn and (not item.get("provider_account") or conn.get("email") == item["provider_account"]):
+            try:
+                await scheduling.cancel_event(conn, item["provider_event_id"])
+                await db.calendar_tombstones.delete_one({"_id": item["_id"]})
+                continue
+            except integrations.ProviderError as exc:
+                if "HTTP 404" in str(exc) or "HTTP 410" in str(exc):  # already gone
+                    await db.calendar_tombstones.delete_one({"_id": item["_id"]})
+                    continue
+        # Calendar not connected any more, or the provider refused: try again on the next sweep
+        left += 1
+        attempts = item.get("attempts", 0) + 1
+        await db.calendar_tombstones.update_one({"_id": item["_id"]}, {"$set": {
+            "last_try": datetime.utcnow(), "attempts": attempts, "next_try_at": _next_try(attempts)}})
+    return left

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   Upload, Clock, Users, MapPin, FileText, AlertTriangle, Search, Briefcase, ArrowDown, ArrowUp, Loader2, ChevronRight, Trash2,
 } from 'lucide-react';
@@ -300,6 +300,12 @@ const CandidatePipeline = () => {
         />
 
         {job?.isSample && <SampleBanner />}
+
+        {canUpload && (
+          <p className="mb-4 text-xs text-ink-3">
+            Tell candidates how their data is used. <Link to="/privacy#candidates" className="underline hover:text-ink">Copy the candidate notice</Link>
+          </p>
+        )}
 
         {/* Upload / screening progress */}
         {(uploading || activeTasks > 0 || newFailures > 0 || newUnpaired > 0) && (

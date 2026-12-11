@@ -185,7 +185,7 @@ async def start_project_reviews(job_id: str, candidate_id: str, retry: bool = Fa
 
     await audit.record(user, "ai.project_review_requested", job.get("org_id"),
                        target={"job_id": job_id, "candidate_id": candidate_id}, details={"retry": retry})
-    task = asyncio.create_task(run_review(candidate_id, dict(job), retry=retry))
+    task = asyncio.create_task(run_review(candidate_id, dict(job), retry=retry, org_id=org_id))
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)
     return {"status": "running"}
@@ -207,32 +207,42 @@ async def _review_one(candidate_id: str, i: int, project: dict, candidate: dict,
     if project.get("site_status") != "live":
         await _set(candidate_id, i, state="done", review=None, review_status="skipped",
                    review_note="Not reviewed: " + (project.get("site_note") or "the site could not be visited"))
-        return
+        return False
     await _set(candidate_id, i, state="reviewing")
     try:
         result = await review.review_project(project, project.get("pages") or [], project.get("screenshot"), candidate, job, client)
         await _set(candidate_id, i, state="done", review=result, review_status="done", review_note=None)
+        return True
     except review.AIUnavailable:
         await _set(candidate_id, i, state="done", review=None, review_status="ai_unavailable", review_note=AI_DOWN)
+        return False
 
 
-async def run_review(candidate_id: str, job: dict, retry: bool = False) -> None:
-    """Visit and review the claimed projects; failures are recorded per project, never raised."""
+async def run_review(candidate_id: str, job: dict, retry: bool = False, org_id: str = None) -> None:
+    """Visit and review the claimed projects; failures are recorded per project, never raised.
+
+    Each project was charged one AI call up front; projects that end without an AI review
+    (site not live, AI down, failed or timed out) are given back to ``org_id``'s quota.
+    """
     try:
         candidate = await app_resume.in_job(await db.candidates.find_one({"candidate_id": candidate_id}), str(job.get("_id")))
         projects = ((candidate or {}).get("project_review") or {}).get("projects") or []
 
         async def one(i, p, client):
             try:
-                await asyncio.wait_for(_review_one(candidate_id, i, p, candidate, job, retry, client), PROJECT_TIMEOUT_SECONDS)
+                return await asyncio.wait_for(_review_one(candidate_id, i, p, candidate, job, retry, client), PROJECT_TIMEOUT_SECONDS)
             except Exception as e:
                 logger.warning("Project review failed for candidate %s: %s", candidate_id, type(e).__name__)
                 await _set(candidate_id, i, state="failed",
                            review_note="Timed out" if isinstance(e, asyncio.TimeoutError) else "The review failed")
+                return False
 
         async with httpx.AsyncClient(follow_redirects=False) as client:
-            await asyncio.gather(*(one(i, p, client) for i, p in enumerate(projects)
-                                   if not retry or p.get("review_status") == "ai_unavailable"))
+            reviewed = await asyncio.gather(*(one(i, p, client) for i, p in enumerate(projects)
+                                              if not retry or p.get("review_status") == "ai_unavailable"))
+        unreviewed = reviewed.count(False)
+        if org_id and unreviewed:
+            await refund_quota(org_id, "ai_call", unreviewed, feature="project_reviews")
         await db.candidates.update_one({"candidate_id": candidate_id}, {"$set": {
             "project_review.status": "done", "project_review.reviewed_at": datetime.utcnow()}})
         # Cached interview questions predate these results: regenerate them on next open.

@@ -213,7 +213,7 @@ async def complete(provider: str, code: str, state_doc: dict) -> None:
     if provider == "slack":
         await db.slack_connections.update_one(
             {"org_id": state_doc["org_id"]},
-            {"$set": {"bot_token": provider_keys.encrypt(tokens["access_token"]),
+            {"$set": {"bot_token": provider_keys.encrypt(tokens["access_token"], state_doc["org_id"]),
                       "team": (tokens.get("team") or {}).get("name"), "scopes": tokens.get("scope", ""),
                       "connected_by": state_doc["uid"], "connected_at": now}},
             upsert=True)
@@ -225,11 +225,11 @@ async def complete(provider: str, code: str, state_doc: dict) -> None:
     fields = {
         "email": await _account_email(provider, tokens["access_token"]),
         "scopes": tokens.get("scope", ""),
-        "access_token": provider_keys.encrypt(tokens["access_token"]),
+        "access_token": provider_keys.encrypt(tokens["access_token"], state_doc["org_id"]),
         "expires_at": _expiry(tokens), "status": "active", "connected_at": now,
     }
     if tokens.get("refresh_token"):
-        fields["refresh_token"] = provider_keys.encrypt(tokens["refresh_token"])
+        fields["refresh_token"] = provider_keys.encrypt(tokens["refresh_token"], state_doc["org_id"])
     await db.user_connections.update_one(
         {"uid": state_doc["uid"], "org_id": state_doc["org_id"], "provider": provider}, {"$set": fields}, upsert=True)
 
@@ -258,8 +258,8 @@ async def access_token(conn: dict) -> str:
         raise ProviderError(expired_message(provider))
     try:
         if conn["expires_at"] > datetime.utcnow() + timedelta(seconds=60):
-            return provider_keys.decrypt(conn["access_token"])
-        refresh = provider_keys.decrypt(conn["refresh_token"]) if conn.get("refresh_token") else None
+            return provider_keys.decrypt(conn["access_token"], conn["org_id"])
+        refresh = provider_keys.decrypt(conn["refresh_token"], conn["org_id"]) if conn.get("refresh_token") else None
     except InvalidToken:
         refresh = None  # secret rotated: the stored tokens are unreadable
     if not refresh:
@@ -275,9 +275,9 @@ async def access_token(conn: dict) -> str:
             await _mark_expired(conn)
             raise ProviderError(expired_message(provider))
         raise
-    update = {"access_token": provider_keys.encrypt(tokens["access_token"]), "expires_at": _expiry(tokens)}
+    update = {"access_token": provider_keys.encrypt(tokens["access_token"], conn["org_id"]), "expires_at": _expiry(tokens)}
     if tokens.get("refresh_token"):  # Microsoft rotates refresh tokens
-        update["refresh_token"] = provider_keys.encrypt(tokens["refresh_token"])
+        update["refresh_token"] = provider_keys.encrypt(tokens["refresh_token"], conn["org_id"])
     await db.user_connections.update_one({"_id": conn["_id"]}, {"$set": update})
     conn.update(update)
     return tokens["access_token"]
@@ -325,7 +325,7 @@ async def drop_connections(uid: str, org_id: str, provider: Optional[str] = None
         try:
             token = doc.get("refresh_token") or doc.get("access_token")
             if token:
-                await revoke(doc["provider"], provider_keys.decrypt(token))
+                await revoke(doc["provider"], provider_keys.decrypt(token, doc["org_id"]))
         except Exception:  # unreadable token: nothing to revoke
             pass
     return len(docs)
@@ -375,8 +375,11 @@ async def slack_channels(org_id: str) -> list:
     doc = await db.slack_connections.find_one({"org_id": org_id})
     if not doc or not doc.get("bot_token"):
         raise ProviderError("Slack isn't connected")
-    body = await _slack(provider_keys.decrypt(doc["bot_token"]), "conversations.list",
-                        types="public_channel", exclude_archived="true", limit="200")
+    try:
+        token = provider_keys.decrypt(doc["bot_token"], org_id)
+    except InvalidToken:
+        raise ProviderError("The saved Slack credentials can't be read. Reconnect Slack.")
+    body = await _slack(token, "conversations.list", types="public_channel", exclude_archived="true", limit="200")
     return [{"id": c["id"], "name": c["name"]} for c in body.get("channels", [])]
 
 
@@ -391,7 +394,7 @@ async def slack_notify(org_id: str, text: str, dm_emails=()) -> dict:
     sent, errors = False, []
     try:
         if doc.get("bot_token"):
-            token = provider_keys.decrypt(doc["bot_token"])
+            token = provider_keys.decrypt(doc["bot_token"], org_id)
             if doc.get("channel_id"):
                 try:
                     await _slack(token, "chat.postMessage", channel=doc["channel_id"], text=text)
@@ -408,7 +411,7 @@ async def slack_notify(org_id: str, text: str, dm_emails=()) -> dict:
                     errors.append(f"DM to an interviewer failed: {exc}")
         elif doc.get("webhook"):
             async with _http(10) as http:
-                resp = await http.post(provider_keys.decrypt(doc["webhook"]), json={"text": text})
+                resp = await http.post(provider_keys.decrypt(doc["webhook"], org_id), json={"text": text})
             if resp.status_code < 400:
                 sent = True
             else:
