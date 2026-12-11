@@ -14,7 +14,7 @@ from difflib import SequenceMatcher
 
 from app.database import db
 from app.services.fact_checker_service import AIServiceUnavailable, _call_groq
-from app.services.task_queue import IN_PROGRESS_STATUSES, UPLOADS_ONLY
+from app.services.task_queue import IN_PROGRESS_STATUSES, UPLOADS_ONLY, claimed
 from app.utils.file_utils import UnreadableDocument, extract_document_bounded
 from app.utils.text_utils import as_data
 
@@ -262,7 +262,7 @@ async def prepare_upload(task: dict, path: str) -> dict:
         print(f"[COVER] Classification skipped for task {task.get('task_id')}: {type(e).__name__}")
         return resume
 
-    await db.tasks.update_one({"task_id": task["task_id"]}, {"$set": {
+    await db.tasks.update_one(claimed(task["task_id"]), {"$set": {
         "status": PENDING, "kind": "cover_letter", "classified_at": datetime.utcnow(),
         "cover_letter_text": text.strip()[:MAX_LETTER_CHARS],
         "letter_names": letter_names(text), "letter_stem": filename_stem(filename),

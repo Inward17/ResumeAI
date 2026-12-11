@@ -173,6 +173,22 @@ class TestWorkspaceDeletion:
         assert not await mock_db.users.find_one({"org_id": org_id})
         assert await mock_db.jobs.count_documents({}) == 1
 
+    async def test_slack_token_is_revoked_at_the_provider(self, client, mock_db, monkeypatch):
+        from app.services import integrations, provider_keys
+        from cryptography.fernet import Fernet
+        monkeypatch.setenv("PROVIDER_KEYS_SECRET", Fernet.generate_key().decode())
+        org_id = await _org(client, mock_db)
+        name = (await client.get("/api/org")).json()["name"]
+        await mock_db.slack_connections.insert_one(
+            {"org_id": org_id, "bot_token": provider_keys.encrypt("xoxb-bound", org_id)})
+        revoked = []
+
+        async def fake_revoke(provider, token):
+            revoked.append((provider, token))
+        monkeypatch.setattr(integrations, "revoke", fake_revoke)
+        assert (await client.request("DELETE", "/api/org", json={"confirm": name})).status_code == 200
+        assert ("slack", "xoxb-bound") in revoked
+
     async def test_409_while_a_task_is_processing(self, client, mock_db):
         org_id = await _org(client, mock_db)
         name = (await client.get("/api/org")).json()["name"]

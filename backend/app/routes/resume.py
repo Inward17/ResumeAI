@@ -24,10 +24,10 @@ from app.utils.file_utils import (MAX_DOCUMENT_PAGES, UnreadableDocument, conten
 from app.services.quota import rate_limit, refund_quota, use_quota
 from app.org import ensure_org, reject_api_key, verification_settings
 from app.services.skill_matching.pipeline import run_unified_skill_scoring
-from app.services.task_queue import task_queue, IN_PROGRESS_STATUSES, TERMINAL_STATUSES, UPLOADS_ONLY
+from app.services.task_queue import task_queue, claim_taken, claimed, IN_PROGRESS_STATUSES, TERMINAL_STATUSES, UPLOADS_ONLY
 from app.services import blind, cover_letter_service
 from app.services import provider_keys, retention, upload_store
-from app.services import erasure
+from app.services import erasure, scheduling
 from app.services.status_history import history_entry, set_status
 from app.services import audit
 
@@ -397,7 +397,7 @@ async def _parse_and_store(filename: str, task_id: str, owner_uid: str | None = 
                 
                 # Update task with resolved candidate ID so other operations can track it
                 await db.tasks.update_one(
-                    {"task_id": task_id},
+                    claimed(task_id),
                     {"$set": {"status": "parsed", "parsed_at": datetime.utcnow(), "resolved_candidate_id": real_candidate_id}}
                 )
                 
@@ -468,7 +468,7 @@ async def _parse_and_store(filename: str, task_id: str, owner_uid: str | None = 
         
         # Update task status
         await db.tasks.update_one(
-            {"task_id": task_id},
+            claimed(task_id),
             {"$set": {"status": "parsed", "parsed_at": datetime.utcnow(), "resolved_candidate_id": candidate_id}}
         )
         return candidate_id
@@ -478,7 +478,7 @@ async def _parse_and_store(filename: str, task_id: str, owner_uid: str | None = 
         traceback.print_exc()
         # The tasks API returns this, so no raw exception text (it can hold provider URLs and request details)
         await db.tasks.update_one(
-            {"task_id": task_id},
+            claimed(task_id),
             {"$set": {"status": "failed", "completed_at": datetime.utcnow(), "error": _parse_error_message(e)}}
         )
 
@@ -653,7 +653,7 @@ async def _run_unified_verification(candidate_id: str, job_id: str, task_id: str
         if not candidate:
             print(f"Candidate {candidate_id} not found for verification")
             await db.tasks.update_one(
-                {"task_id": task_id},
+                claimed(task_id),
                 {"$set": {"status": "failed", "completed_at": datetime.utcnow(),
                           "error": "The parsed candidate could not be found. Re-upload the resume to retry."}}
             )
@@ -661,7 +661,7 @@ async def _run_unified_verification(candidate_id: str, job_id: str, task_id: str
 
         if await _defer_verification(candidate_id, job_id):
             await db.tasks.update_one(
-                {"task_id": task_id},
+                claimed(task_id),
                 {"$set": {"status": "done", "completed_at": datetime.utcnow(),
                           "result": {"verified": False, "reason": "Below the shortlist threshold: not checked yet"}}}
             )
@@ -669,7 +669,7 @@ async def _run_unified_verification(candidate_id: str, job_id: str, task_id: str
         
         # Update task status
         await db.tasks.update_one(
-            {"task_id": task_id},
+            claimed(task_id),
             {"$set": {"status": "verifying", "verification_started_at": datetime.utcnow()}}
         )
         
@@ -685,6 +685,12 @@ async def _run_unified_verification(candidate_id: str, job_id: str, task_id: str
         # The application is still created, with scores re-read from the DB
         verification_dict = None
 
+    # This run's task was re-queued and picked up again (it stopped heartbeating): the newer run saves the result.
+    # A task that is gone was removed with its candidate or job: carry on, so the cleanup below runs.
+    if await claim_taken(task_id):
+        print(f"[APP] Task {task_id} was taken over by another run; dropping this result")
+        return
+
     # Create application record AFTER verification has fully resolved.
     # The task only reports success once the candidate is saved to the job's pipeline.
     try:
@@ -696,9 +702,9 @@ async def _run_unified_verification(candidate_id: str, job_id: str, task_id: str
     except CandidateRemoved:
         # The candidate was removed (and purged) while this resume was screened: don't keep
         # verification results this run wrote for them, and don't add them back to the job
-        await db.verification_data.delete_many({"$or": [{"candidateId": candidate_id}, {"candidate_id": candidate_id}]})
+        await _drop_late_verification(candidate_id)
         await db.tasks.update_one(
-            {"task_id": task_id},
+            claimed(task_id),
             {"$set": {"status": "failed", "completed_at": datetime.utcnow(),
                       "error": "This candidate was removed while the resume was being screened. Re-upload it to add them again."}}
         )
@@ -709,7 +715,7 @@ async def _run_unified_verification(candidate_id: str, job_id: str, task_id: str
         # Exception type only: the task's error is returned by the API, and driver
         # messages can contain database hosts
         await db.tasks.update_one(
-            {"task_id": task_id},
+            claimed(task_id),
             {"$set": {"status": "failed", "completed_at": datetime.utcnow(),
                       "error": "Could not save this candidate to the job. Re-upload the resume to retry."}}
         )
@@ -717,12 +723,12 @@ async def _run_unified_verification(candidate_id: str, job_id: str, task_id: str
 
     if verification_error is not None:
         await db.tasks.update_one(
-            {"task_id": task_id},
+            claimed(task_id),
             {"$set": {"status": "verification_failed", "completed_at": datetime.utcnow(), "error": verification_error}}
         )
     else:
         await db.tasks.update_one(
-            {"task_id": task_id},
+            claimed(task_id),
             {"$set": {"status": "done", "completed_at": datetime.utcnow(), "result": task_result}}
         )
 
@@ -733,6 +739,11 @@ class JobDeleted(Exception):
 
 class CandidateRemoved(Exception):
     """The candidate was removed from every job (and purged) while a resume was being screened."""
+
+
+async def _drop_late_verification(candidate_id: str) -> None:
+    """Delete verification results a run wrote after its candidate was removed and purged."""
+    await db.verification_data.delete_many({"$or": [{"candidateId": candidate_id}, {"candidate_id": candidate_id}]})
 
 
 UNCHECKED_SCORE_NOTE = ("Not scored: the check for hidden text in this file couldn't run, so read the resume "
@@ -989,7 +1000,7 @@ async def process_verify_task(task: dict):
         if task.get("only_failed"):
             # A result older than the resume on file belongs to an earlier upload: re-run everything
             previous = await _current_verification(candidate_id, candidate)
-        await db.tasks.update_one({"task_id": task["task_id"]},
+        await db.tasks.update_one(claimed(task["task_id"]),
                                   {"$set": {"status": "verifying", "verification_started_at": datetime.utcnow()}})
         try:
             verification = await _verify_candidate(candidate, previous)
@@ -997,6 +1008,12 @@ async def process_verify_task(task: dict):
             print(f"[VERIFY] Verification failed for {candidate_id}: {e!r}")
             traceback.print_exc()
             error = f"Verification failed ({type(e).__name__}). Try again later."
+        if await claim_taken(task["task_id"]):
+            return  # taken over by a newer run, which saves the result
+        if not await db.candidates.find_one({"candidate_id": candidate_id}, {"_id": 1}):
+            # Removed while it was being checked: don't keep the results this run wrote for them
+            await _drop_late_verification(candidate_id)
+            error = "The candidate no longer exists."
         for job_id in await db.applications.distinct("job_id", {"candidate_id": candidate_id}):
             try:
                 await _create_application(candidate_id, job_id, verification_data=verification, existing_only=True)
@@ -1005,7 +1022,7 @@ async def process_verify_task(task: dict):
             except Exception as e:
                 traceback.print_exc()
                 error = error or f"Could not update this candidate's scores ({type(e).__name__})."
-    await db.tasks.update_one({"task_id": task["task_id"]}, {"$set": {
+    await db.tasks.update_one(claimed(task["task_id"]), {"$set": {
         "status": "verification_failed" if error else "done", "completed_at": datetime.utcnow(), "error": error}})
 
 
@@ -1043,7 +1060,7 @@ async def process_resume_task(task: dict):
             await _parse_and_verify(task["filename"], task["task_id"], task["job_id"], task.get("owner_uid"),
                                     path=path, **split)
     except upload_store.UploadMissing:
-        await db.tasks.update_one({"task_id": task["task_id"]}, {"$set": {
+        await db.tasks.update_one(claimed(task["task_id"]), {"$set": {
             "status": "failed", "completed_at": datetime.utcnow(),
             "error": "The uploaded file is no longer available (the server restarted before it was processed). "
                      "Re-upload this resume."}})
@@ -1223,9 +1240,11 @@ def _tasks_of(candidate_id: str, **extra) -> dict:
 
 
 async def _upcoming_interview(job_id: str, candidate_id: str):
-    """An interview being booked or booked for the future: it has a calendar event and an invited candidate."""
+    """An interview being booked or booked for the future: it has a calendar event and an invited candidate.
+    A booking claim abandoned by a crashed attempt (older than BOOKING_CLAIM_TIMEOUT) doesn't count."""
     return await db.interviews.find_one({"job_id": job_id, "candidate_id": candidate_id, "$or": [
-        {"status": "booking"}, {"status": "scheduled", "end": {"$gte": datetime.utcnow()}}]}, {"_id": 1})
+        {"status": "booking", "booking_started_at": {"$gte": scheduling.claim_cutoff()}},
+        {"status": "scheduled", "end": {"$gte": datetime.utcnow()}}]}, {"_id": 1})
 
 
 _UPCOMING_MSG = ("This candidate has an upcoming interview. Cancel it on the Interviews page first, so the "
@@ -1286,7 +1305,7 @@ async def _remove(org_id: str | None, job_id: str, candidate_id: str, pair: dict
     # Close open self-scheduling links first, so no pick can book once we've looked;
     # then look again in case a pick claimed its link in between. Signed-in bookings
     # can't start: they need the application's booking lease, which the removal lease excludes.
-    await db.interviews.update_many({**pair, "status": "proposed"},
+    await db.interviews.update_many({"$and": [pair, {"$or": [{"status": "proposed"}, scheduling.stuck_booking()]}]},
                                     {"$set": {"status": "cancelled"}, "$unset": {"token_hash": ""}})
     if await _upcoming_interview(job_id, candidate_id):
         raise HTTPException(409, _UPCOMING_MSG)

@@ -76,3 +76,13 @@ def test_prefetch_list_matches_the_models_the_app_loads():
 
     assert prefetch_models.FASTEMBED_MODEL == EMBEDDING_MODEL
     assert set(prefetch_models.TRANSFORMERS_MODELS) == {CODEBERT_MODEL, BGE_MODEL}
+
+
+def test_hugging_face_deploy_copies_proxy_and_key_settings():
+    from pathlib import Path
+    workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci-cd.yml").read_text(encoding="utf-8")
+    deploy = workflow[workflow.index("Upload backend and sync settings"):]
+    assert "PROVIDER_KEYS_SECRET: ${{ secrets.PROVIDER_KEYS_SECRET }}" in deploy
+    assert '"PROVIDER_KEYS_SECRET"]' in deploy  # in the Space secrets list
+    assert "FORWARDED_ALLOW_IPS: ${{ vars.FORWARDED_ALLOW_IPS }}" in deploy
+    assert '"FORWARDED_ALLOW_IPS": os.environ.get("FORWARDED_ALLOW_IPS"' in deploy  # in the Space variables

@@ -2,6 +2,7 @@
 Issue #5: a resume task must only report success after the candidate's
 application is saved to the job's pipeline.
 """
+import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -188,3 +189,71 @@ class TestRetry:
         await resume._run_unified_verification("c1", JOB_ID)
         app = await mock_db.applications.find_one({})
         assert app["status"] == "Under Review" and app["recruiter_notes"] == "" and app["application_date"]
+
+
+class TestStaleRun:
+    """A run whose task was re-queued and claimed again must not overwrite the newer run."""
+
+    async def _run_with_takeover(self, mock_db):
+        from app.services import task_queue as tq
+        await _candidate(mock_db, github_username="jane")
+        await mock_db.tasks.update_one({"task_id": "c1"}, {"$set": {"status": "queued", "attempts": 0}})
+        stale = tq.TaskQueue()
+        task = await stale._claim()
+
+        async def taken_over(*args, **kwargs):
+            # Meanwhile: no heartbeat seen, re-queued, and claimed by another instance
+            await mock_db.tasks.update_one({"task_id": "c1"}, {"$set": {"status": "queued"}, "$unset": {"worker_id": ""}})
+            assert await tq.TaskQueue()._claim()
+            await mock_db.tasks.update_one({"task_id": "c1"}, {"$set": {"status": "verifying"}})
+            return _verified_result()
+
+        async def handler(t):
+            await resume._run_unified_verification("c1", JOB_ID, t["task_id"])
+        stale._handler, stale._slots = handler, asyncio.Semaphore(0)
+        with patch.object(resume.unified_verification_service, "run_unified_verification", new=taken_over):
+            await stale._run(task)
+        return stale
+
+    async def test_stale_completion_does_not_overwrite_the_new_run(self, mock_db):
+        stale = await self._run_with_takeover(mock_db)
+        task = await _task(mock_db)
+        assert task["status"] == "verifying" and task["worker_id"] != stale.worker_id
+        assert "completed_at" not in task
+        # and its result is dropped: the new run saves the application
+        assert await mock_db.applications.count_documents({}) == 0
+
+    async def test_removed_while_verifying_still_cleans_up(self, mock_db):
+        """Recovery gave up on the task and the candidate was removed (task deleted with them) while
+        this worker was still verifying: the removal cleanup runs instead of keeping its results."""
+        from app.services import task_queue as tq
+        await _candidate(mock_db, github_username="jane")
+        await mock_db.tasks.update_one({"task_id": "c1"}, {"$set": {"status": "queued", "attempts": 0}})
+        queue = tq.TaskQueue()
+        task = await queue._claim()
+
+        async def removed_meanwhile(*args, **kwargs):
+            await mock_db.verification_data.insert_one({"candidateId": "c1", "late": True})
+            await mock_db.tasks.delete_many({"task_id": "c1"})
+            await mock_db.candidates.delete_many({"candidate_id": "c1"})
+            return _verified_result()
+
+        async def handler(t):
+            await resume._run_unified_verification("c1", JOB_ID, t["task_id"])
+        queue._handler, queue._slots = handler, asyncio.Semaphore(0)
+        with patch.object(resume.unified_verification_service, "run_unified_verification", new=removed_meanwhile):
+            await queue._run(task)
+        assert await mock_db.verification_data.count_documents({}) == 0
+        assert await mock_db.applications.count_documents({}) == 0
+
+    async def test_outside_the_queue_writes_are_unchanged(self, mock_db):
+        await _candidate(mock_db)
+        await resume._run_unified_verification("c1", JOB_ID)
+        assert (await _task(mock_db))["status"] == "done"
+
+
+def _verified_result():
+    result = MagicMock()
+    result.matchScore.overallCredibility = 70
+    result.to_mongo_dict.return_value = {"matchScore": {"overallCredibility": 70}}
+    return result
