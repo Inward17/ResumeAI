@@ -50,6 +50,7 @@ const ProductTour = () => {
   const [step, setStep] = useState(0);
   const [rect, setRect] = useState(null);
   const cardRef = useRef(null);
+  const previousFocusRef = useRef(null);
 
   const markDone = useCallback(() => {
     if (!user?.uid) return;
@@ -60,9 +61,20 @@ const ProductTour = () => {
     }
   }, [user?.uid]);
 
+  const openTour = useCallback(() => {
+    previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setStep(0);
+    setOpen(true);
+  }, []);
+
   const finish = useCallback(() => {
     markDone();
     setOpen(false);
+    const target = previousFocusRef.current;
+    previousFocusRef.current = null;
+    if (target && target.isConnected) {
+      requestAnimationFrame(() => target.focus());
+    }
   }, [markDone]);
 
   // Open automatically once per signed-in user (never in dev AUTH_BYPASS / Playwright)
@@ -70,23 +82,18 @@ const ProductTour = () => {
     if (loading || !user?.uid || AUTH_BYPASS) return;
     try {
       if (!localStorage.getItem(storageKey(user.uid))) {
-        setStep(0);
-        setOpen(true);
+        openTour();
       }
     } catch {
       /* private mode: skip auto-launch so it doesn't repeat every refresh */
     }
-  }, [loading, user?.uid]);
+  }, [loading, user?.uid, openTour]);
 
   // Allow replaying the tour from anywhere via custom event
   useEffect(() => {
-    const onReplay = () => {
-      setStep(0);
-      setOpen(true);
-    };
-    window.addEventListener('resumeai:tour', onReplay);
-    return () => window.removeEventListener('resumeai:tour', onReplay);
-  }, []);
+    window.addEventListener('resumeai:tour', openTour);
+    return () => window.removeEventListener('resumeai:tour', openTour);
+  }, [openTour]);
 
   // Track highlighted nav element rect on step change / resize
   useEffect(() => {
@@ -97,11 +104,38 @@ const ProductTour = () => {
     return () => window.removeEventListener('resize', update);
   }, [open, step]);
 
-  // Close on Escape
+  // Trap Tab inside the modal card and close on Escape
   useEffect(() => {
     if (!open) return undefined;
     const onKeyDown = (e) => {
-      if (e.key === 'Escape') finish();
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        finish();
+        return;
+      }
+      if (e.key !== 'Tab' || !cardRef.current) return;
+      const focusables = Array.from(
+        cardRef.current.querySelectorAll(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      );
+      if (focusables.length === 0) {
+        e.preventDefault();
+        cardRef.current.focus();
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement;
+      if (e.shiftKey) {
+        if (!cardRef.current.contains(active) || active === first || active === cardRef.current) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (!cardRef.current.contains(active) || active === last) {
+        e.preventDefault();
+        first.focus();
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -109,6 +143,12 @@ const ProductTour = () => {
 
   useEffect(() => {
     if (open) cardRef.current?.focus();
+  }, [open]);
+
+  useEffect(() => {
+    if (open && cardRef.current && !cardRef.current.contains(document.activeElement)) {
+      cardRef.current.focus();
+    }
   }, [open, step]);
 
   if (!open) return null;
