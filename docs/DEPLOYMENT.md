@@ -5,7 +5,7 @@
 | Job | When | What |
 |---|---|---|
 | Backend tests | Always | `pytest` with CPU-only PyTorch; every external service is mocked |
-| Frontend build | Always | `yarn build` for GitHub Pages (base path `/<repo>/`, `404.html` fallback for deep links) |
+| Frontend build | Always | `yarn build` for GitHub Pages (base path `/<repo>/`; prerenders `/`, `/privacy`, `/terms` and writes the `404.html` app shell for deep links) |
 | Deploy frontend | Push to `main`, tests and build green | Publishes `frontend/dist` to **GitHub Pages** |
 | Deploy backend | Push to `main`, tests green, `HF_SPACE` set | Uploads `backend/` to a **Hugging Face Docker Space** and syncs its settings |
 
@@ -70,6 +70,7 @@ Merge to `main` (or **Actions → CI/CD → Run workflow** on `main`). The first
 - **Uploaded resumes** are stored in MongoDB (`upload_files`, one document per file, at most `MAX_UPLOAD_MB`, capped at 15) until processed, then deleted; a TTL index removes any still there (failed or never processed) after `TASK_MAX_QUEUE_AGE_HOURS` + 24 h. No instance keeps a copy on disk (a worker writes a temporary file only while it processes the task, and removes it however the task ends), so a redeploy or restart loses nothing: tasks it interrupted are re-queued (right away on a clean shutdown, after `TASK_STALE_SECONDS` after a crash) and any instance continues them. On the Atlas free tier (512 MB) keep in mind that a large queued batch occupies its file size until processed.
 - **Several instances** can share one database: task claims are atomic, rate limits are counters in MongoDB (`rate_limits`, one-minute windows), and workspace provider keys are read from MongoDB on each request, so a removed key stops working on every instance at once. Project reviews running on an instance that shuts down are marked interrupted and can be run again at once; after a crash they can be re-run after 15 minutes.
 - **Pull requests** run tests and the build but never deploy.
+- **Search engines (public name HireCert):** `yarn build` runs `frontend/scripts/prerender.mjs`, which server-renders the public pages into `dist/index.html`, `dist/privacy/index.html` and `dist/terms/index.html` (status 200, real text, per-page title and canonical) and copies the plain app shell to `dist/404.html`, which Pages serves for every other path (status 404; the app marks those pages `noindex`). Canonical URLs use the trailing-slash form Pages serves (`/ResumeAI/privacy/`); set `SITE_URL` at build time if the site lives elsewhere. To get indexed, add a **URL-prefix** property for `https://inward17.github.io/ResumeAI/` in Google Search Console (verify with the HTML-tag method: put the meta tag in `frontend/index.html`) and submit `https://inward17.github.io/ResumeAI/sitemap.xml`. There is no `robots.txt`: Pages would only serve it under `/ResumeAI/`, where crawlers don't look.
 - The backend image (`backend/Dockerfile`) runs on any container host: set `PORT` and the variables in `backend/.env.example`. See below.
 
 ## Running the backend image on other hosts

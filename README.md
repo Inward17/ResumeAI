@@ -1,5 +1,7 @@
 # ResumeAI
 
+**HireCert** is the public name of the hosted app (<https://inward17.github.io/ResumeAI/>); the repository and code are still called ResumeAI.
+
 AI resume screening for hiring teams. ResumeAI parses every resume with Gemini, checks the candidate's claims against GitHub, LinkedIn and the web, scores them against your job description, and ranks the pipeline so recruiters start with the strongest, most credible candidates.
 
 ## Features

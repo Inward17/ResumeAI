@@ -5,8 +5,42 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#f6f3ed" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#141311" media="(prefers-color-scheme: dark)" />
-    <meta name="description" content="ResumeAI — AI resume screening and candidate verification" />
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%231c1a17'/%3E%3Cpath d='M12 5 5 8.5l7 3.5 7-3.5L12 5zM5 15.5 12 19l7-3.5M5 12l7 3.5 7-3.5' fill='none' stroke='white' stroke-width='1.8' stroke-linejoin='round'/%3E%3C/svg%3E" />
+    <meta name="description" content="HireCert screens resumes against your job skill by skill and checks candidate claims against GitHub, LinkedIn and the web. Evidence-based hiring." />
+    <link rel="icon" href="%BASE_URL%hirecert-mark.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="%BASE_URL%apple-touch-icon.png" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="HireCert" />
+    <meta property="og:title" content="HireCert — AI resume screening and candidate verification" />
+    <meta property="og:description" content="HireCert screens resumes against your job skill by skill and checks candidate claims against GitHub, LinkedIn and the web. Evidence-based hiring." />
+    <meta property="og:url" content="https://inward17.github.io/ResumeAI/" />
+    <meta property="og:image" content="https://inward17.github.io/ResumeAI/og-image.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="HireCert: hire on evidence" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="HireCert — AI resume screening and candidate verification" />
+    <meta name="twitter:description" content="HireCert screens resumes against your job skill by skill and checks candidate claims against GitHub, LinkedIn and the web. Evidence-based hiring." />
+    <meta name="twitter:image" content="https://inward17.github.io/ResumeAI/og-image.png" />
+    <script type="application/ld+json">
+      [
+        {
+          "@context": "https://schema.org",
+          "@type": "SoftwareApplication",
+          "name": "HireCert",
+          "applicationCategory": "BusinessApplication",
+          "operatingSystem": "Web",
+          "url": "https://inward17.github.io/ResumeAI/",
+          "description": "HireCert screens resumes against your job skill by skill and checks candidate claims against GitHub, LinkedIn and the web. Evidence-based hiring.",
+          "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
+        },
+        {
+          "@context": "https://schema.org",
+          "@type": "WebSite",
+          "name": "HireCert",
+          "url": "https://inward17.github.io/ResumeAI/"
+        }
+      ]
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Instrument+Serif:ital@0;1&family=Playfair+Display:ital,wght@0,400..700;1,400..700&display=swap" rel="stylesheet" />
@@ -19,10 +53,14 @@
         }
       } catch (e) {}
     </script>
-    <title>ResumeAI</title>
+    <title>HireCert — AI resume screening and candidate verification</title>
   </head>
   <body>
-    <noscript>You need to enable JavaScript to run ResumeAI.</noscript>
+    <noscript>
+      <p>HireCert is AI resume screening for hiring teams. It scores every resume against your job skill by skill and checks
+      candidate claims against GitHub, LinkedIn and the web, so each score shows the evidence behind it.
+      The app needs JavaScript. Read the <a href="%BASE_URL%privacy/">Privacy notice</a> or the <a href="%BASE_URL%terms/">Terms</a>.</p>
+    </noscript>
     <div id="root"></div>
     <script type="module" src="/src/main.jsx"></script>
   </body>
