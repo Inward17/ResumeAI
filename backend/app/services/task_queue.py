@@ -142,6 +142,8 @@ class TaskQueue:
                     await recover_stale_tasks()
                     # Resume files a candidate removal couldn't delete (read-only volume, permissions)
                     await erasure.retry_file_cleanup()
+                    # Calendar events a booking created but couldn't record or take back
+                    await erasure.retry_unsaved_events()
                     last_recovery = datetime.utcnow()
 
                 await self._slots.acquire()

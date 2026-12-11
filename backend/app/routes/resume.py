@@ -26,7 +26,7 @@ from app.services.skill_matching.pipeline import run_unified_skill_scoring
 from app.services.task_queue import task_queue, claim_taken, claimed, IN_PROGRESS_STATUSES, TERMINAL_STATUSES, UPLOADS_ONLY
 from app.services import blind, cover_letter_service
 from app.services import provider_keys, retention, upload_store
-from app.services import erasure
+from app.services import erasure, scheduling
 from app.services.status_history import history_entry, set_status
 from app.services import audit
 
@@ -1236,9 +1236,11 @@ def _tasks_of(candidate_id: str, **extra) -> dict:
 
 
 async def _upcoming_interview(job_id: str, candidate_id: str):
-    """An interview being booked or booked for the future: it has a calendar event and an invited candidate."""
+    """An interview being booked or booked for the future: it has a calendar event and an invited candidate.
+    A booking claim abandoned by a crashed attempt (older than BOOKING_CLAIM_TIMEOUT) doesn't count."""
     return await db.interviews.find_one({"job_id": job_id, "candidate_id": candidate_id, "$or": [
-        {"status": "booking"}, {"status": "scheduled", "end": {"$gte": datetime.utcnow()}}]}, {"_id": 1})
+        {"status": "booking", "booking_started_at": {"$gte": scheduling.claim_cutoff()}},
+        {"status": "scheduled", "end": {"$gte": datetime.utcnow()}}]}, {"_id": 1})
 
 
 _UPCOMING_MSG = ("This candidate has an upcoming interview. Cancel it on the Interviews page first, so the "
@@ -1299,7 +1301,7 @@ async def _remove(org_id: str | None, job_id: str, candidate_id: str, pair: dict
     # Close open self-scheduling links first, so no pick can book once we've looked;
     # then look again in case a pick claimed its link in between. Signed-in bookings
     # can't start: they need the application's booking lease, which the removal lease excludes.
-    await db.interviews.update_many({**pair, "status": "proposed"},
+    await db.interviews.update_many({"$and": [pair, {"$or": [{"status": "proposed"}, scheduling.stuck_booking()]}]},
                                     {"$set": {"status": "cancelled"}, "$unset": {"token_hash": ""}})
     if await _upcoming_interview(job_id, candidate_id):
         raise HTTPException(409, _UPCOMING_MSG)

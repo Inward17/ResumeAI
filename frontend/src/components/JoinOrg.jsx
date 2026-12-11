@@ -7,6 +7,8 @@ import { useToast } from '../hooks/use-toast';
 import { previewInvite, acceptInvite } from '../services/orgService';
 import { Card, Button, EmptyState, PageContainer } from './common';
 
+const keysRevokedNote = (n) => (n ? `Your ${n} API key${n === 1 ? ' was' : 's were'} revoked: only owners and admins can hold keys.` : undefined);
+
 /** /join/:token — accept an invitation (the route is behind sign-in, so the invitee signs in first) */
 const JoinOrg = () => {
   const { token } = useParams();
@@ -24,8 +26,8 @@ const JoinOrg = () => {
   const join = async () => {
     setJoining(true);
     try {
-      await acceptInvite(token);
-      toast({ title: `Welcome to ${invite.org_name}` });
+      const res = await acceptInvite(token);
+      toast({ title: `Welcome to ${invite.org_name}`, description: keysRevokedNote(res?.api_keys_revoked) });
       window.dispatchEvent(new Event('resumeai:org'));
       navigate('/dashboard', { replace: true });
     } catch (err) {
