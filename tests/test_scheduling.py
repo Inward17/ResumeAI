@@ -630,11 +630,13 @@ class TestStuckBooking:
 class TestUnsavedEventCleanup:
     """A calendar event a booking couldn't record or delete is kept in calendar_tombstones and retried."""
 
-    async def item(self, mock_db, setup, interview_id, minutes_ago=5):
+    async def item(self, mock_db, setup, interview_id, minutes_ago=5, event="g-evt", **extra):
+        created = datetime.utcnow() - timedelta(minutes=minutes_ago)
         await mock_db.calendar_tombstones.insert_one({
             "interview_id": str(interview_id), "org_id": setup["org_id"], "organizer_uid": "test-user",
-            "provider": "google", "provider_account": "tester@example.com", "provider_event_id": "g-evt",
-            "reason": "booking_unconfirmed", "attempts": 0, "created_at": datetime.utcnow() - timedelta(minutes=minutes_ago)})
+            "provider": "google", "provider_account": "tester@example.com", "provider_event_id": event,
+            "reason": "booking_unconfirmed", "attempts": 0, "created_at": created,
+            "next_try_at": created + timedelta(minutes=1), **extra})
 
     def deletes(self, fake):
         return [r for r in fake.calls("www.googleapis.com", "/events/g-evt") if r.method == "DELETE"]
@@ -714,4 +716,32 @@ class TestUnsavedEventCleanup:
         await self.item(mock_db, setup, ObjectId())
         with patch("app.services.scheduling.cancel_event", AsyncMock(side_effect=integrations.ProviderError("HTTP 503"))):
             assert await erasure.retry_unsaved_events() == 1
-        assert (await mock_db.calendar_tombstones.find_one({}))["attempts"] == 1
+        item = await mock_db.calendar_tombstones.find_one({})
+        assert item["attempts"] == 1 and item["next_try_at"] > datetime.utcnow() + timedelta(minutes=1)
+        with patch("app.services.scheduling.cancel_event", AsyncMock(side_effect=integrations.ProviderError("HTTP 503"))):
+            assert await erasure.retry_unsaved_events() == 0  # backed off: not due yet
+
+    async def test_failing_backlog_does_not_starve_a_newer_item(self, client, setup, fake, mock_db):
+        from bson import ObjectId
+        from unittest.mock import patch
+        from app.services import erasure, integrations
+        for n in range(60):  # older items whose delete keeps failing
+            await self.item(mock_db, setup, ObjectId(), minutes_ago=30, event=f"stuck-{n}")
+        await self.item(mock_db, setup, ObjectId(), minutes_ago=5, event="g-evt")
+
+        async def cancel(conn, event_id):
+            if event_id.startswith("stuck-"):
+                raise integrations.ProviderError("HTTP 503")
+        with patch("app.services.scheduling.cancel_event", cancel):
+            await erasure.retry_unsaved_events()  # first 50 stuck items fail and back off
+            await erasure.retry_unsaved_events()  # the rest are due, then the newer one
+        assert not await mock_db.calendar_tombstones.find_one({"provider_event_id": "g-evt"})
+        assert await mock_db.calendar_tombstones.count_documents({}) == 60
+
+    async def test_item_without_next_try_is_still_swept(self, client, setup, fake, mock_db):
+        from bson import ObjectId
+        from app.services import erasure
+        await self.item(mock_db, setup, ObjectId())
+        await mock_db.calendar_tombstones.update_many({}, {"$unset": {"next_try_at": ""}})
+        assert await erasure.retry_unsaved_events() == 0
+        assert await mock_db.calendar_tombstones.count_documents({}) == 0

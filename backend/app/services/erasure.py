@@ -228,6 +228,12 @@ async def keep_calendar_tombstones(query: dict) -> int:
 # ── Calendar events a booking created but couldn't record ──────────────
 
 UNSAVED_GRACE_SECONDS = 60  # let a write still in flight land before deciding
+UNSAVED_MAX_BACKOFF_SECONDS = 6 * 3600
+
+
+def _next_try(attempts: int) -> datetime:
+    """Exponential backoff after a failed cleanup: 2, 4, 8 ... minutes, at most 6 hours."""
+    return datetime.utcnow() + timedelta(seconds=min(UNSAVED_MAX_BACKOFF_SECONDS, 60 * 2 ** max(attempts, 1)))
 
 
 async def keep_unsaved_event(iv: dict, conn: dict, event_id: str, reason: str) -> None:
@@ -239,7 +245,8 @@ async def keep_unsaved_event(iv: dict, conn: dict, event_id: str, reason: str) -
             {"$setOnInsert": {"interview_id": str(iv["_id"]), "org_id": iv.get("org_id"),
                               "organizer_uid": iv.get("organizer_uid"), "provider": conn.get("provider"),
                               "provider_account": conn.get("email"), "provider_event_id": event_id,
-                              "reason": reason, "created_at": datetime.utcnow(), "attempts": 0}},
+                              "reason": reason, "created_at": datetime.utcnow(), "attempts": 0,
+                              "next_try_at": datetime.utcnow() + timedelta(seconds=UNSAVED_GRACE_SECONDS)}},
             upsert=True)
     except Exception:
         logger.error("Interview %s: calendar event %s (%s) needs cleanup and couldn't be recorded (%s)",
@@ -252,9 +259,13 @@ async def retry_unsaved_events(limit: int = 50) -> int:
     from bson import ObjectId
     from app.services import integrations, scheduling
     left = 0
-    cutoff = datetime.utcnow() - timedelta(seconds=UNSAVED_GRACE_SECONDS)
-    async for item in db.calendar_tombstones.find({"interview_id": {"$exists": True},
-                                                   "created_at": {"$lt": cutoff}}).limit(limit):
+    now = datetime.utcnow()
+    # Due items, earliest first, so a backlog that keeps failing (backed off) can't starve newer ones.
+    # Items from before next_try_at existed sort first and fall back to the creation grace period.
+    due = {"interview_id": {"$exists": True}, "$or": [
+        {"next_try_at": {"$lte": now}},
+        {"next_try_at": {"$exists": False}, "created_at": {"$lt": now - timedelta(seconds=UNSAVED_GRACE_SECONDS)}}]}
+    async for item in db.calendar_tombstones.find(due).sort("next_try_at", 1).limit(limit):
         iv = await db.interviews.find_one({"_id": ObjectId(item["interview_id"])}, {"status": 1, "provider_event_id": 1})
         if iv and iv.get("status") == "scheduled" and iv.get("provider_event_id") == item["provider_event_id"]:
             await db.calendar_tombstones.delete_one({"_id": item["_id"]})
@@ -271,6 +282,7 @@ async def retry_unsaved_events(limit: int = 50) -> int:
                     continue
         # Calendar not connected any more, or the provider refused: try again on the next sweep
         left += 1
-        await db.calendar_tombstones.update_one({"_id": item["_id"]}, {"$set": {"last_try": datetime.utcnow()},
-                                                                       "$inc": {"attempts": 1}})
+        attempts = item.get("attempts", 0) + 1
+        await db.calendar_tombstones.update_one({"_id": item["_id"]}, {"$set": {
+            "last_try": datetime.utcnow(), "attempts": attempts, "next_try_at": _next_try(attempts)}})
     return left
