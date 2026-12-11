@@ -83,6 +83,11 @@ _INDEXES = [
     ("applications", [("job_id", ASCENDING), ("candidate_id", ASCENDING)], {"unique": True}),
     ("applications", [("candidate_id", ASCENDING)], {}),
     ("verification_data", [("candidateId", ASCENDING)], {}),
+    # One result per person (and per resume version once results carry one; a missing resumeVersion
+    # indexes as null): the first write is insert-only, so two runs can't both create it
+    ("verification_data", [("candidateId", ASCENDING), ("resumeVersion", ASCENDING)],
+     {"unique": True, "name": "one_verification_per_candidate_version",
+      "partialFilterExpression": {"candidateId": {"$exists": True}}}),
     ("verification_data", [("candidate_id", ASCENDING)], {}),
     ("jobs", [("owner_uid", ASCENDING), ("posted_at", DESCENDING)], {}),
     ("users", [("uid", ASCENDING)], {"unique": True}),

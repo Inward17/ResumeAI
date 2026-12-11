@@ -7,6 +7,7 @@ import os
 from typing import Dict, List, Optional, Any, Tuple
 from datetime import datetime
 
+from pymongo.errors import DuplicateKeyError
 from rapidfuzz import fuzz
 
 from app import database, telemetry
@@ -667,13 +668,19 @@ class UnifiedVerificationService:
         candidate_id = verification_data.candidateId
         newer_or_same = {"candidateId": candidate_id, "$or": [{"runStartedAt": {"$exists": False}},
                                                              {"runStartedAt": {"$lte": started}}]}
-        result = await self.db.verification_data.update_one(newer_or_same, update)
-        if result.matched_count:
+        if (await self.db.verification_data.update_one(newer_or_same, update)).matched_count:
             return
-        if await self.db.verification_data.find_one({"candidateId": candidate_id}, {"_id": 1}):
-            logger.info("Verification of %s dropped: a newer run already saved its result", candidate_id)
-            return
-        await self.db.verification_data.update_one({"candidateId": candidate_id}, update, upsert=True)
+        # No result this run may replace. Only the first result for the person is inserted, and
+        # insert-only: the unique index (app.database) refuses it if another run inserted first,
+        # and the guarded update is then tried once more, so a newer result is never replaced.
+        if not await self.db.verification_data.find_one({"candidateId": candidate_id}, {"_id": 1}):
+            try:
+                await self.db.verification_data.insert_one({**doc, "createdAt": created_at})
+                return
+            except DuplicateKeyError:
+                if (await self.db.verification_data.update_one(newer_or_same, update)).matched_count:
+                    return
+        logger.info("Verification of %s dropped: a newer run already saved its result", candidate_id)
 
 
 def _source_status(value) -> str:

@@ -398,3 +398,29 @@ class TestVerificationResultFencing:
         assert await self._stored(mock_db) == 50
         await svc._persist_to_db(self._result(60))
         assert await self._stored(mock_db) == 60
+
+    async def test_newer_first_result_landing_before_the_fallback_is_kept(self, mock_db, monkeypatch):
+        from app.database import _INDEXES
+        from app.services.unified_verification import unified_verification_service as svc
+        for collection, keys, options in _INDEXES:
+            if collection == "verification_data":
+                await mock_db[collection].create_index(keys, **options)
+        await _insert_task(mock_db, "t1")
+        old_queue = tq.TaskQueue()
+        old = await old_queue._claim()
+        tq._current_claim.set(("t1", {"worker_id": old_queue.worker_id, "claim_id": old["claim_id"]}, old["started_at"]))
+
+        collection_type = type(mock_db.verification_data)
+        real_find = collection_type.find_one
+
+        async def newer_lands_meanwhile(self, *args, **kwargs):
+            result = await real_find(self, *args, **kwargs)
+            if self.name == "verification_data" and result is None:
+                await self.insert_one({"candidateId": "cand-1", "matchScore": {"overallCredibility": 90},
+                                       "runStartedAt": old["started_at"] + timedelta(seconds=5)})
+            return result
+        monkeypatch.setattr(collection_type, "find_one", newer_lands_meanwhile)
+        await svc._persist_to_db(self._result(40))
+        monkeypatch.setattr(collection_type, "find_one", real_find)
+        assert await self._stored(mock_db) == 90
+        assert await mock_db.verification_data.count_documents({}) == 1
