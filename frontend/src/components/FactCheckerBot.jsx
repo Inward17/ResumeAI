@@ -9,7 +9,7 @@ const MAX_MESSAGE = 2000;
 
 const SUGGESTIONS = ['Is their most recent role verified?', 'Do their GitHub projects match the resume?', 'Which resume claims have no supporting evidence?'];
 
-const FactCheckerBot = ({ candidateId, candidateName, onClose, showHeader = true }) => {
+const FactCheckerBot = ({ candidateId, candidateName, jobId, onClose, showHeader = true }) => {
   const [messages, setMessages] = useState([
     { role: 'assistant', text: `Ask me to check any claim about ${candidateName}. I'll look at the resume and the verification evidence.` },
   ]);
@@ -31,7 +31,7 @@ const FactCheckerBot = ({ candidateId, candidateName, onClose, showHeader = true
     setMessages((prev) => [...prev, { role: 'user', text: userMsg }]);
     setIsTyping(true);
     try {
-      const data = await factCheck(candidateId, userMsg, candidateName);
+      const data = await factCheck(candidateId, userMsg, candidateName, jobId);
       setMessages((prev) => [...prev, { role: 'assistant', text: data.response, condition: data.condition }]);
       // Clear the draft only once the check went through (and only if it wasn't edited meanwhile)
       setInputValue((current) => (current.trim() === userMsg ? '' : current));

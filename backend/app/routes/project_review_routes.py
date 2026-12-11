@@ -21,7 +21,7 @@ from fastapi.responses import JSONResponse
 from app.auth import AuthUser, get_current_user, require_job_action, require_job_owner
 from app.database import db
 from app.org import ensure_org
-from app.services import audit, blind
+from app.services import app_resume, audit, blind
 from app.services.quota import rate_limit, refund_quota, use_quota
 from app.services.project_reviews import discovery, review, visit
 
@@ -42,13 +42,16 @@ def max_projects() -> int:
 
 
 async def _context(job_id: str, candidate_id: str):
-    if not await db.applications.find_one({"job_id": job_id, "candidate_id": candidate_id}, {"_id": 1}):
+    app = await db.applications.find_one({"job_id": job_id, "candidate_id": candidate_id}, {"resume": 1})
+    if not app:
         raise HTTPException(404, "Candidate not found")
     candidate = await db.candidates.find_one({"candidate_id": candidate_id})
     if not candidate:
         raise HTTPException(404, "Candidate not found")
-    verification = await db.verification_data.find_one(
-        {"$or": [{"candidateId": candidate_id}, {"candidate_id": candidate_id}]},
+    # Projects from the resume this application keeps, not another job's later upload
+    candidate = app_resume.overlay(candidate, app)
+    verification = await app_resume.verification(
+        candidate_id, candidate,
         {"portfoliosData": 1, "githubData.github_v2_data.homepages": 1,
          "githubData.github_v2_data.resumeVerification.matches": 1})
     return candidate, verification
@@ -222,7 +225,7 @@ async def run_review(candidate_id: str, job: dict, retry: bool = False, org_id: 
     (site not live, AI down, failed or timed out) are given back to ``org_id``'s quota.
     """
     try:
-        candidate = await db.candidates.find_one({"candidate_id": candidate_id})
+        candidate = await app_resume.in_job(await db.candidates.find_one({"candidate_id": candidate_id}), str(job.get("_id")))
         projects = ((candidate or {}).get("project_review") or {}).get("projects") or []
 
         async def one(i, p, client):

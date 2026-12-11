@@ -221,7 +221,7 @@ class TestParseStep:
              patch("app.routes.resume._run_unified_verification", new=AsyncMock()) as verify:
             await process_resume_task(task)
         parse.assert_not_called()
-        verify.assert_awaited_once_with("c-existing", "j1", "t1")
+        verify.assert_awaited_once_with("c-existing", "j1", "t1", resume=None)  # no stored upload copy
 
 
 class TestJobDeletionCleansFiles:

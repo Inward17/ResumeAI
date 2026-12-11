@@ -39,8 +39,9 @@ async def get_verification_status(request: VerificationStatusRequest, user: Auth
     
     await require_candidate_access(request.candidate_id, user)
     
+    # Not tied to a job: the latest check of any resume version
     result = await db.verification_data.find_one(
-        {"candidateId": request.candidate_id}
+        {"candidateId": request.candidate_id}, sort=[("updatedAt", -1)]
     )
     
     if not result:
@@ -60,8 +61,9 @@ async def get_verification_status_get(candidate_id: str, user: AuthUser = Depend
     """GET endpoint for verification status (for easy testing)"""
     from app.database import db
     
+    # Not tied to a job: the latest check of any resume version
     result = await db.verification_data.find_one(
-        {"candidateId": candidate_id}
+        {"candidateId": candidate_id}, sort=[("updatedAt", -1)]
     )
     
     if not result:

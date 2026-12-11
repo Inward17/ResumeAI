@@ -456,7 +456,8 @@ async def build_report(user, job_id: Optional[str], start: Optional[date], end: 
     async for v in db.verification_data.find(
             {"$or": [{"candidateId": {"$in": cids}}, {"candidate_id": {"$in": cids}}]},
             {"candidateId": 1, "candidate_id": 1, "verificationStatus": 1,
-             "githubData.redFlags": 1, "githubData.success": 1}):
+             "githubData.redFlags": 1, "githubData.success": 1}).sort("updatedAt", -1):
+        # Person-level counts: the latest check of any resume version
         verification_by_cid.setdefault(v.get("candidateId") or v.get("candidate_id"), v)
 
     task_match = {"job_id": {"$in": job_ids}, **UPLOADS_ONLY, **({"created_at": rng} if rng else {})}
