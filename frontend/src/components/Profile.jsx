@@ -1,10 +1,15 @@
 import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { Shield, LogOut } from 'lucide-react';
+import { Link, useNavigate } from 'react-router-dom';
+import { Shield, LogOut, Download, Trash2 } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import { useToast } from '../hooks/use-toast';
 import { UserAvatar } from './Sidebar';
 import { Card, CardHeader, PageContainer, PageHeader, Button, Field, Input, ComingSoon, formatDate } from './common';
+import { ConfirmDialog } from './Modal';
+import { deleteMyAccount, downloadMyData } from '../services/orgService';
+
+// Firebase only deletes a sign-in that is a few minutes old: ask for a fresh one before deleting any data
+const RECENT_SIGN_IN_MS = 4 * 60 * 1000;
 
 const PROVIDER_LABELS = { 'google.com': 'Google', password: 'Email and password' };
 
@@ -16,12 +21,14 @@ const Row = ({ label, children }) => (
 );
 
 const Profile = () => {
-  const { user, updateDisplayName, resetPassword, logout } = useAuth();
+  const { user, updateDisplayName, resetPassword, logout, deleteSignIn } = useAuth();
   const { toast } = useToast();
   const navigate = useNavigate();
   const [name, setName] = useState(user?.displayName || '');
   const [saving, setSaving] = useState(false);
   const [sendingReset, setSendingReset] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   const providers = (user?.providerData || []).map((p) => p.providerId);
   const hasPassword = providers.includes('password');
@@ -46,6 +53,46 @@ const Profile = () => {
     toast(result.success
       ? { title: 'Password reset email sent', description: `Check ${user.email} for a link to set a new password.` }
       : { title: 'Could not send reset email', description: result.error, variant: 'destructive' });
+  };
+
+  const handleExport = async () => {
+    setExporting(true);
+    try {
+      await downloadMyData();
+    } catch (e) {
+      toast({ title: 'Could not export your data', description: e.message, variant: 'destructive' });
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const signInAge = Date.now() - new Date(user?.metadata?.lastSignInTime || 0).getTime();
+  const startDelete = () => {
+    if (user?.metadata?.lastSignInTime && signInAge > RECENT_SIGN_IN_MS) {
+      toast({ title: 'Sign in again first', description: 'For your security, log out and sign in again, then delete your account within a few minutes.' });
+      return;
+    }
+    setDeleting(true);
+  };
+
+  const handleDelete = async () => {
+    try {
+      await deleteMyAccount();
+    } catch (e) {
+      toast({ title: 'Could not delete your account', description: e.message, variant: 'destructive' });
+      return;
+    }
+    const result = await deleteSignIn();
+    if (!result.success) {
+      toast({
+        title: 'Your data is deleted; your sign-in is not',
+        description: 'Sign in again and delete your account once more to remove the sign-in too.',
+        variant: 'destructive',
+      });
+    } else {
+      toast({ title: 'Account deleted' });
+    }
+    navigate('/');
   };
 
   const handleLogout = async () => {
@@ -112,6 +159,32 @@ const Profile = () => {
           </p>
         </Card>
 
+        <Card>
+          <CardHeader title="Your data" />
+          <div className="divide-y divide-line">
+            <div className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <p className="text-sm font-medium text-ink">Download my data</p>
+                <p className="text-sm text-ink-3">Your account, workspace memberships, API keys, connections, invites you sent and your activity, as JSON.</p>
+              </div>
+              <Button variant="secondary" onClick={handleExport} disabled={exporting}>
+                <Download aria-hidden="true" /> {exporting ? 'Preparing…' : 'Download'}
+              </Button>
+            </div>
+            <div className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <p className="text-sm font-medium text-ink">Delete account</p>
+                <p className="text-sm text-ink-3">Permanently delete your account and sign-in.</p>
+              </div>
+              <Button variant="danger-outline" onClick={startDelete}><Trash2 aria-hidden="true" /> Delete account</Button>
+            </div>
+          </div>
+          <p className="border-t border-line px-5 py-3 text-xs text-ink-3">
+            How we handle data: <Link to="/privacy" className="underline hover:text-ink">Privacy notice</Link> and{' '}
+            <Link to="/terms" className="underline hover:text-ink">Terms</Link>.
+          </p>
+        </Card>
+
         <Card className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <p className="text-sm font-medium text-ink">Log out</p>
@@ -120,6 +193,11 @@ const Profile = () => {
           <Button variant="danger-outline" onClick={handleLogout}><LogOut aria-hidden="true" /> Log out</Button>
         </Card>
       </div>
+      <ConfirmDialog open={deleting} onOpenChange={setDeleting} title="Delete your account?" requireText="DELETE"
+        confirmLabel="Delete account" onConfirm={handleDelete}
+        description={'This is permanent. You leave every workspace you belong to, your API keys stop working, your '
+          + 'calendar and mail connections are removed and your pending invites are cancelled. A workspace you own '
+          + 'alone is deleted with all its jobs and candidates. If you own a workspace with other members, remove them first.'} />
     </PageContainer>
   );
 };

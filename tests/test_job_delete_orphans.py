@@ -158,3 +158,34 @@ async def test_script_finishes_unfinished_job_deletions(client, mock_db):
     await purge_orphans(mock_db, org_id=org_id, apply=True, log=lines.append)
     for coll in ("candidates", "applications", "job_cleanups"):
         assert await mock_db[coll].count_documents({}) == 0, coll
+
+
+async def test_workspace_deletion_finishes_unfinished_job_deletions(client, mock_db, resumes_dir):
+    """A job deletion that stopped part-way, then the workspace is deleted: nothing of either is left."""
+    from app.routes import job_routes
+
+    org_id = await _org(client, mock_db)
+    name = (await client.get("/api/org")).json()["name"]
+    gone = await create_owned_job(mock_db, org_id=org_id)
+    kept = await create_owned_job(mock_db, org_id=org_id)
+    await add_candidate(mock_db, gone, "c1", org_id=org_id, files_dir=resumes_dir)
+    await add_candidate(mock_db, kept, "c2", org_id=org_id, files_dir=resumes_dir)
+    # Stopped right after the job record went: c1's application and files are still there
+    await job_routes.start_job_cleanup(gone, {"org_id": org_id, "job_title": "x"})
+    await mock_db.jobs.delete_one({"_id": __import__("bson").ObjectId(gone)})
+
+    r = await client.request("DELETE", "/api/org", json={"confirm": name})
+    assert r.status_code == 200, r.text
+    for coll in ("candidates", "verification_data", "applications", "tasks", "job_cleanups", "jobs"):
+        assert await mock_db[coll].count_documents({}) == 0, coll
+    assert os.listdir(resumes_dir) == []
+
+
+async def test_resumed_job_delete_is_refused_while_the_workspace_is_deleted(client, mock_db):
+    from bson import ObjectId
+
+    org_id = await _org(client, mock_db)
+    await mock_db.job_cleanups.insert_one({"job_id": "65a000000000000000000002", "org_id": org_id, "candidate_ids": []})
+    await mock_db.orgs.update_one({"_id": ObjectId(org_id)}, {"$set": {"deleting": {"by": "test-user"}}})
+    assert (await client.delete("/api/jobs/65a000000000000000000002")).status_code == 409
+    assert await mock_db.job_cleanups.count_documents({}) == 1

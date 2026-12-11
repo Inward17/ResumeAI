@@ -14,7 +14,7 @@ Send a workspace API key, created under **Settings > API keys** by an owner or a
 Authorization: Bearer rai_...
 ```
 
-- Only workspace API keys are accepted. Firebase/Google ID tokens and anonymous requests get `401` before any MCP handling. A revoked key, or a key whose creator left the workspace, gets `401`.
+- Only workspace API keys are accepted. Firebase/Google ID tokens and anonymous requests get `401` before any MCP handling. A revoked key, or a key whose creator left the workspace or is no longer an owner or admin, gets `401`.
 - A key acts inside its own workspace with Recruiter (`member`) rights, whatever its creator's role (see [SECURITY.md](../SECURITY.md)). The tools go through the same checks as the REST API (`visible_job`, `job_filter`, `require_action`), so they never see another workspace's jobs or candidates.
 - Each key gets the per-minute rate limit (`RATE_LIMIT_PER_MINUTE`, default 30 requests, shared by all backend instances). Over it: `429`.
 - `AUTH_DISABLED=true` (local development only) behaves as in the REST API.

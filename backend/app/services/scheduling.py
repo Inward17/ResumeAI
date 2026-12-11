@@ -5,6 +5,7 @@ through the user's Google (Calendar, Gmail) or Microsoft (Graph) connection.
 All datetimes here are timezone-aware UTC; MongoDB stores them naive UTC (``naive``).
 """
 import base64
+import os
 import uuid
 from datetime import date, datetime, time, timedelta, timezone
 from email.message import EmailMessage
@@ -17,6 +18,8 @@ GOOGLE_CAL = "https://www.googleapis.com/calendar/v3"
 GRAPH = "https://graph.microsoft.com/v1.0"
 SLOT_STEP_MINUTES = 30
 MAX_SLOTS = 200
+# A self-scheduling claim ("booking") older than this is left over from a crashed attempt and counts as free
+BOOKING_CLAIM_TIMEOUT = int(os.getenv("BOOKING_CLAIM_TIMEOUT", "300"))  # seconds
 
 Interval = Tuple[datetime, datetime]
 
@@ -32,6 +35,22 @@ def naive(dt: datetime) -> datetime:
 
 def iso(dt: Optional[datetime]) -> Optional[str]:
     return utc(dt).isoformat().replace("+00:00", "Z") if dt else None
+
+
+def claim_cutoff() -> datetime:
+    """Naive UTC: a ``booking`` interview whose ``booking_started_at`` is before this (or missing) is stuck."""
+    return datetime.utcnow() - timedelta(seconds=BOOKING_CLAIM_TIMEOUT)
+
+
+def stuck_booking() -> dict:
+    """Filter for an interview whose booking claim was abandoned (process died, or a claim from before claims were timed)."""
+    return {"status": "booking", "$or": [{"booking_started_at": {"$exists": False}},
+                                         {"booking_started_at": {"$lt": claim_cutoff()}}]}
+
+
+def is_stuck(iv: dict) -> bool:
+    started = iv.get("booking_started_at")
+    return iv.get("status") == "booking" and (started is None or started < claim_cutoff())
 
 
 def _parse(value: str) -> datetime:

@@ -526,6 +526,8 @@ const Home = () => {
           <nav aria-label="Footer">
             <ul className="flex flex-wrap gap-x-6 gap-y-2 text-sm md:justify-center">
               {NAV.map(({ href, label }) => <li key={href}><a href={href} className="hover:underline">{label}</a></li>)}
+              <li><Link to="/privacy" className="hover:underline">Privacy</Link></li>
+              <li><Link to="/terms" className="hover:underline">Terms</Link></li>
             </ul>
           </nav>
           <a href="https://github.com/Inward17/ResumeAI" target="_blank" rel="noreferrer"

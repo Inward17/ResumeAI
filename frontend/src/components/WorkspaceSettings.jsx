@@ -9,7 +9,7 @@ import {
 import { useToast } from '../hooks/use-toast';
 import { cn } from '../lib/utils';
 import {
-  getOrg, renameOrg, setBlindScreening, setVerificationSettings, changeMemberRole, removeMember, inviteMember, revokeInvite,
+  getOrg, renameOrg, deleteWorkspace, setBlindScreening, setVerificationSettings, changeMemberRole, removeMember, inviteMember, revokeInvite,
   listApiKeys, createApiKey, revokeApiKey, getUsage,
   getAiUsage, getIntegrations, testIntegration, saveProviderKey, removeProviderKey,
   getRetention, saveRetention, previewRetention,
@@ -92,7 +92,7 @@ export const TeamSettings = () => {
   const [role, setRole] = useState('member');
   const [sending, setSending] = useState(false);
   const [lastInvite, setLastInvite] = useState(null);
-  const [confirm, setConfirm] = useState(null); // { title, description, label, run }
+  const [confirm, setConfirm] = useState(null); // { title, description, label, run, requireText }
 
   const load = useCallback(async () => {
     setError(null);
@@ -112,8 +112,8 @@ export const TeamSettings = () => {
   const manager = org.role === 'owner' || org.role === 'admin';
   const run = (fn, success) => async (...args) => {
     try {
-      await fn(...args);
-      if (success) toast({ title: success });
+      const res = await fn(...args);
+      if (success) toast(typeof success === 'function' ? success(res) : { title: success });
       window.dispatchEvent(new Event('resumeai:org'));
       await load();
     } catch (err) {
@@ -231,7 +231,8 @@ export const TeamSettings = () => {
                 onSelect: () => setConfirm({ title: 'Leave this workspace?', description: 'You’ll lose access to its jobs and candidates until someone invites you again.', label: 'Leave', run: () => removeMember(m.uid).then(() => window.location.assign(`${import.meta.env.BASE_URL}dashboard`)) }) });
             } else if (manager && !self && m.role !== 'owner') {
               ASSIGNABLE_ROLES.filter((r) => r.id !== m.role).forEach((r) => actions.push({
-                label: `Make ${ROLE_LABEL[r.id].toLowerCase()}`, onSelect: run(() => changeMemberRole(m.uid, r.id), 'Role updated'),
+                label: `Make ${ROLE_LABEL[r.id].toLowerCase()}`, onSelect: run(() => changeMemberRole(m.uid, r.id), (res) => ({ title: 'Role updated',
+                  description: res?.api_keys_revoked ? `Their ${res.api_keys_revoked} API key${res.api_keys_revoked === 1 ? ' was' : 's were'} revoked: only owners and admins can hold keys.` : undefined })),
               }));
               actions.push({ separator: true });
               actions.push({ label: 'Remove from workspace', Icon: Trash2, danger: true,
@@ -280,8 +281,25 @@ export const TeamSettings = () => {
         </Card>
       )}
 
+      {org.role === 'owner' && (
+        <Card className="border-danger/40">
+          <CardHeader title="Delete workspace" subtitle="Permanently delete this workspace with every job, candidate, resume, evaluation, interview, invite, API key, integration and its activity log." />
+          <div className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between">
+            <p className="text-sm text-ink-3">This can't be undone. Cancel upcoming interviews first, and wait for screening to finish.</p>
+            <Button variant="danger-outline" className="shrink-0" onClick={() => setConfirm({
+              title: `Delete ${org.name}?`,
+              description: 'Everything in this workspace is deleted for every member, permanently. Download anything you need first.',
+              label: 'Delete workspace',
+              requireText: org.name,
+              run: run(() => deleteWorkspace(org.name), 'Workspace deleted'),
+            })}><Trash2 aria-hidden="true" /> Delete workspace</Button>
+          </div>
+        </Card>
+      )}
+
       <ConfirmDialog open={!!confirm} onOpenChange={(o) => !o && setConfirm(null)}
-        title={confirm?.title} description={confirm?.description} confirmLabel={confirm?.label} onConfirm={() => confirm.run()} />
+        title={confirm?.title} description={confirm?.description} confirmLabel={confirm?.label}
+        requireText={confirm?.requireText} onConfirm={() => confirm.run()} />
     </div>
   );
 };

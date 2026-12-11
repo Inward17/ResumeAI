@@ -50,11 +50,10 @@ Each deploy copies these to the Space's secrets. You can also set them directly 
 | `GH_VERIFICATION_TOKEN` | GitHub verification. Becomes `GITHUB_TOKEN` in the Space; GitHub reserves the `GITHUB_` prefix for its own secrets. |
 | `FIRECRAWL_API_KEY`, `APIFY_TOKEN` | LinkedIn verification |
 | `COMPOSIO_API_KEY` | Invitation emails (also set `COMPOSIO_USER_ID` in the Space if it isn't `default`) |
-| `PROVIDER_KEYS_SECRET` | Optional. Lets workspaces add their own provider keys in Settings → Integrations (see the README for generating it). The deploy doesn't copy it: set it directly in the Space's secrets, and keep it stable, since changing it makes stored workspace keys unreadable. |
+| `PROVIDER_KEYS_SECRET` | Optional. Lets workspaces add their own provider keys in Settings → Integrations (see the README for generating it); also needed for calendar, email and Slack connections. Keep it stable: changing it makes stored workspace keys and connections unreadable. |
+| `GOOGLE_OAUTH_CLIENT_ID`/`_SECRET`, `MICROSOFT_OAUTH_CLIENT_ID`/`_SECRET`, `SLACK_CLIENT_ID`/`_SECRET` | Optional. Calendar, email and Slack connections for interview scheduling. The deploy doesn't copy them: set them directly in the Space with `OAUTH_REDIRECT_BASE_URL` (the Space URL), set `PROVIDER_KEYS_SECRET`, and register `<Space URL>/api/integrations/oauth/callback/google` (and `/microsoft`, `/slack`) as redirect URIs with each provider. |
 
-| `GOOGLE_OAUTH_CLIENT_ID`/`_SECRET`, `MICROSOFT_OAUTH_CLIENT_ID`/`_SECRET`, `SLACK_CLIENT_ID`/`_SECRET` | Optional. Calendar, email and Slack connections for interview scheduling. The deploy doesn't copy them: set them directly in the Space with `OAUTH_REDIRECT_BASE_URL` (the Space URL) and `PROVIDER_KEYS_SECRET`, and register `<Space URL>/api/integrations/oauth/callback/google` (and `/microsoft`, `/slack`) as redirect URIs with each provider. |
-
-The deploy also sets these Space variables: `CORS_ORIGINS` (your Pages origin), `APP_URL` (Pages URL, used in invitation links) and `FIREBASE_PROJECT_ID`.
+The deploy also sets these Space variables: `CORS_ORIGINS` (your Pages origin), `APP_URL` (Pages URL, used in invitation links) and `FIREBASE_PROJECT_ID`. If you add a repository **variable** `FORWARDED_ALLOW_IPS`, it is copied too. Set it: without it the Space keeps the image default `127.0.0.1`, and every visitor shares one per-IP rate limit (see "Behind a reverse proxy" below).
 
 ### 5. Firebase and MongoDB
 
@@ -93,6 +92,6 @@ The client address matters: the public scheduling page and the OAuth callback ra
 |---|---|
 | Local, Docker Compose without a proxy | Leave the default. |
 | Your own nginx/Caddy/Traefik in front | That proxy's IP (or its Docker network range), and make sure the backend port isn't published to the internet. |
-| Hugging Face Spaces, Render, Railway, Fly.io, Cloud Run | The app is reachable only through the platform's proxy, which connects from a private address: `10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7`. Check once deployed that rate-limit keys show real client IPs. |
+| Hugging Face Spaces, Render, Railway, Fly.io, Cloud Run | The address range the platform's proxy connects from. The platforms don't publish it, so the operator has to set it: the app is reachable only through that proxy, which typically connects from a private address, so the private ranges `10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7` are a starting point. Check once deployed that rate-limit keys show real client IPs, and narrow the list if you can. On Hugging Face, set it as the repository variable `FORWARDED_ALLOW_IPS` (the deploy copies it) or directly in the Space's variables. |
 
 Never use `*`. uvicorn then trusts every hop and takes the leftmost `X-Forwarded-For` entry, which the client writes, so anyone can pick their own IP and get a fresh rate limit on every request. With a list of proxy ranges uvicorn reads the header from the right and stops at the first address it doesn't trust, which is the one the platform proxy saw.

@@ -110,6 +110,10 @@ const Register = () => {
                     {loading ? 'Creating account…' : 'Create account'}
                 </Button>
             </form>
+            <p className="mt-4 text-center text-xs text-ink-3">
+                By creating an account you agree to the <Link to="/terms" className="underline hover:text-ink">Terms</Link> and
+                {' '}<Link to="/privacy" className="underline hover:text-ink">Privacy notice</Link>.
+            </p>
         </AuthShell>
     );
 };

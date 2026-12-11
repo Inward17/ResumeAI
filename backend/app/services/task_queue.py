@@ -15,12 +15,17 @@ How it works:
 
 Because claiming is atomic, any number of backend processes (or dedicated
 ``python -m app.worker`` processes) can share one hosted database safely.
+
+Each claim gets a ``claim_id``. The handler's task writes go through ``claimed()``, so a
+worker whose task was re-queued (it stopped heartbeating) and claimed again can't
+overwrite the new run's status, and ``claim_taken()`` lets it drop its result.
 """
 import os
 import uuid
 import socket
 import time
 import asyncio
+import contextvars
 import logging
 from datetime import datetime, timedelta
 from typing import Awaitable, Callable, Optional
@@ -47,6 +52,36 @@ TERMINAL_STATUSES = ["done", "failed", "verification_failed"]
 UPLOADS_ONLY = {"type": {"$ne": "verify"}}
 
 TaskHandler = Callable[[dict], Awaitable[None]]
+
+# (task_id, claim filter, claim start time) of the task this coroutine is running for the queue, if any
+_current_claim: contextvars.ContextVar = contextvars.ContextVar("task_claim", default=None)
+
+
+def claimed(task_id: str) -> dict:
+    """Filter for a task write: inside a queue run, only matches while this run still holds the claim."""
+    current = _current_claim.get()
+    if current and current[0] == task_id:
+        return {"task_id": task_id, **current[1]}
+    return {"task_id": task_id}
+
+
+def current_run() -> Optional[tuple]:
+    """(task_id, claim start time) of the queue run this coroutine belongs to, or None outside one."""
+    current = _current_claim.get()
+    return (current[0], current[2]) if current else None
+
+
+async def claim_taken(task_id: str) -> bool:
+    """True when this run's task was re-queued or claimed by another run, which saves the result.
+
+    False while this run holds the claim, outside a queue run, and when the task is gone: it was
+    deleted with its candidate or job, so the caller's removal cleanup must still run.
+    """
+    current = _current_claim.get()
+    if not current or current[0] != task_id:
+        return False
+    doc = await db.tasks.find_one({"task_id": task_id}, {"worker_id": 1, "claim_id": 1})
+    return bool(doc) and (doc.get("worker_id"), doc.get("claim_id")) != (current[1]["worker_id"], current[1]["claim_id"])
 
 
 class TaskQueue:
@@ -107,6 +142,8 @@ class TaskQueue:
                     await recover_stale_tasks()
                     # Resume files a candidate removal couldn't delete (read-only volume, permissions)
                     await erasure.retry_file_cleanup()
+                    # Calendar events a booking created but couldn't record or take back
+                    await erasure.retry_unsaved_events()
                     last_recovery = datetime.utcnow()
 
                 await self._slots.acquire()
@@ -160,7 +197,7 @@ class TaskQueue:
             task = await db.tasks.find_one_and_update(
                 {"status": "queued", "org_id": row["_id"]},
                 {
-                    "$set": {"status": "processing", "worker_id": self.worker_id,
+                    "$set": {"status": "processing", "worker_id": self.worker_id, "claim_id": uuid.uuid4().hex,
                              "started_at": now, "heartbeat_at": now},
                     "$inc": {"attempts": 1},
                 },
@@ -173,6 +210,8 @@ class TaskQueue:
 
     async def _run(self, task: dict):
         task_id = task["task_id"]
+        _current_claim.set((task_id, {"worker_id": self.worker_id, "claim_id": task.get("claim_id")},
+                            task.get("started_at")))
         heartbeat = asyncio.create_task(self._heartbeat(task_id))
         started, outcome, error_type = time.monotonic(), "cancelled", None
         # Continues the trace of the upload request that queued the task (app.telemetry)
@@ -187,7 +226,7 @@ class TaskQueue:
                 telemetry.record_error(span, exc)
                 logger.exception("Task %s crashed", task_id)
                 await db.tasks.update_one(
-                    {"task_id": task_id, "worker_id": self.worker_id},
+                    claimed(task_id),
                     # Exception type only: the tasks API returns this; the detail is in the log above
                     {"$set": {"status": "failed", "completed_at": datetime.utcnow(),
                               "error": "Processing failed. Re-upload the resume to retry."}},
@@ -203,7 +242,7 @@ class TaskQueue:
             await asyncio.sleep(TASK_HEARTBEAT_SECONDS)
             try:
                 await db.tasks.update_one(
-                    {"task_id": task_id, "worker_id": self.worker_id},
+                    claimed(task_id),
                     {"$set": {"heartbeat_at": datetime.utcnow()}},
                 )
             except Exception:
