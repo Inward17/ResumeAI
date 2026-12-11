@@ -10,7 +10,8 @@ import {
     setPersistence,
     sendPasswordResetEmail,
     sendEmailVerification,
-    updateProfile
+    updateProfile,
+    deleteUser
 } from 'firebase/auth';
 import { auth, googleProvider } from '../firebase';
 import { forgetOrg } from '../lib/permissions';
@@ -89,6 +90,20 @@ export const AuthProvider = ({ children }) => {
             return { success: true };
         } catch (error) {
             return { success: false, error: error.message };
+        }
+    };
+
+    // Delete the Firebase sign-in after the backend deleted the account's data (Profile page).
+    // Firebase signs the user out on success; otherwise sign out here so the deleted account isn't used.
+    const deleteSignIn = async () => {
+        try {
+            if (auth?.currentUser) await deleteUser(auth.currentUser);
+            return { success: true };
+        } catch (error) {
+            await signOut(auth).catch(() => {});
+            return { success: false, code: error.code };
+        } finally {
+            forgetOrg();
         }
     };
 
@@ -173,6 +188,7 @@ export const AuthProvider = ({ children }) => {
         register,
         loginWithGoogle,
         logout,
+        deleteSignIn,
         resetPassword,
         updateDisplayName,
         resendVerification,

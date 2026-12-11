@@ -24,6 +24,8 @@ const QAPage = lazy(() => import("./components/QAPage"));
 const JoinOrg = lazy(() => import("./components/JoinOrg"));
 const PublicSchedule = lazy(() => import("./components/PublicSchedule"));
 const Reports = lazy(() => import("./components/Reports"));
+const Privacy = lazy(() => import("./components/Legal").then((m) => ({ default: m.Privacy })));
+const Terms = lazy(() => import("./components/Legal").then((m) => ({ default: m.Terms })));
 
 // Layout for signed-in pages: sidebar (desktop) or header + bottom nav (phone)
 function AppLayout() {
@@ -74,6 +76,10 @@ function App() {
 
           {/* Candidate's interview scheduling link: no sign-in */}
           <Route path="/schedule/:token" element={<Suspense fallback={<PageSkeleton />}><PublicSchedule /></Suspense>} />
+
+          {/* Privacy notice and terms: public */}
+          <Route path="/privacy" element={<Suspense fallback={<PageSkeleton />}><Privacy /></Suspense>} />
+          <Route path="/terms" element={<Suspense fallback={<PageSkeleton />}><Terms /></Suspense>} />
 
           {/* Signed-in routes */}
           <Route element={<ProtectedRoute><AppLayout /></ProtectedRoute>}>

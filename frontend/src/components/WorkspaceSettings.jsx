@@ -9,7 +9,7 @@ import {
 import { useToast } from '../hooks/use-toast';
 import { cn } from '../lib/utils';
 import {
-  getOrg, renameOrg, setBlindScreening, setVerificationSettings, changeMemberRole, removeMember, inviteMember, revokeInvite,
+  getOrg, renameOrg, deleteWorkspace, setBlindScreening, setVerificationSettings, changeMemberRole, removeMember, inviteMember, revokeInvite,
   listApiKeys, createApiKey, revokeApiKey, getUsage,
   getAiUsage, getIntegrations, testIntegration, saveProviderKey, removeProviderKey,
   getRetention, saveRetention, previewRetention,
@@ -92,7 +92,7 @@ export const TeamSettings = () => {
   const [role, setRole] = useState('member');
   const [sending, setSending] = useState(false);
   const [lastInvite, setLastInvite] = useState(null);
-  const [confirm, setConfirm] = useState(null); // { title, description, label, run }
+  const [confirm, setConfirm] = useState(null); // { title, description, label, run, requireText }
 
   const load = useCallback(async () => {
     setError(null);
@@ -281,8 +281,25 @@ export const TeamSettings = () => {
         </Card>
       )}
 
+      {org.role === 'owner' && (
+        <Card className="border-danger/40">
+          <CardHeader title="Delete workspace" subtitle="Permanently delete this workspace with every job, candidate, resume, evaluation, interview, invite, API key, integration and its activity log." />
+          <div className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between">
+            <p className="text-sm text-ink-3">This can't be undone. Cancel upcoming interviews first, and wait for screening to finish.</p>
+            <Button variant="danger-outline" className="shrink-0" onClick={() => setConfirm({
+              title: `Delete ${org.name}?`,
+              description: 'Everything in this workspace is deleted for every member, permanently. Download anything you need first.',
+              label: 'Delete workspace',
+              requireText: org.name,
+              run: run(() => deleteWorkspace(org.name), 'Workspace deleted'),
+            })}><Trash2 aria-hidden="true" /> Delete workspace</Button>
+          </div>
+        </Card>
+      )}
+
       <ConfirmDialog open={!!confirm} onOpenChange={(o) => !o && setConfirm(null)}
-        title={confirm?.title} description={confirm?.description} confirmLabel={confirm?.label} onConfirm={() => confirm.run()} />
+        title={confirm?.title} description={confirm?.description} confirmLabel={confirm?.label}
+        requireText={confirm?.requireText} onConfirm={() => confirm.run()} />
     </div>
   );
 };

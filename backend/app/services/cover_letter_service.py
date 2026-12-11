@@ -6,6 +6,7 @@ application document as ``cover_letter``. It never changes role match or credibi
 """
 import asyncio
 import json
+import logging
 import os
 import re
 from datetime import datetime, timedelta
@@ -16,6 +17,8 @@ from app.services.fact_checker_service import AIServiceUnavailable, _call_groq
 from app.services.task_queue import IN_PROGRESS_STATUSES, UPLOADS_ONLY, claimed
 from app.utils.file_utils import UnreadableDocument, extract_document_bounded
 from app.utils.text_utils import as_data
+
+logger = logging.getLogger(__name__)
 
 MAX_LETTER_CHARS = 20000
 ALLOWED_EXTENSIONS = ("pdf", "docx", "doc", "txt")
@@ -284,7 +287,8 @@ async def after_resume(task: dict, letter_text: str | None):
         await settle_job(task["job_id"])
     except Exception as e:
         # The resume itself is saved; a cover letter problem mustn't fail its task
-        print(f"[COVER] Pairing failed for job {task.get('job_id')}: {type(e).__name__}: {e}")
+        # Exception text can quote the letter or file name: log the type only
+        logger.warning("Cover letter pairing failed for job %s: %s", task.get("job_id"), type(e).__name__)
 
 
 async def settle_job(job_id: str):

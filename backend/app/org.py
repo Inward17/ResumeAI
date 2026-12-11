@@ -79,8 +79,29 @@ def join_url(token: str) -> str:
     return f"{APP_URL.rstrip('/')}/join/{token}"
 
 
-async def ensure_org(user) -> str:
-    """The user's active organization id, creating a personal one on first use."""
+DELETING = "This workspace is being deleted."
+
+
+async def refuse_if_deleting(org_id: str) -> None:
+    """409 while the workspace's deletion runs (orgs.deleting, set by org_routes before any cleanup)."""
+    try:
+        oid_ = ObjectId(org_id)
+    except Exception:  # not an ObjectId: no such workspace record
+        return
+    if await db.orgs.find_one({"_id": oid_, "deleting": {"$exists": True}}, {"_id": 1}):
+        raise HTTPException(status_code=409, detail=DELETING)
+
+
+async def ensure_org(user, allow_deleting: bool = False) -> str:
+    """The user's active organization id, creating a personal one on first use.
+    409 while that workspace is being deleted, unless ``allow_deleting`` (the deletion itself)."""
+    org_id = await _ensure_org(user)
+    if not allow_deleting:
+        await refuse_if_deleting(org_id)
+    return org_id
+
+
+async def _ensure_org(user) -> str:
     if getattr(user, "org_id", None):  # API keys carry their organization
         return user.org_id
     doc = await db.users.find_one({"uid": user.uid}, {"org_id": 1})
@@ -135,14 +156,14 @@ async def _personal_org(user) -> str:
     raise HTTPException(503, "Couldn't set up your workspace. Try again.")
 
 
-async def membership(user) -> dict:
+async def membership(user, allow_deleting: bool = False) -> dict:
     """{org_id, role} for the caller; 403 if they were removed from their active org."""
-    org_id = await ensure_org(user)
+    org_id = await ensure_org(user, allow_deleting)
     member = await db.org_members.find_one({"org_id": org_id, "uid": user.uid})
     if not member:
         # Removed from the org: fall back to (or create) another workspace
         await db.users.update_one({"uid": user.uid}, {"$unset": {"org_id": ""}})
-        org_id = await ensure_org(user)
+        org_id = await ensure_org(user, allow_deleting)
         member = await db.org_members.find_one({"org_id": org_id, "uid": user.uid})
     return {"org_id": org_id, "role": member["role"] if member else "member"}
 
@@ -172,6 +193,7 @@ def can(role: str, action: str) -> bool:
 async def access(user) -> dict:
     """{org_id, uid, role} for job and candidate routes. Workspace API keys always act as a member (Recruiter)."""
     if getattr(user, "provider", None) == "api_key":
+        await refuse_if_deleting(user.org_id)
         return {"org_id": user.org_id, "uid": user.uid, "role": "member"}
     return {**await membership(user), "uid": user.uid}
 

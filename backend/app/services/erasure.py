@@ -21,6 +21,9 @@ Retention (app.services.retention) removes and anonymises under the same removal
 ``expect`` (the revision it checked) added to the fenced filters. Once anonymisation starts the
 application is no longer ``active``, so a write that lands on it is scrubbed again (``undo_if_removed``).
 
+Workspace deletion (org_routes.check_workspace_erasable) takes the removal lease on all the
+workspace's applications at once (``start_workspace_removal``), so no booking starts while it runs.
+
 Resume files that can't be deleted are kept in ``file_cleanup`` (absolute path only) and
 retried by every removal and by the task dispatcher's periodic sweep. A calendar event a booking
 created but couldn't record or take back is kept in ``calendar_tombstones`` with its interview id
@@ -164,6 +167,27 @@ async def booking(job_id: str, candidate_id: str):
         yield
     finally:
         await end_booking(job_id, candidate_id, token)
+
+
+async def start_workspace_removal(job_ids: list, by: str, token: str) -> str:
+    """Take the removal lease on every application of these jobs (workspace deletion), so no booking
+    can start on them; 409, holding nothing, if a booking or a candidate removal holds one.
+    ``token`` is the deletion's own (orgs.deleting.token): a resumed deletion renews its leases."""
+    lease = {"at": datetime.utcnow(), "by": by, "token": token}
+    scope = {"job_id": {"$in": job_ids}}
+    await db.applications.update_many(
+        {**scope, "$and": [{"$or": [*_free("removing")["$or"], {"removing.token": token}]}, _free("booking")]},
+        {"$set": {"removing": lease}})
+    if await db.applications.find_one({**scope, "removing.token": {"$ne": lease["token"]}}, {"_id": 1}):
+        await end_workspace_removal(job_ids, lease["token"])
+        raise HTTPException(409, "An interview is being booked or a candidate removed in this workspace right now. "
+                                 "Try again in a moment.")
+    return lease["token"]
+
+
+async def end_workspace_removal(job_ids: list, token: str) -> None:
+    await db.applications.update_many({"job_id": {"$in": job_ids}, "removing.token": token},
+                                      {"$unset": {"removing": ""}})
 
 
 # ── Files ───────────────────────────────────────────────────────────────

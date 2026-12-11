@@ -4,6 +4,18 @@
 
 Don't open a public issue. Use **Report a vulnerability** on this repository's Security tab if it's available; otherwise contact the repository owner privately through GitHub. Include the steps to reproduce and the impact.
 
+## Personal data breaches
+
+If personal data may have been exposed (candidate or account data, keys, tokens):
+
+1. Contain it: revoke the exposed keys or tokens, take the affected part offline if needed, keep logs.
+2. Assess what data, whose, how many people and the risk to them. Record it, even if nobody needs to be told.
+3. Tell the affected workspaces (they are the controllers of candidate data) without undue delay.
+4. The operator, for account data, and each workspace, for candidate data: notify the supervisory authority within 72 hours when there is a risk to people (GDPR Art. 33), tell the people when the risk is high (Art. 34), and under India's DPDP Act notify the Data Protection Board and each affected person.
+5. Fix the cause and add a test.
+
+See [docs/PRIVACY_COMPLIANCE.md](docs/PRIVACY_COMPLIANCE.md) for roles, data held and what each law asks.
+
 ## What this app protects
 
 ResumeAI stores resumes and candidate personal data (names, emails, phone numbers, employment and education history), plus interview evaluations. It holds API keys for paid services. Treat all of it as sensitive.
@@ -79,6 +91,7 @@ Resumes, and everything fetched about a candidate (GitHub repositories, READMEs,
 - Removing a candidate from a job (`DELETE /api/v1/jobs/{job_id}/candidates/{candidate_id}`, `candidate.delete`) must remove everything stored for that application, and the candidate's resume and verification data once no job holds them. It is permanent, so workspace API keys can't call it, even though they otherwise act with Recruiter rights. A write that can recreate candidate data (bookings, evaluations, scorecards) must go through the application's removal guard in `app/services/erasure.py`, and a resume file that can't be deleted must stay in `file_cleanup` until it is.
 - Retention policies (`orgs.retention`, owner/admin only, off by default) delete or anonymise candidates some months after a final status, with the same refusals as a manual removal. Anonymising must leave nothing that identifies the person (name, contacts, links, resume text or file, cover letter, interview notes, raw verification data); only status, dates, history and scores stay for reports.
 - The candidate data export (`GET /api/v1/jobs/{job_id}/candidates/{candidate_id}/export`, `candidate.export`: owners, admins, recruiters) returns only this workspace's records and never secrets such as scheduling-link hashes. It is a bulk copy of personal data, so workspace API keys can't call it.
+- Account deletion (`DELETE /api/auth/me`) and workspace deletion (`DELETE /api/org`, owner only) are permanent, need a typed confirmation and refuse workspace API keys. Account deletion leaves each workspace through the same cleanup as removing a member (keys revoked, calendar connections revoked, off hiring teams) for every workspace they belong to and is refused while the person owns a workspace with other members; a workspace they own alone is deleted with it. Workspace deletion removes every job through the job-deletion path and everything else stored under the workspace, including its activity log, and is refused while a resume is being processed, an interview is upcoming or being booked; it marks the workspace as being deleted before removing anything, which refuses every member and API-key request for it, holds every application's removal lease so scheduling links can't book, and resumes on retry if it stops part-way; success is reported only once the workspace record, removed last, is gone. The account export (`GET /api/auth/me/export`) returns only the caller's own records and never key hashes, tokens or invite links. The `account.deleted` event holds the uid only.
 - Candidate data sent to a new third-party service, or stored in new browser storage, needs a stated reason in the pull request.
 - Test data and fixtures must be fictional (`example.com` addresses).
 - Telemetry (`app/telemetry.py`, [OBSERVABILITY.md](docs/OBSERVABILITY.md#privacy-rules)) carries ids, counts, statuses and error types only: never names, emails, resume text, file names, prompts, query strings, URL paths of outgoing calls, exception messages or database statements. Log export to the telemetry backend stays off by default.
