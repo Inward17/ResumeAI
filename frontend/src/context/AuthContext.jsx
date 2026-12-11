@@ -1,4 +1,4 @@
-import React, { createContext, useState, useEffect } from 'react';
+import React, { createContext, useState, useEffect, useRef } from 'react';
 import {
     signInWithEmailAndPassword,
     createUserWithEmailAndPassword,
@@ -24,25 +24,85 @@ export const AuthContext = createContext(null);
 const AUTH_BYPASS = import.meta.env.DEV && import.meta.env.VITE_AUTH_DISABLED === 'true';
 const DEV_USER = { uid: 'dev-user', email: 'dev@localhost', emailVerified: true, displayName: 'Local Developer', photoURL: null };
 
+const AUTH_CHANNEL = 'resumeai.auth';
+const LOGOUT_STORAGE_KEY = 'resumeai.logout';
+
+const devUser = () => {
+    try {
+        const uid = sessionStorage.getItem('resumeai.e2e_uid');
+        if (uid) return { ...DEV_USER, uid };
+    } catch {}
+    return DEV_USER;
+};
+
+const broadcastLogout = (uid) => {
+    if (!uid) return;
+    const payload = { type: 'logout', uid, at: Date.now() };
+    try {
+        if (typeof BroadcastChannel !== 'undefined') {
+            const ch = new BroadcastChannel(AUTH_CHANNEL);
+            ch.postMessage(payload);
+            ch.close();
+        }
+    } catch {}
+    try {
+        localStorage.setItem(LOGOUT_STORAGE_KEY, JSON.stringify(payload));
+    } catch {}
+};
+
 export const AuthProvider = ({ children }) => {
-    const [user, setUser] = useState(AUTH_BYPASS ? DEV_USER : null);
+    const [user, setUser] = useState(AUTH_BYPASS ? devUser : null);
     const [loading, setLoading] = useState(!AUTH_BYPASS);
     const [, setProfileVersion] = useState(0);
+    const userRef = useRef(user);
+    userRef.current = user;
 
-    // Listen for auth state changes
+    // Listen for auth state changes and cross-tab sign-outs
     useEffect(() => {
+        let unsubscribe = () => {};
         if (AUTH_BYPASS) {
             apiFetch('/api/auth/me').catch(() => {});
-            return undefined;
+        } else {
+            unsubscribe = onAuthStateChanged(auth, (nextUser) => {
+                setUser(nextUser);
+                setLoading(false);
+                // Register/refresh the user record on the backend, or clear cached workspace role on sign-out
+                if (nextUser) apiFetch('/api/auth/me').catch(() => {});
+                else forgetOrg();
+            });
         }
-        const unsubscribe = onAuthStateChanged(auth, (user) => {
-            setUser(user);
-            setLoading(false);
-            // Register/refresh the user record on the backend (verifies the token too)
-            if (user) apiFetch('/api/auth/me').catch(() => {});
-        });
 
-        return () => unsubscribe();
+        const handleRemoteLogout = (payload) => {
+            const activeUid = userRef.current?.uid || (!AUTH_BYPASS ? auth.currentUser?.uid : null);
+            if (!payload?.uid || !activeUid || payload.uid !== activeUid) return;
+            forgetOrg();
+            setUser(null);
+            if (!AUTH_BYPASS) signOut(auth).catch(() => {});
+        };
+
+        let channel = null;
+        try {
+            if (typeof BroadcastChannel !== 'undefined') {
+                channel = new BroadcastChannel(AUTH_CHANNEL);
+                channel.onmessage = (event) => {
+                    if (event.data?.type === 'logout') handleRemoteLogout(event.data);
+                };
+            }
+        } catch {}
+
+        const onStorage = (event) => {
+            if (event.key !== LOGOUT_STORAGE_KEY || !event.newValue) return;
+            try {
+                handleRemoteLogout(JSON.parse(event.newValue));
+            } catch {}
+        };
+        window.addEventListener('storage', onStorage);
+
+        return () => {
+            unsubscribe();
+            window.removeEventListener('storage', onStorage);
+            if (channel) channel.close();
+        };
     }, []);
 
     // Login with email and password
@@ -84,9 +144,12 @@ export const AuthProvider = ({ children }) => {
     // Logout
     const logout = async () => {
         try {
-            await signOut(auth);
-            // Next sign-in may be someone else: drop the cached workspace role (lib/permissions.js)
+            const uid = userRef.current?.uid || (!AUTH_BYPASS ? auth.currentUser?.uid : null);
+            if (!AUTH_BYPASS) await signOut(auth);
+            // Next sign-in may be someone else: drop the cached workspace role (lib/permissions.js) and notify matching tabs
             forgetOrg();
+            setUser(null);
+            broadcastLogout(uid);
             return { success: true };
         } catch (error) {
             return { success: false, error: error.message };

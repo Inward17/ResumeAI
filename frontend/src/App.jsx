@@ -8,6 +8,7 @@ import ProtectedRoute, { PublicOnlyRoute } from "./components/auth/ProtectedRout
 import ConfigMissing from "./components/ConfigMissing";
 import Home from "./components/Home";
 import Sidebar from "./components/Sidebar";
+import ProductTour from "./components/ProductTour";
 import TopNavbar from "./components/TopNavbar";
 import VerifyEmailBanner from "./components/auth/VerifyEmailBanner";
 import { Toaster } from "./components/ui/toaster";
@@ -43,6 +44,7 @@ function AppLayout() {
         Skip to content
       </a>
       <Sidebar />
+      <ProductTour />
       <div className="relative order-first flex min-h-0 min-w-0 flex-1 flex-col md:order-none">
         <TopNavbar />
         <VerifyEmailBanner />
