@@ -61,7 +61,7 @@ Interview questions (`GET /api/jobs/{job}/candidates/{candidate}/interview-quest
 - Every `/api` route requires `Authorization: Bearer …`, either a Firebase / Google ID token verified against Google's signing keys, or a workspace API key (`rai_…`, looked up by SHA-256 hash).
 - Each user has one active **workspace** (`users.org_id`). It is created on first sight; their earlier jobs move into it.
 - Jobs carry `org_id`. `require_job_owner` / `require_candidate_access` (in `auth.py`) return 404 for anything outside the caller's workspace.
-- Roles: owner, admin (invites, members, API keys), member. Invitations are single-use, expire after 14 days and only work for the invited email address.
+- Roles: owner, admin (invites, members, API keys), member. Invitations are single-use, expire after 14 days and only work for the invited email address. A role change to anything below admin revokes that person's API keys.
 
 ## Data model (MongoDB)
 

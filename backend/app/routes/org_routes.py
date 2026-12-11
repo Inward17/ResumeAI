@@ -14,8 +14,8 @@ from bson import ObjectId
 from app.auth import AuthUser, get_current_user
 from app.database import db
 from app.org import (
-    PERMISSIONS, email_delivery_configured, hash_secret, job_filter, join_url, membership, new_api_key, oid,
-    reject_api_key, require_manager, send_invite_email, verification_settings,
+    MANAGER_ROLES, PERMISSIONS, email_delivery_configured, hash_secret, job_filter, join_url, membership, new_api_key,
+    oid, reject_api_key, require_manager, send_invite_email, set_member_role, verification_settings,
 )
 from app.services import audit, integrations, provider_keys
 from app.services.quota import QUOTAS, quota_limit, rate_limit, require_verified_email
@@ -135,10 +135,9 @@ async def change_role(uid: str, body: RoleUpdate, user: AuthUser = Depends(get_c
         raise HTTPException(404, "Member not found")
     if target["role"] == "owner":
         raise HTTPException(400, "The owner's role can't be changed")
-    await db.org_members.update_one({"_id": target["_id"]}, {"$set": {"role": body.role}})
-    await audit.record(user, "member.role_changed", m["org_id"], target={"uid": uid},
-                       details={"from": target["role"], "to": body.role})
-    return {"uid": uid, "role": body.role}
+    # Keys always act as Recruiter, but only owners and admins may hold them: other roles lose theirs
+    revoked = await set_member_role(user, m["org_id"], target, body.role) if body.role != target["role"] else 0
+    return {"uid": uid, "role": body.role, "api_keys_revoked": revoked}
 
 
 @router.delete("/org/members/{uid}")
@@ -249,17 +248,27 @@ async def accept_invite(token: str, user: AuthUser = Depends(get_current_user)):
     if not user.email_verified:
         raise HTTPException(403, "Verify your email address, then open this invitation again.")
     now = datetime.utcnow()
-    await db.org_members.update_one(
-        {"org_id": inv["org_id"], "uid": user.uid},
-        {"$setOnInsert": {"org_id": inv["org_id"], "uid": user.uid, "email": inv["email"], "name": user.name,
-                          "role": inv["role"], "joined_at": now}},
-        upsert=True,
-    )
+    revoked = 0
+    existing = await db.org_members.find_one({"org_id": inv["org_id"], "uid": user.uid})
+    if existing and existing["role"] != inv["role"]:
+        # Already a member: the invite changes their role only if whoever sent it could still make that change
+        inviter = await db.org_members.find_one({"org_id": inv["org_id"], "uid": inv.get("invited_by")}, {"role": 1})
+        if existing["role"] == "owner" or not inviter or inviter.get("role") not in MANAGER_ROLES:
+            raise HTTPException(409, "You're already a member of this workspace. Ask an owner or admin to change your role.")
+        revoked = await set_member_role(user, inv["org_id"], existing, inv["role"], invite_id=str(inv["_id"]),
+                                        invited_by=inv.get("invited_by"))
+    elif not existing:
+        await db.org_members.update_one(
+            {"org_id": inv["org_id"], "uid": user.uid},
+            {"$setOnInsert": {"org_id": inv["org_id"], "uid": user.uid, "email": inv["email"], "name": user.name,
+                              "role": inv["role"], "joined_at": now}},
+            upsert=True,
+        )
     await db.users.update_one({"uid": user.uid}, {"$set": {"org_id": inv["org_id"]}}, upsert=True)
     await db.invites.update_one({"_id": inv["_id"]}, {"$set": {"status": "accepted", "accepted_by": user.uid, "accepted_at": now}})
     await audit.record(user, "invite.accepted", inv["org_id"], target={"invite_id": str(inv["_id"]), "uid": user.uid},
                        details={"role": inv["role"]})
-    return {"org_id": inv["org_id"]}
+    return {"org_id": inv["org_id"], "role": inv["role"], "api_keys_revoked": revoked}
 
 
 # ── Workspace API keys ──────────────────────────────────────────────────
