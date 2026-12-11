@@ -182,7 +182,8 @@ class TestWriters:
 
     async def test_refused_removal_gives_the_lease_back(self, client, mock_db, owned_job_id):
         await add_candidate(mock_db, owned_job_id, "c1")
-        await mock_db.interviews.insert_one({"job_id": owned_job_id, "candidate_id": "c1", "status": "booking"})
+        await mock_db.interviews.insert_one({"job_id": owned_job_id, "candidate_id": "c1", "status": "booking",
+                                             "booking_started_at": datetime.utcnow()})
         assert (await client.delete(url(owned_job_id, "c1"))).status_code == 409
         assert "removing" not in await mock_db.applications.find_one({"candidate_id": "c1"})
         resp = await client.post(f"/api/jobs/{owned_job_id}/candidates/c1/evaluation", json=self.EVAL)

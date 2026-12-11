@@ -92,6 +92,8 @@ _INDEXES = [
                                        "name": "one_sample_job_per_org"}),
     ("org_members", [("org_id", ASCENDING), ("uid", ASCENDING)], {"unique": True}),
     ("org_members", [("uid", ASCENDING)], {}),
+    # Booking calendar events waiting for cleanup (erasure.retry_unsaved_events)
+    ("calendar_tombstones", [("next_try_at", ASCENDING)], {}),
     ("invites", [("token", ASCENDING)], {"unique": True}),
     ("invites", [("org_id", ASCENDING), ("status", ASCENDING)], {}),
     ("api_keys", [("key_hash", ASCENDING)], {"unique": True}),

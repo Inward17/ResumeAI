@@ -45,7 +45,8 @@ const EmailResult = ({ email }) => {
   if (!email) return null;
   if (email.sent) return <p className="text-sm text-ink-2">Email sent to {email.to || 'the candidate'}{email.via === 'composio' ? ' (from the workspace mailbox)' : ''}.</p>;
   // Blind screening: only whether it went, no address or message
-  if (!email.body) return <p className="text-sm text-warning">The candidate wasn't emailed. Their contact details are hidden by blind screening; an owner or admin can reveal them.</p>;
+  if (email.identityHidden) return <p className="text-sm text-warning">The candidate wasn't emailed. Their contact details are hidden by blind screening; an owner or admin can reveal them.</p>;
+  if (!email.body) return <p className="text-sm text-warning">The candidate wasn't emailed{email.error ? `: ${email.error}` : ''}.</p>;
   const text = `Subject: ${email.subject}\n\n${email.body}`;
   return (
     <div className="space-y-2">

@@ -420,7 +420,8 @@ class TestReviewFixes:
 
         async def read_then_claimed(interview_id, user):  # the candidate's pick claims it right after our read
             m, iv = await real(interview_id, user)
-            await mock_db.interviews.update_one({"_id": iv["_id"]}, {"$set": {"status": "booking"}})
+            await mock_db.interviews.update_one({"_id": iv["_id"]}, {"$set": {"status": "booking",
+                                                                              "booking_started_at": datetime.utcnow()}})
             return m, iv
         with patch.object(scheduling_routes, "_interview", read_then_claimed):
             resp = await client.post(f"/api/interviews/{out['interview']['id']}/cancel")
@@ -478,3 +479,269 @@ class TestBlindScreening:
         assert body["interview"]["candidate_name"] == "Casey Candidate" and body["email"]["to"] == "casey@example.com"
         revealed = (await mock_db.applications.find_one({}))["identity_revealed"]
         assert revealed["by"] == "test-user" and revealed["reason"] == "Moved to Interview"
+
+
+class TestStuckBooking:
+    """A booking claim never stays stuck: failures release it, and an abandoned one expires (BOOKING_CLAIM_TIMEOUT)."""
+
+    async def claim(self, mock_db, minutes_ago):
+        await mock_db.interviews.update_one({}, {"$set": {
+            "status": "booking", "booking_started_at": datetime.utcnow() - timedelta(minutes=minutes_ago)}})
+
+    async def test_unexpected_error_before_the_event_releases_the_link(self, client, anon_client, setup, fake, mock_db):
+        from unittest.mock import AsyncMock, patch
+        mon = next_monday()
+        out, token = await TestReviewFixes().link_token(client, setup, [at(mon, 10)])
+        with patch("app.services.scheduling.create_event", AsyncMock(side_effect=RuntimeError("boom"))):
+            try:
+                resp = await anon_client.post(f"/api/public/schedule/{token}", json={"start": z(at(mon, 10))})
+                assert resp.status_code == 500
+            except RuntimeError:
+                pass
+        doc = await mock_db.interviews.find_one({})
+        assert doc["status"] == "proposed" and "booking_started_at" not in doc
+        assert (await anon_client.post(f"/api/public/schedule/{token}", json={"start": z(at(mon, 10))})).status_code == 200
+
+    async def test_email_and_slack_failures_keep_the_booking(self, client, anon_client, setup, fake, mock_db):
+        from unittest.mock import AsyncMock, patch
+        mon = next_monday()
+        out, token = await TestReviewFixes().link_token(client, setup, [at(mon, 10)])
+        with patch("app.routes.scheduling_routes._deliver_email", AsyncMock(side_effect=RuntimeError("mail"))), \
+                patch("app.services.integrations.slack_notify", AsyncMock(side_effect=RuntimeError("slack"))):
+            resp = await anon_client.post(f"/api/public/schedule/{token}", json={"start": z(at(mon, 10))})
+            assert resp.status_code == 200, resp.text
+            assert resp.json()["status"] == "scheduled" and resp.json()["email_sent"] is False
+            doc = await mock_db.interviews.find_one({})
+            assert doc["status"] == "scheduled" and doc["provider_event_id"] == "g-evt"
+            # Signed-in booking too: the interview and its event stay
+            await mock_db.interviews.delete_many({})
+            body = (await client.post(setup["base"], json=book_body(at(mon, 14)))).json()
+            assert body["interview"]["status"] == "scheduled" and body["email"]["sent"] is False
+            assert body["slack"]["sent"] is False
+        assert await mock_db.interviews.count_documents({"status": "scheduled"}) == 1
+        assert not [r for r in fake.calls("www.googleapis.com", "/events/g-evt") if r.method == "DELETE"]
+
+    async def test_abandoned_claim_can_be_rebooked(self, client, anon_client, setup, fake, mock_db):
+        mon = next_monday()
+        out, token = await TestReviewFixes().link_token(client, setup, [at(mon, 10)])
+        await self.claim(mock_db, minutes_ago=10)
+        listed = (await client.get("/api/interviews")).json()["interviews"]
+        assert listed[0]["status"] == "proposed" and listed[0]["offered_slots"] == [z(at(mon, 10))]
+        resp = await anon_client.post(f"/api/public/schedule/{token}", json={"start": z(at(mon, 10))})
+        assert resp.status_code == 200 and resp.json()["status"] == "scheduled"
+
+    async def test_abandoned_claim_can_be_cancelled(self, client, anon_client, setup, fake, mock_db):
+        out, token = await TestReviewFixes().link_token(client, setup, [at(next_monday(), 10)])
+        await self.claim(mock_db, minutes_ago=10)
+        resp = await client.post(f"/api/interviews/{out['interview']['id']}/cancel")
+        assert resp.status_code == 200 and resp.json()["interview"]["status"] == "cancelled"
+        assert (await anon_client.get(f"/api/public/schedule/{token}")).status_code == 404
+
+    async def test_fresh_claim_still_blocks(self, client, anon_client, setup, fake, mock_db):
+        mon = next_monday()
+        out, token = await TestReviewFixes().link_token(client, setup, [at(mon, 10)])
+        await self.claim(mock_db, minutes_ago=1)
+        assert (await anon_client.post(f"/api/public/schedule/{token}", json={"start": z(at(mon, 10))})).status_code == 409
+        assert (await client.post(f"/api/interviews/{out['interview']['id']}/cancel")).status_code == 409
+        assert (await client.get("/api/interviews")).json()["interviews"][0]["status"] == "booking"
+        assert (await mock_db.interviews.find_one({}))["status"] == "booking"
+
+    async def test_failed_email_keeps_the_text_to_copy(self, client, setup, fake, mock_db):
+        from unittest.mock import AsyncMock, patch
+        with patch("app.routes.scheduling_routes._deliver_email", AsyncMock(side_effect=RuntimeError("mail"))):
+            email = (await client.post(setup["base"], json=book_body(at(next_monday(), 14)))).json()["email"]
+        assert email["sent"] is False and email["error"] == "The email couldn't be sent"
+        assert email["to"] == "casey@example.com" and "Backend Engineer" in email["subject"] and email["body"]
+        assert "identity_hidden" not in email
+
+    async def test_attempt_that_lost_its_claim_takes_its_event_back(self, client, anon_client, setup, fake, mock_db):
+        from unittest.mock import patch
+        from app.services import scheduling
+        mon = next_monday()
+        out, token = await TestReviewFixes().link_token(client, setup, [at(mon, 10)])
+        real = scheduling.create_event
+
+        async def slow(*a, **k):  # outlasted the claim: the recruiter cancelled meanwhile
+            event = await real(*a, **k)
+            await mock_db.interviews.update_one({}, {"$set": {"status": "cancelled"}, "$unset": {"booking_started_at": ""}})
+            return event
+        with patch("app.services.scheduling.create_event", slow):
+            resp = await anon_client.post(f"/api/public/schedule/{token}", json={"start": z(at(mon, 10))})
+        assert resp.status_code == 409
+        doc = await mock_db.interviews.find_one({})
+        assert doc["status"] == "cancelled" and "provider_event_id" not in doc
+        assert [r for r in fake.calls("www.googleapis.com", "/events/g-evt") if r.method == "DELETE"]
+
+    async def test_save_whose_reply_was_lost_keeps_the_event(self, client, anon_client, setup, fake, mock_db):
+        from unittest.mock import patch
+        mon = next_monday()
+        out, token = await TestReviewFixes().link_token(client, setup, [at(mon, 10)])
+
+        class Interviews:  # the scheduled write lands, then the reply is lost
+            def __getattr__(self, name):
+                return getattr(mock_db.interviews, name)
+
+            async def find_one_and_update(self, q, u, **k):
+                doc = await mock_db.interviews.find_one_and_update(q, u, **k)
+                if u.get("$set", {}).get("status") == "scheduled":
+                    raise RuntimeError("connection reset")
+                return doc
+
+        class Db:
+            interviews = Interviews()
+
+            def __getattr__(self, name):
+                return getattr(mock_db, name)
+        with patch("app.routes.scheduling_routes.db", Db()):
+            resp = await anon_client.post(f"/api/public/schedule/{token}", json={"start": z(at(mon, 10))})
+        assert resp.status_code == 200 and resp.json()["status"] == "scheduled"
+        assert (await mock_db.interviews.find_one({}))["provider_event_id"] == "g-evt"
+        assert not [r for r in fake.calls("www.googleapis.com", "/events/g-evt") if r.method == "DELETE"]
+
+    async def test_save_that_failed_takes_the_event_back(self, client, anon_client, setup, fake, mock_db):
+        from unittest.mock import patch
+        mon = next_monday()
+        out, token = await TestReviewFixes().link_token(client, setup, [at(mon, 10)])
+
+        class Interviews:
+            def __getattr__(self, name):
+                return getattr(mock_db.interviews, name)
+
+            async def find_one_and_update(self, q, u, **k):
+                if u.get("$set", {}).get("status") == "scheduled":
+                    raise RuntimeError("write failed")
+                return await mock_db.interviews.find_one_and_update(q, u, **k)
+
+        class Db:
+            interviews = Interviews()
+
+            def __getattr__(self, name):
+                return getattr(mock_db, name)
+        with patch("app.routes.scheduling_routes.db", Db()):
+            try:
+                resp = await anon_client.post(f"/api/public/schedule/{token}", json={"start": z(at(mon, 10))})
+                assert resp.status_code == 500
+            except RuntimeError:
+                pass
+        assert (await mock_db.interviews.find_one({}))["status"] == "proposed"
+        assert [r for r in fake.calls("www.googleapis.com", "/events/g-evt") if r.method == "DELETE"]
+
+
+class TestUnsavedEventCleanup:
+    """A calendar event a booking couldn't record or delete is kept in calendar_tombstones and retried."""
+
+    async def item(self, mock_db, setup, interview_id, minutes_ago=5, event="g-evt", **extra):
+        created = datetime.utcnow() - timedelta(minutes=minutes_ago)
+        await mock_db.calendar_tombstones.insert_one({
+            "interview_id": str(interview_id), "org_id": setup["org_id"], "organizer_uid": "test-user",
+            "provider": "google", "provider_account": "tester@example.com", "provider_event_id": event,
+            "reason": "booking_unconfirmed", "attempts": 0, "created_at": created,
+            "next_try_at": created + timedelta(minutes=1), **extra})
+
+    def deletes(self, fake):
+        return [r for r in fake.calls("www.googleapis.com", "/events/g-evt") if r.method == "DELETE"]
+
+    async def test_failed_take_back_is_recorded(self, client, anon_client, setup, fake, mock_db):
+        from unittest.mock import AsyncMock, patch
+        from app.services import integrations, scheduling
+        mon = next_monday()
+        out, token = await TestReviewFixes().link_token(client, setup, [at(mon, 10)])
+        real = scheduling.create_event
+
+        async def slow(*a, **k):  # the claim is lost meanwhile, and the provider then refuses the delete
+            event = await real(*a, **k)
+            await mock_db.interviews.update_one({}, {"$set": {"status": "cancelled"}, "$unset": {"booking_started_at": ""}})
+            return event
+        with patch("app.services.scheduling.create_event", slow), \
+                patch("app.services.scheduling.cancel_event", AsyncMock(side_effect=integrations.ProviderError("HTTP 503"))):
+            assert (await anon_client.post(f"/api/public/schedule/{token}", json={"start": z(at(mon, 10))})).status_code == 409
+        item = await mock_db.calendar_tombstones.find_one({})
+        assert item["provider_event_id"] == "g-evt" and item["reason"] == "booking_not_saved"
+        assert item["interview_id"] == out["interview"]["id"] and item["provider_account"] == "tester@example.com"
+
+    async def test_unconfirmed_save_is_recorded(self, client, anon_client, setup, fake, mock_db):
+        from unittest.mock import patch
+        mon = next_monday()
+        out, token = await TestReviewFixes().link_token(client, setup, [at(mon, 10)])
+
+        class Interviews:  # the save fails, and so does the read that would tell whether it landed
+            def __getattr__(self, name):
+                return getattr(mock_db.interviews, name)
+
+            async def find_one_and_update(self, q, u, **k):
+                if u.get("$set", {}).get("status") == "scheduled":
+                    raise RuntimeError("connection reset")
+                return await mock_db.interviews.find_one_and_update(q, u, **k)
+
+            async def find_one(self, q, projection=None, **k):
+                if projection == {"provider_event_id": 1}:
+                    raise RuntimeError("still down")
+                return await mock_db.interviews.find_one(q, projection, **k)
+
+        class Db:
+            interviews = Interviews()
+
+            def __getattr__(self, name):
+                return getattr(mock_db, name)
+        with patch("app.routes.scheduling_routes.db", Db()):
+            try:
+                await anon_client.post(f"/api/public/schedule/{token}", json={"start": z(at(mon, 10))})
+            except RuntimeError:
+                pass
+        assert not self.deletes(fake)  # not deleted on a guess
+        assert (await mock_db.calendar_tombstones.find_one({}))["reason"] == "booking_unconfirmed"
+
+    async def test_sweep_keeps_a_valid_booking(self, client, setup, fake, mock_db):
+        from app.services import erasure
+        iv = (await client.post(setup["base"], json=book_body(at(next_monday(), 14)))).json()["interview"]
+        from bson import ObjectId
+        await self.item(mock_db, setup, ObjectId(iv["id"]))
+        assert await erasure.retry_unsaved_events() == 0
+        assert await mock_db.calendar_tombstones.count_documents({}) == 0 and not self.deletes(fake)
+
+    async def test_sweep_deletes_an_unrecorded_event(self, client, setup, fake, mock_db):
+        from bson import ObjectId
+        from app.services import erasure
+        out = await TestSelfScheduling().make_link(client, setup, [at(next_monday(), 10)])  # proposed, no event
+        await self.item(mock_db, setup, ObjectId(out["interview"]["id"]))
+        await self.item(mock_db, setup, ObjectId(), minutes_ago=0)  # too new: a write may still land
+        assert await erasure.retry_unsaved_events() == 0
+        assert len(self.deletes(fake)) == 1
+        assert await mock_db.calendar_tombstones.count_documents({}) == 1
+
+    async def test_sweep_keeps_the_item_while_the_delete_fails(self, client, setup, fake, mock_db):
+        from bson import ObjectId
+        from unittest.mock import AsyncMock, patch
+        from app.services import erasure, integrations
+        await self.item(mock_db, setup, ObjectId())
+        with patch("app.services.scheduling.cancel_event", AsyncMock(side_effect=integrations.ProviderError("HTTP 503"))):
+            assert await erasure.retry_unsaved_events() == 1
+        item = await mock_db.calendar_tombstones.find_one({})
+        assert item["attempts"] == 1 and item["next_try_at"] > datetime.utcnow() + timedelta(minutes=1)
+        with patch("app.services.scheduling.cancel_event", AsyncMock(side_effect=integrations.ProviderError("HTTP 503"))):
+            assert await erasure.retry_unsaved_events() == 0  # backed off: not due yet
+
+    async def test_failing_backlog_does_not_starve_a_newer_item(self, client, setup, fake, mock_db):
+        from bson import ObjectId
+        from unittest.mock import patch
+        from app.services import erasure, integrations
+        for n in range(60):  # older items whose delete keeps failing
+            await self.item(mock_db, setup, ObjectId(), minutes_ago=30, event=f"stuck-{n}")
+        await self.item(mock_db, setup, ObjectId(), minutes_ago=5, event="g-evt")
+
+        async def cancel(conn, event_id):
+            if event_id.startswith("stuck-"):
+                raise integrations.ProviderError("HTTP 503")
+        with patch("app.services.scheduling.cancel_event", cancel):
+            await erasure.retry_unsaved_events()  # first 50 stuck items fail and back off
+            await erasure.retry_unsaved_events()  # the rest are due, then the newer one
+        assert not await mock_db.calendar_tombstones.find_one({"provider_event_id": "g-evt"})
+        assert await mock_db.calendar_tombstones.count_documents({}) == 60
+
+    async def test_item_without_next_try_is_still_swept(self, client, setup, fake, mock_db):
+        from bson import ObjectId
+        from app.services import erasure
+        await self.item(mock_db, setup, ObjectId())
+        await mock_db.calendar_tombstones.update_many({}, {"$unset": {"next_try_at": ""}})
+        assert await erasure.retry_unsaved_events() == 0
+        assert await mock_db.calendar_tombstones.count_documents({}) == 0
