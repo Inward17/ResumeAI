@@ -116,7 +116,7 @@ class TestAvailability:
 class TestBooking:
     async def test_book_creates_event_emails_and_notifies(self, client, setup, fake, mock_db):
         from app.services import provider_keys
-        await mock_db.slack_connections.insert_one({"org_id": setup["org_id"], "bot_token": provider_keys.encrypt("xoxb-test"),
+        await mock_db.slack_connections.insert_one({"org_id": setup["org_id"], "bot_token": provider_keys.encrypt("xoxb-test", setup["org_id"]),
                                                     "channel_id": "C0123456"})
         start = at(next_monday(), 14)
         resp = await client.post(setup["base"], json=book_body(start))

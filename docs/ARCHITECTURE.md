@@ -18,7 +18,7 @@ FastAPI backend (backend/app/main.py)
    └─ External APIs ........... Gemini, Groq, GitHub, Firecrawl, Apify, DuckDuckGo, Composio
 ```
 
-Any number of API and worker processes can share one database: no state that matters lives in process memory or on local disk. Uploads are in `upload_files` until processed, tasks are claimed atomically with heartbeats (a clean shutdown re-queues its tasks at once; a crashed process's tasks are re-queued after `TASK_STALE_SECONDS`), rate limits are counters in `rate_limits`, workspace provider keys are read per request, and project reviews keep their progress on the candidate.
+Any number of API and worker processes can share one database: no state that matters lives in process memory or on local disk. Uploads are in `upload_files` until processed, tasks are claimed atomically with heartbeats (a clean shutdown re-queues its tasks at once; a crashed process's tasks are re-queued after `TASK_STALE_SECONDS`; each claim has a `claim_id`, and a worker's task updates only apply while it still holds its claim, so a slow worker whose task was re-queued can't overwrite the newer run or save its result; verification results carry the start of the run that made them (`runStartedAt`) and are only replaced by a run that started later; the first result is insert-only under a unique index on `candidateId` + `resumeVersion`), rate limits are counters in `rate_limits`, workspace provider keys are read per request, and project reviews keep their progress on the candidate.
 
 ## Request flow: screening a batch of resumes
 
@@ -68,7 +68,7 @@ Interview questions (`GET /api/jobs/{job}/candidates/{candidate}/interview-quest
 | Collection | One document per | Key fields |
 |---|---|---|
 | `jobs` | Job posting | `org_id`, `owner_uid`, `status` (Active/Draft/Closed), `required_skills`, `jd_embedding`, `blind_screening` (true/false, null = workspace setting) |
-| `tasks` | Uploaded file | `job_id`, `status` (queued/processing/done/failed), `attempts`, heartbeat |
+| `tasks` | Uploaded file | `job_id`, `status` (queued/processing/done/failed), `attempts`, `worker_id`, `claim_id`, heartbeat |
 | `upload_files` | Uploaded file not yet processed | `_id` (stored name), `data` (bytes), `expires_at` (TTL); deleted once processed |
 | `rate_limits` | User (or IP, API key) × bucket × minute | `count`, `expires_at` (TTL) |
 | `candidates` | Parsed resume | `candidate_id`, `parsed.personal_info`, `parsed.skills/education/experience`, `github_username`, `linkedin_url` |

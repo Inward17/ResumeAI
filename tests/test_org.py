@@ -86,6 +86,66 @@ class TestApiKeys:
                 assert (await anon_client.get(path, headers=headers)).status_code == 403, path
 
 
+class TestPersonalWorkspace:
+    async def _indexed(self, mock_db):
+        from app.database import _INDEXES
+        for collection, keys, options in _INDEXES:
+            if collection in ("orgs", "org_members"):
+                await mock_db[collection].create_index(keys, **options)
+
+    async def test_concurrent_first_requests_create_one_workspace(self, mock_db, monkeypatch):
+        import asyncio
+        from app.auth import AuthUser
+        from app.org import ensure_org
+        await self._indexed(mock_db)
+        user = AuthUser(uid="new-user", email="new@example.com", name="New Person")
+        # Let every request pass the "no workspace yet" checks before any of them inserts
+        collection_type = type(mock_db.org_members)
+        real_find = collection_type.find_one
+        arrived = asyncio.Event()
+        waiting = 0
+
+        async def find_then_wait(self, *args, **kwargs):
+            nonlocal waiting
+            result = await real_find(self, *args, **kwargs)
+            if self.name == "org_members" and args and args[0] == {"uid": "new-user"}:
+                waiting += 1
+                if waiting == 4:
+                    arrived.set()
+                await arrived.wait()
+            return result
+        monkeypatch.setattr(collection_type, "find_one", find_then_wait)
+        ids = await asyncio.gather(*(ensure_org(user) for _ in range(4)))
+        assert len(set(ids)) == 1
+        assert await mock_db.orgs.count_documents({}) == 1
+        assert await mock_db.org_members.count_documents({"uid": "new-user", "role": "owner"}) == 1
+
+    async def test_joins_workspace_another_request_is_creating(self, mock_db):
+        from datetime import datetime
+        from app.auth import AuthUser
+        from app.org import ensure_org
+        await self._indexed(mock_db)
+        winner = (await mock_db.orgs.insert_one({"name": "x", "created_by": "u3", "created_at": datetime.utcnow(),
+                                                 "personal_owner_uid": "u3"})).inserted_id
+        assert await ensure_org(AuthUser(uid="u3", email="u3@example.com", name="U")) == str(winner)
+        assert await mock_db.orgs.count_documents({}) == 1
+        assert await mock_db.org_members.find_one({"org_id": str(winner), "uid": "u3", "role": "owner"})
+
+    async def test_removed_from_own_workspace_gets_a_new_one(self, mock_db):
+        from app.auth import AuthUser
+        from app.org import ensure_org
+        await self._indexed(mock_db)
+        user = AuthUser(uid="u1", email="u1@example.com", name="Una")
+        first = await ensure_org(user)
+        await mock_db.org_members.insert_one({"org_id": first, "uid": "u2", "role": "owner"})
+        await mock_db.org_members.delete_one({"org_id": first, "uid": "u1"})
+        await mock_db.users.update_one({"uid": "u1"}, {"$unset": {"org_id": ""}})
+        second = await ensure_org(user)
+        assert second != first
+        assert not await mock_db.org_members.find_one({"org_id": first, "uid": "u1"})
+        assert await mock_db.org_members.find_one({"org_id": second, "uid": "u1", "role": "owner"})
+
+
 async def _admin_with_key(client, mock_db, test_user, uid="m2"):
     """An admin of the test user's workspace with one API key. Returns (org_id, key headers)."""
     from app.auth import AuthUser

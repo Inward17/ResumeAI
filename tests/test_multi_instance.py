@@ -190,7 +190,7 @@ class TestProviderKeysFresh:
         from app.services import provider_keys
         monkeypatch.setenv("PROVIDER_KEYS_SECRET", Fernet.generate_key().decode())
         await mock_db.provider_keys.insert_one({"org_id": "o1", "provider": "groq",
-                                                "ciphertext": provider_keys.encrypt("gsk_workspace")})
+                                                "ciphertext": provider_keys.encrypt("gsk_workspace", "o1")})
         assert (await provider_keys.load("o1"))["groq"] == "gsk_workspace"
         await mock_db.provider_keys.delete_one({"org_id": "o1"})
         assert await provider_keys.load("o1") == {}

@@ -83,6 +83,11 @@ _INDEXES = [
     ("applications", [("job_id", ASCENDING), ("candidate_id", ASCENDING)], {"unique": True}),
     ("applications", [("candidate_id", ASCENDING)], {}),
     ("verification_data", [("candidateId", ASCENDING)], {}),
+    # One result per person (and per resume version once results carry one; a missing resumeVersion
+    # indexes as null): the first write is insert-only, so two runs can't both create it
+    ("verification_data", [("candidateId", ASCENDING), ("resumeVersion", ASCENDING)],
+     {"unique": True, "name": "one_verification_per_candidate_version",
+      "partialFilterExpression": {"candidateId": {"$exists": True}}}),
     ("verification_data", [("candidate_id", ASCENDING)], {}),
     ("jobs", [("owner_uid", ASCENDING), ("posted_at", DESCENDING)], {}),
     ("users", [("uid", ASCENDING)], {"unique": True}),
@@ -90,6 +95,9 @@ _INDEXES = [
     # One "Try a sample pipeline" job per workspace (app/routes/onboarding_routes.py)
     ("jobs", [("org_id", ASCENDING)], {"unique": True, "partialFilterExpression": {"is_sample": True},
                                        "name": "one_sample_job_per_org"}),
+    # One personal workspace per user, even when the first requests arrive together (app.org.ensure_org)
+    ("orgs", [("personal_owner_uid", ASCENDING)], {"unique": True, "name": "one_personal_org_per_user",
+                                                   "partialFilterExpression": {"personal_owner_uid": {"$exists": True}}}),
     ("org_members", [("org_id", ASCENDING), ("uid", ASCENDING)], {"unique": True}),
     ("org_members", [("uid", ASCENDING)], {}),
     # Booking calendar events waiting for cleanup (erasure.retry_unsaved_events)

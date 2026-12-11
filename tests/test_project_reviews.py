@@ -561,6 +561,27 @@ class TestBackgroundRun:
         state = (await mock_db.candidates.find_one({"candidate_id": CID}))["project_review"]
         assert {p["review_status"] for p in state["projects"]} == {"done"} and state["status"] == "done"
 
+    async def test_projects_without_an_ai_review_are_refunded(self, client, mock_db, owned_job_id, firecrawl, monkeypatch):
+        from app.routes import project_review_routes as routes
+        monkeypatch.setenv("GEMINI_API_KEY", "gm-test-placeholder")
+        await _setup(mock_db, owned_job_id)
+        with patch.object(routes, "run_review", new=AsyncMock()) as run:
+            assert (await client.post(_url(owned_job_id))).status_code == 202
+        org_id = run.call_args.kwargs["org_id"]
+        charged = (await mock_db.usage_quotas.find_one({"kind": "ai_call"}))["count"]
+        assert charged >= 1
+        fc, gem = _firecrawl_handler(), _gemini([503] * 8)
+        real_visit, real_review = visit.visit, review.review_project
+
+        async def visit_stub(url, client):
+            return await real_visit(url, fc)
+
+        async def review_stub(*args):
+            return await real_review(*args[:5], gem)
+        with patch.object(routes.visit, "visit", new=visit_stub), patch.object(routes.review, "review_project", new=review_stub):
+            await routes.run_review(CID, await mock_db.jobs.find_one({}), org_id=org_id)
+        assert (await mock_db.usage_quotas.find_one({"kind": "ai_call"}))["count"] == 0
+
 
 # ── Prompts ──────────────────────────────────────────────────────────
 
