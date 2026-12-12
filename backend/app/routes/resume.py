@@ -1035,6 +1035,11 @@ async def process_resume_task(task: dict):
     if task.get("type") == "verify":
         await process_verify_task(task)
         return
+    if task.get("type") == "project_review":
+        await _use_job_keys(task.get("job_id"))
+        from app.routes.project_review_routes import process_project_review_task
+        await process_project_review_task(task)
+        return
     await _use_job_keys(task["job_id"])
     resolved = task.get("resolved_candidate_id")
     if resolved:

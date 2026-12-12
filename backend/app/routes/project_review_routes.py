@@ -14,6 +14,7 @@ import os
 from datetime import datetime, timedelta
 
 import httpx
+from bson import ObjectId
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
@@ -24,6 +25,7 @@ from app.org import ensure_org
 from app.services import audit, blind
 from app.services.quota import rate_limit, refund_quota, use_quota
 from app.services.project_reviews import discovery, review, visit
+from app.services.task_queue import claimed, current_run, task_queue
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +36,6 @@ STALE = timedelta(minutes=15)  # a "running" review older than this was interrup
 PROJECT_TIMEOUT_SECONDS = 240
 AI_DOWN = "Review unavailable: the AI service is down"
 INTERRUPTED = "The review was interrupted by a server restart. Run it again."
-_tasks = set()  # strong references so background runs aren't garbage-collected
 
 
 def max_projects() -> int:
@@ -180,11 +181,38 @@ async def start_project_reviews(job_id: str, candidate_id: str, retry: bool = Fa
         wait = COOLDOWN - (now - state.get("requested_at", now))
         raise HTTPException(429, f"Projects were reviewed moments ago. Try again in {max(1, round(wait.total_seconds() / 60))} min.")
 
+    task_id = f"project-review:{candidate_id}"
+    try:
+        await db.tasks.update_one(
+            {"task_id": task_id},
+            {"$set": {
+                "task_id": task_id,
+                "type": "project_review",
+                "resolved_candidate_id": candidate_id,
+                "job_id": job_id,
+                "org_id": org_id,
+                "retry": retry,
+                "owner_uid": user.uid,
+                "status": "queued",
+                "attempts": 0,
+                "created_at": now,
+                "error": None,
+            },
+             "$unset": {"completed_at": "", "worker_id": "", "claim_id": ""}},
+            upsert=True,
+        )
+    except Exception:
+        await refund_quota(org_id, "ai_call", reviewed, feature="project_reviews")
+        await db.candidates.update_one(
+            {"candidate_id": candidate_id, "project_review.status": "running"},
+            {"$set": {"project_review.status": "failed", "project_review.interrupted": True,
+                      "project_review.error": "Could not queue the project review. Run it again."}},
+        )
+        raise
+
     await audit.record(user, "ai.project_review_requested", job.get("org_id"),
                        target={"job_id": job_id, "candidate_id": candidate_id}, details={"retry": retry})
-    task = asyncio.create_task(run_review(candidate_id, dict(job), retry=retry, org_id=org_id))
-    _tasks.add(task)
-    task.add_done_callback(_tasks.discard)
+    task_queue.notify()
     return {"status": "running"}
 
 
@@ -247,9 +275,11 @@ async def run_review(candidate_id: str, job: dict, retry: bool = False, org_id: 
         await db.applications.update_many({"candidate_id": candidate_id, "interview_questions": {"$exists": True}},
                                           {"$unset": {"interview_questions": ""}})
     except asyncio.CancelledError:
-        # The server is shutting down (stop_reviews): say so now rather than after STALE
-        await db.candidates.update_one({"candidate_id": candidate_id, "project_review.status": "running"}, {"$set": {
-            "project_review.status": "failed", "project_review.interrupted": True, "project_review.error": INTERRUPTED}})
+        # task_queue.stop() re-queues the task so another worker picks it up immediately;
+        # only mark interrupted if run_review was invoked outside the queue.
+        if not current_run():
+            await db.candidates.update_one({"candidate_id": candidate_id, "project_review.status": "running"}, {"$set": {
+                "project_review.status": "failed", "project_review.interrupted": True, "project_review.error": INTERRUPTED}})
         raise
     except Exception as e:
         logger.warning("Project review run failed for candidate %s: %s", candidate_id, type(e).__name__)
@@ -257,11 +287,29 @@ async def run_review(candidate_id: str, job: dict, retry: bool = False, org_id: 
             "project_review.status": "failed", "project_review.error": "The review stopped unexpectedly. Run it again."}})
 
 
-async def stop_reviews():
-    """On shutdown: stop this instance's runs and mark them interrupted, so they can be run again at once.
-
-    Runs on an instance that dies without shutting down stay "running" until STALE, then can be re-run.
-    """
-    for task in list(_tasks):
-        task.cancel()
-    await asyncio.gather(*_tasks, return_exceptions=True)
+async def process_project_review_task(task: dict):
+    """Queue handler for type='project_review' tasks."""
+    task_id = task["task_id"]
+    job_id = task.get("job_id")
+    job = None
+    if job_id:
+        try:
+            job = await db.jobs.find_one({"_id": ObjectId(job_id)})
+        except Exception:
+            job = None
+    if not job:
+        await db.tasks.update_one(
+            claimed(task_id),
+            {"$set": {"status": "done", "completed_at": datetime.utcnow(), "error": None}},
+        )
+        return
+    await run_review(
+        task["resolved_candidate_id"],
+        dict(job),
+        retry=bool(task.get("retry")),
+        org_id=task.get("org_id") or job.get("org_id"),
+    )
+    await db.tasks.update_one(
+        claimed(task_id),
+        {"$set": {"status": "done", "completed_at": datetime.utcnow(), "error": None}},
+    )

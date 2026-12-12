@@ -47,9 +47,10 @@ TASK_POLL_SECONDS = float(os.getenv("TASK_POLL_SECONDS", "2"))
 # Statuses written while a task is being worked on (see app/routes/resume.py).
 IN_PROGRESS_STATUSES = ["processing", "parsed", "verifying"]
 TERMINAL_STATUSES = ["done", "failed", "verification_failed"]
-# Verify / Retry runs (type "verify") carry their job_id so job and candidate cleanup removes
-# them, but they aren't uploads: upload progress, reports and cover-letter pairing skip them
-UPLOADS_ONLY = {"type": {"$ne": "verify"}}
+# Verify / Retry ("verify") and project-review ("project_review") runs carry their job_id
+# so job and candidate cleanup removes them, but they aren't uploads: upload progress,
+# reports and cover-letter pairing skip them
+UPLOADS_ONLY = {"type": {"$nin": ["verify", "project_review"]}}
 
 TaskHandler = Callable[[dict], Awaitable[None]]
 
