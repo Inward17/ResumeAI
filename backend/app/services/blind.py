@@ -62,25 +62,30 @@ def _compile(terms, flags=0):
 class Masker:
     """Masks one candidate's identity in API payloads."""
 
-    def __init__(self, candidate_id: str, candidate: dict):
+    def __init__(self, candidate_id: str, *candidates: dict):
+        """candidates: the person record and the resumes their applications keep (app.services.app_resume).
+        Each upload can list other contact details: every one of them is hidden."""
         from app.routes.resume import _institution_from_education  # lazy: resume imports this module
         self.pseudonym = pseudonym(candidate_id)
-        parsed = candidate.get("parsed") or {}
-        info = parsed.get("personal_info") or {}
-        name = (info.get("full_name") or "").strip()
-        email = (info.get("email") or "").strip()
-        education = [e for e in parsed.get("education") or [] if isinstance(e, str)]
-        self.schools = [u for u in parsed.get("university") or [] if isinstance(u, str)] + \
-            [s for s in (_institution_from_education(e) for e in education) if s]
-        handles = [h for d in (candidate.get("coding_profiles"), candidate.get("portfolios")) if isinstance(d, dict)
-                   for h in d.values() if isinstance(h, str)]
-        others = [email, email.split("@")[0], info.get("phone_number"), info.get("phone"), info.get("github"),
-                  info.get("linkedin"), candidate.get("github_username"), candidate.get("linkedin_url"),
-                  *handles, *self.schools]
-        self._name = _compile([name], re.I)
+        names, others, self.schools = [], [], []
+        for candidate in candidates:
+            parsed = candidate.get("parsed") or {}
+            info = parsed.get("personal_info") or {}
+            names.append((info.get("full_name") or "").strip())
+            email = (info.get("email") or "").strip()
+            education = [e for e in parsed.get("education") or [] if isinstance(e, str)]
+            schools = [u for u in parsed.get("university") or [] if isinstance(u, str)] + \
+                [s for s in (_institution_from_education(e) for e in education) if s]
+            self.schools += [s for s in schools if s not in self.schools]
+            handles = [h for d in (candidate.get("coding_profiles"), candidate.get("portfolios")) if isinstance(d, dict)
+                       for h in d.values() if isinstance(h, str)]
+            others += [email, email.split("@")[0], info.get("phone_number"), info.get("phone"), info.get("github"),
+                       info.get("linkedin"), candidate.get("github_username"), candidate.get("linkedin_url"),
+                       *handles, *schools]
+        self._name = _compile(names, re.I)
         self._others = _compile([o for o in others if o], re.I)
         # First/last names only as written (capitalised), so "Will" doesn't eat "will"
-        self._tokens = _compile([t for t in re.split(r"\s+", name) if t[:1].isupper()])
+        self._tokens = _compile([t for n in names for t in re.split(r"\s+", n) if t[:1].isupper()])
 
     def text(self, s: str) -> str:
         if self._name:
@@ -180,9 +185,15 @@ async def maskers(pairs: Iterable[tuple], fail_closed: bool = False) -> dict:
     hidden = {p for p in await (hidden_pairs if fail_closed else masked_pairs)(pairs) if p[1]}
     if not hidden:
         return {}
-    docs = {c["candidate_id"]: c async for c in db.candidates.find(
-        {"candidate_id": {"$in": list({c for _, c in hidden})}}, CANDIDATE_FIELDS)}
-    return {p: Masker(p[1], docs.get(p[1]) or {}) for p in hidden}
+    cids = list({c for _, c in hidden})
+    docs = {c: [] for c in cids}
+    async for c in db.candidates.find({"candidate_id": {"$in": cids}}, CANDIDATE_FIELDS):
+        docs[c["candidate_id"]].append(c)
+    # And every resume their applications keep, in any job (app.services.app_resume)
+    async for a in db.applications.find({"candidate_id": {"$in": cids}, "resume": {"$exists": True}},
+                                        {"candidate_id": 1, **{f"resume.{k}": 1 for k in CANDIDATE_FIELDS if k != "candidate_id"}}):
+        docs[a["candidate_id"]].append(a.get("resume") or {})
+    return {p: Masker(p[1], *(docs[p[1]] or [{}])) for p in hidden}
 
 
 async def masker(job_id: str, candidate_id: str) -> Optional[Masker]:

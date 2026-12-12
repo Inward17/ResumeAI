@@ -399,6 +399,43 @@ class TestVerificationResultFencing:
         await svc._persist_to_db(self._result(60))
         assert await self._stored(mock_db) == 60
 
+    async def test_fencing_is_per_resume_version(self, mock_db):
+        """An older run can't replace a newer result for its resume version; another version is untouched."""
+        from app.database import _INDEXES
+        from app.models.verification_data_model import MatchScoreModel, VerificationDataModel
+        from app.services.unified_verification import unified_verification_service as svc
+        for collection, keys, options in _INDEXES:
+            if collection == "verification_data":
+                await mock_db[collection].create_index(keys, **options)
+        await mock_db.verification_data.insert_one({"candidateId": "cand-1", "matchScore": {"overallCredibility": 10}})
+        t = datetime.utcnow()
+
+        async def save(version, score, started):
+            # A queue run whose task is gone counts as still holding its claim (claim_taken)
+            tq._current_claim.set((f"run-{version}-{score}", {"worker_id": "w", "claim_id": "c"}, started))
+            await svc._persist_to_db(VerificationDataModel(candidateId="cand-1", resumeVersion=version,
+                                                           matchScore=MatchScoreModel(overallCredibility=score)))
+            tq._current_claim.set(None)
+
+        async def stored(version):
+            doc = await mock_db.verification_data.find_one(
+                {"candidateId": "cand-1", "resumeVersion": version if version else {"$exists": False}})
+            return doc["matchScore"]["overallCredibility"]
+
+        await save("v1", 90, t + timedelta(seconds=10))
+        await save("v1", 40, t)  # older run for v1, finishing last
+        await save("v2", 40, t)  # the same older start, another version: its first result
+        assert (await stored("v1"), await stored("v2"), await stored(None)) == (90, 40, 10)
+        await save("v2", 70, t + timedelta(seconds=20))
+        assert (await stored("v1"), await stored("v2"), await stored(None)) == (90, 70, 10)
+        assert await mock_db.verification_data.count_documents({}) == 3
+
+        # Anonymised results keep their version, so several versions can be anonymised
+        from app.services.retention import anonymised_verification
+        async for v in mock_db.verification_data.find({}):
+            await mock_db.verification_data.replace_one({"_id": v["_id"]}, anonymised_verification(v, t))
+        assert sorted(filter(None, [v.get("resumeVersion") async for v in mock_db.verification_data.find({})])) == ["v1", "v2"]
+
     async def test_newer_first_result_landing_before_the_fallback_is_kept(self, mock_db, monkeypatch):
         from app.database import _INDEXES
         from app.services.unified_verification import unified_verification_service as svc

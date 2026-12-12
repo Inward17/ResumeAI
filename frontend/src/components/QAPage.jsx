@@ -443,7 +443,7 @@ const QAPage = () => {
           {mounted.factChecker && (
             <div role="tabpanel" id="panel-factChecker" aria-labelledby="panel-tab-factChecker"
               className={cn('min-h-0 flex-1 flex-col', panel === 'factChecker' ? 'flex' : 'hidden')}>
-              <FactCheckerBot showHeader={false} candidateId={candidate.id} candidateName={candidate.name} onClose={closePanel} />
+              <FactCheckerBot showHeader={false} jobId={jobId} candidateId={candidate.id} candidateName={candidate.name} onClose={closePanel} />
             </div>
           )}
         </aside>
