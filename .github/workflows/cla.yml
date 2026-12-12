@@ -4,6 +4,13 @@ name: CLA
 # Signatures are stored in signatures/cla.json on the `cla-signatures` branch,
 # so this workflow never writes to main. Create that branch once before
 # enabling: git push origin origin/main:refs/heads/cla-signatures
+#
+# GitHub blocks pull_request_target on public repositories by default. This
+# repository has an Actions policy (Settings > Actions > Policies, "Allow
+# pull_request_target for the CLA workflow") that allows pull_request_target
+# and issue_comment for this file only. Keep the two in step: renaming this
+# file or adding a trigger needs the policy updated too. The workflow never
+# checks out or runs pull request code, which is what makes the trigger safe.
 
 on:
   issue_comment:
