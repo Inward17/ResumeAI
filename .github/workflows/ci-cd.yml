@@ -76,9 +76,9 @@ jobs:
             export VITE_API_URL="https://$(echo "$HF_SPACE" | tr '[:upper:]/_.' '[:lower:]---').hf.space"
           fi
           echo "API URL: ${VITE_API_URL:-<not set>}"
+          # Also prerenders /, /privacy and /terms and writes dist/404.html, the app shell
+          # GitHub Pages serves for deep links like /jobs/<id> (scripts/prerender.mjs)
           yarn build
-          # Single-page app: serve index.html for deep links like /jobs/<id>
-          cp dist/index.html dist/404.html
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: frontend/dist

@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useEffect, useRef } from "react";
-import { BrowserRouter, Routes, Route, Navigate, Outlet, useLocation } from "react-router-dom";
+import { BrowserRouter, Routes, Route, Outlet, useLocation } from "react-router-dom";
 import { AuthProvider } from "./context/AuthContext";
 import { isFirebaseConfigured } from "./firebase";
 import Login from "./components/auth/Login";
@@ -7,6 +7,7 @@ import Register from "./components/auth/Register";
 import ProtectedRoute, { PublicOnlyRoute } from "./components/auth/ProtectedRoute";
 import ConfigMissing from "./components/ConfigMissing";
 import Home from "./components/Home";
+import NotFound from "./components/NotFound";
 import Sidebar from "./components/Sidebar";
 import ProductTour from "./components/ProductTour";
 import TopNavbar from "./components/TopNavbar";
@@ -27,6 +28,24 @@ const PublicSchedule = lazy(() => import("./components/PublicSchedule"));
 const Reports = lazy(() => import("./components/Reports"));
 const Privacy = lazy(() => import("./components/Legal").then((m) => ({ default: m.Privacy })));
 const Terms = lazy(() => import("./components/Legal").then((m) => ({ default: m.Terms })));
+
+// Only the public pages may be indexed. The served HTML never says noindex
+// (404.html is the shell for every deep link), so the tag is added here.
+const INDEXABLE = new Set(["/", "/privacy", "/terms"]);
+
+function RobotsMeta() {
+  const { pathname } = useLocation();
+  const indexable = INDEXABLE.has(pathname.replace(/(.)\/$/, "$1"));
+  useEffect(() => {
+    if (indexable) return undefined;
+    const meta = document.createElement("meta");
+    meta.name = "robots";
+    meta.content = "noindex";
+    document.head.appendChild(meta);
+    return () => meta.remove();
+  }, [indexable]);
+  return null;
+}
 
 // Layout for signed-in pages: sidebar (desktop) or header + bottom nav (phone)
 function AppLayout() {
@@ -66,6 +85,7 @@ function App() {
   return (
     <AuthProvider>
       <BrowserRouter basename={import.meta.env.BASE_URL.replace(/\/$/, '')}>
+        <RobotsMeta />
         <Routes>
           {/* Homepage: open to everyone, signed in or not */}
           <Route path="/" element={<Home />} />
@@ -96,7 +116,7 @@ function App() {
             <Route path="/join/:token" element={<JoinOrg />} />
           </Route>
 
-          <Route path="*" element={<Navigate to="/dashboard" replace />} />
+          <Route path="*" element={<NotFound />} />
         </Routes>
       </BrowserRouter>
       <Toaster />

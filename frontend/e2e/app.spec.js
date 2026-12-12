@@ -15,6 +15,15 @@ test('sign-in bypass goes straight to the app, and /login redirects there', asyn
   await expect(page.getByText('Backend Engineer').first()).toBeVisible();
 });
 
+test('unknown address shows Page not found and is noindex; public pages are indexable', async ({ page }) => {
+  await page.goto('/no-such-page');
+  await expect(page.getByRole('heading', { name: 'Page not found' })).toBeVisible();
+  await expect(page.locator('meta[name="robots"]')).toHaveAttribute('content', 'noindex');
+  await page.getByRole('link', { name: 'Back to home' }).click();
+  await expect(page.getByRole('heading', { level: 1 })).toContainText('Hire on evidence');
+  await expect(page.locator('meta[name="robots"]')).toHaveCount(0);
+});
+
 test('every settings tab renders', async ({ page }) => {
   await page.goto('/settings');
   const nav = page.getByRole('navigation', { name: 'Settings sections' });

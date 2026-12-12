@@ -5,7 +5,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { Check, Copy } from 'lucide-react';
-import BrandMark from './BrandMark';
+import HireCertLogo from './brand/HireCertLogo';
 import { ThemeToggle } from './Sidebar';
 import { Button, Card } from './common';
 
@@ -28,7 +28,7 @@ const LegalPage = ({ title, children }) => {
     <div className="min-h-[100dvh] bg-canvas px-4 py-8">
       <div className="mx-auto w-full max-w-3xl">
         <header className="mb-8 flex items-center justify-between">
-          <Link to="/" aria-label="Home"><BrandMark /></Link>
+          <Link to="/" aria-label="Home"><HireCertLogo /></Link>
           <ThemeToggle />
         </header>
         <main>
@@ -52,11 +52,11 @@ const LegalPage = ({ title, children }) => {
 
 export const CANDIDATE_NOTICE = `How we use your application data
 
-[Company name] uses ResumeAI to help review job applications. When you apply, we store your resume and the details in it (such as your name, contact details, education and work history) and any cover letter you send.
+[Company name] uses HireCert to help review job applications. When you apply, we store your resume and the details in it (such as your name, contact details, education and work history) and any cover letter you send.
 
 To check the information you gave us, the service may look up public profiles you list, such as GitHub, LinkedIn or a portfolio, and run a public web search. AI tools summarise your resume, compare it with the job and suggest interview questions. They only assist our recruiters: a person reviews every application and makes every decision. No decision about you is made automatically.
 
-We use this data only to assess your application [legal basis: e.g. steps before entering a contract / our legitimate interest in recruiting]. It is processed by ResumeAI and its service providers, some of them outside your country, under appropriate safeguards. We keep it for [retention period, e.g. 12 months after the role is filled], then delete or anonymise it.
+We use this data only to assess your application [legal basis: e.g. steps before entering a contract / our legitimate interest in recruiting]. It is processed by HireCert and its service providers, some of them outside your country, under appropriate safeguards. We keep it for [retention period, e.g. 12 months after the role is filled], then delete or anonymise it.
 
 You can ask us for a copy of your data, to correct or delete it, or to object to its use, by writing to [contact email]. You can also complain to your data protection authority.`;
 
@@ -81,7 +81,7 @@ const CopyNotice = () => {
 export const Privacy = () => (
   <LegalPage title="Privacy notice">
     <P>
-      This notice explains how [Company name] ("we"), which runs this ResumeAI service, handles personal data. Contact:
+      This notice explains how [Company name] ("we"), which runs this HireCert service, handles personal data. Contact:
       [Contact email], [Address]. EU representative: [EU representative if any]. Grievance officer (India): [Name, contact].
     </P>
 
@@ -188,8 +188,8 @@ export const Privacy = () => (
 export const Terms = () => (
   <LegalPage title="Terms of use">
     <P>
-      These terms cover the hosted ResumeAI service run by [Company name] ([Address], [Contact email]). By creating an
-      account you agree to them. The ResumeAI source code is licensed separately under the Apache License 2.0; that
+      These terms cover the hosted HireCert service run by [Company name] ([Address], [Contact email]). By creating an
+      account you agree to them. The HireCert source code (the ResumeAI repository) is licensed separately under the Apache License 2.0; that
       licence covers the code, not your use of this hosted service.
     </P>
 
