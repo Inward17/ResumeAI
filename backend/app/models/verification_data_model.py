@@ -229,6 +229,8 @@ class MatchScoreModel(BaseModel):
 class VerificationDataModel(BaseModel):
     """Main verification data document for MongoDB"""
     candidateId: str
+    # The resume version checked (app.services.app_resume.version); None on results from before versions
+    resumeVersion: Optional[str] = None
     createdAt: datetime = Field(default_factory=datetime.utcnow)
     updatedAt: datetime = Field(default_factory=datetime.utcnow)
     

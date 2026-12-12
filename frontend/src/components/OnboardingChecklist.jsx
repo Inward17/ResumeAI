@@ -64,7 +64,7 @@ export const SampleBanner = () => {
       </p>
       {can('job.delete') && <Button variant="secondary" onClick={() => setConfirming(true)}>Remove sample data</Button>}
       <ConfirmDialog open={confirming} onOpenChange={setConfirming} title="Remove the sample data?"
-        description="The sample job and its fictional candidates are deleted. Your own jobs and candidates are not touched."
+        description="The sample job, its fictional candidates and any resumes uploaded to it are deleted. Your other jobs and their candidates are not touched."
         confirmLabel="Remove sample data" onConfirm={remove} />
     </Card>
   );

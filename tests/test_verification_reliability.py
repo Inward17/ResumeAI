@@ -521,8 +521,10 @@ class TestVerifyEndpoint:
         run.assert_not_awaited()
         row = (await client.get(f"/api/v1/jobs/{owned_job_id}/candidates")).json()["candidates"][0]
         assert row["verification_state"] == "not_checked" and row["verification_score"] is None
-        # A result made after the upload is still used
-        await mock_db.verification_data.update_one({}, {"$set": {"updatedAt": datetime.utcnow() + timedelta(seconds=1)}})
+        # A result made for this resume (its version, app.services.app_resume) is used
+        version = (await mock_db.applications.find_one({"candidate_id": "cand-1"}))["resume"]["version"]
+        await mock_db.verification_data.update_one({}, {"$set": {"updatedAt": datetime.utcnow() + timedelta(seconds=1),
+                                                                 "resumeVersion": version}})
         await resume._create_application("cand-1", owned_job_id, not_checked=True)
         row = (await client.get(f"/api/v1/jobs/{owned_job_id}/candidates")).json()["candidates"][0]
         assert row["verification_score"] == 91.0

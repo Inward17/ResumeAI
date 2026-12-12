@@ -239,8 +239,13 @@ async def erase_workspace(org_id: str) -> dict:
 
     Every step can run again: if it stops part-way, the marker stays and the next DELETE /api/org
     (or account deletion) resumes. The workspace record goes last, so success means everything is gone."""
-    from app.routes.job_routes import erase_job_data
+    from app.routes.job_routes import erase_job_data, finish_job_cleanup
     from app.routes.resume import _delete_stored_uploads, delete_task_files
+
+    # Job deletions that stopped part-way: their job records are gone, so finish them first
+    # (otherwise their leftover applications would look like another job holding the candidates)
+    for left in await db.job_cleanups.find({"org_id": org_id}, {"job_id": 1}).to_list(None):
+        await finish_job_cleanup(left["job_id"])
 
     jobs = await db.jobs.find({"org_id": org_id}).to_list(None)
     job_ids = [str(j["_id"]) for j in jobs]
