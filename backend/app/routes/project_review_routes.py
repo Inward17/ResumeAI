@@ -15,9 +15,11 @@ from datetime import datetime, timedelta
 
 import httpx
 from bson import ObjectId
+from bson.errors import InvalidId
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
+from pymongo.errors import DuplicateKeyError
 
 from app.auth import AuthUser, get_current_user, require_job_action, require_job_owner
 from app.database import db
@@ -25,7 +27,10 @@ from app.org import ensure_org
 from app.services import audit, blind
 from app.services.quota import rate_limit, refund_quota, use_quota
 from app.services.project_reviews import discovery, review, visit
-from app.services.task_queue import claimed, current_run, task_queue
+from app.services.task_queue import (
+    IN_PROGRESS_STATUSES, TASK_STALE_SECONDS, TERMINAL_STATUSES,
+    claim_taken, claimed, current_run, task_queue,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +65,21 @@ def _is_stale(state: dict) -> bool:
     return state.get("status") == "running" and isinstance(started, datetime) and datetime.utcnow() - started > STALE
 
 
-def _public_state(state: dict | None, job_id: str) -> dict | None:
+async def _has_live_task(candidate_id: str) -> bool:
+    """True while the candidate's project_review task is still queued or heartbeating."""
+    task = await db.tasks.find_one(
+        {"task_id": f"project-review:{candidate_id}", "status": {"$in": ["queued", *IN_PROGRESS_STATUSES]}},
+        {"status": 1, "heartbeat_at": 1, "created_at": 1},
+    )
+    if not task:
+        return False
+    if task.get("status") == "queued":
+        return True
+    beat = task.get("heartbeat_at") or task.get("created_at")
+    return isinstance(beat, datetime) and (datetime.utcnow() - beat).total_seconds() <= TASK_STALE_SECONDS
+
+
+def _public_state(state: dict | None, job_id: str, live_task: bool = False) -> dict | None:
     if not state:
         return None
     # Job relevance was judged against the job the review was run from; never show it on another job
@@ -78,7 +97,7 @@ def _public_state(state: dict | None, job_id: str) -> dict | None:
             "screenshot": f"data:image/jpeg;base64,{shot}" if shot else None,
         })
     status, error = state.get("status"), state.get("error")
-    if _is_stale(state):
+    if _is_stale(state) and not live_task:
         status, error = "failed", "The review was interrupted. Run it again."
     return {"status": status, "error": error, "job_id": state.get("job_id"), "other_job": other_job,
             "requested_by": (state.get("requested_by") or {}).get("email"),
@@ -98,9 +117,10 @@ async def get_project_reviews(job_id: str, candidate_id: str, job: dict = Depend
     projects = discovery.all_projects(candidate, verification)
     selected = {p["id"] for p in discovery.select(projects, job, max_projects())}
     state = candidate.get("project_review")
+    live_task = await _has_live_task(candidate_id) if state and _is_stale(state) else False
     out = {
         "projects": [{**p, "selected": p["id"] in selected} for p in projects],
-        "review": _public_state(state, job_id),
+        "review": _public_state(state, job_id, live_task=live_task),
         "discrepancies": review.discrepancies((state or {}).get("projects")),
     }
     # Blind screening: project links and screenshots can show who the candidate is
@@ -126,7 +146,11 @@ async def get_project_review_status(job_id: str, candidate_id: str):
     if doc is None:
         raise HTTPException(404, "Candidate not found")
     state = doc.get("project_review")
-    status = ("failed" if _is_stale(state) else state.get("status")) if state else None
+    if state:
+        live_task = await _has_live_task(candidate_id) if _is_stale(state) else False
+        status = "failed" if (_is_stale(state) and not live_task) else state.get("status")
+    else:
+        status = None
     version = hashlib.sha1(json.dumps(jsonable_encoder([status, state]), sort_keys=True).encode()).hexdigest()[:16]
     return JSONResponse({"status": status, "version": version}, headers=NO_STORE)
 
@@ -138,6 +162,9 @@ async def start_project_reviews(job_id: str, candidate_id: str, retry: bool = Fa
     AI was down, reusing the stored visit (no Firecrawl credits, no cooldown)."""
     await rate_limit(user.uid, "ai")
     candidate, verification = await _context(job_id, candidate_id)
+    existing_state = candidate.get("project_review") or {}
+    if existing_state.get("status") == "running" and await _has_live_task(candidate_id):
+        raise HTTPException(409, "A project review is already running for this candidate.")
     now = datetime.utcnow()
     not_running = [{"project_review.status": {"$ne": "running"}},
                    {"project_review.status": "running", "project_review.started_at": {"$lt": now - STALE}}]
@@ -182,9 +209,16 @@ async def start_project_reviews(job_id: str, candidate_id: str, retry: bool = Fa
         raise HTTPException(429, f"Projects were reviewed moments ago. Try again in {max(1, round(wait.total_seconds() / 60))} min.")
 
     task_id = f"project-review:{candidate_id}"
+    stale_cutoff = now - timedelta(seconds=TASK_STALE_SECONDS)
     try:
         await db.tasks.update_one(
-            {"task_id": task_id},
+            {
+                "task_id": task_id,
+                "$or": [
+                    {"status": {"$in": TERMINAL_STATUSES}},
+                    {"status": {"$in": IN_PROGRESS_STATUSES}, "heartbeat_at": {"$lt": stale_cutoff}},
+                ],
+            },
             {"$set": {
                 "task_id": task_id,
                 "type": "project_review",
@@ -198,9 +232,12 @@ async def start_project_reviews(job_id: str, candidate_id: str, retry: bool = Fa
                 "created_at": now,
                 "error": None,
             },
-             "$unset": {"completed_at": "", "worker_id": "", "claim_id": ""}},
+             "$unset": {"completed_at": "", "worker_id": "", "claim_id": "", "heartbeat_at": ""}},
             upsert=True,
         )
+    except DuplicateKeyError:
+        await refund_quota(org_id, "ai_call", reviewed, feature="project_reviews")
+        raise HTTPException(409, "A project review is already running for this candidate.")
     except Exception:
         await refund_quota(org_id, "ai_call", reviewed, feature="project_reviews")
         await db.candidates.update_one(
@@ -218,7 +255,14 @@ async def start_project_reviews(job_id: str, candidate_id: str, retry: bool = Fa
 
 # ── Background run ─────────────────────────────────────────────────
 
+async def _claim_lost() -> bool:
+    run = current_run()
+    return bool(run) and await claim_taken(run[0])
+
+
 async def _set(candidate_id: str, i: int, **fields):
+    if await _claim_lost():
+        return
     await db.candidates.update_one({"candidate_id": candidate_id},
                                    {"$set": {f"project_review.projects.{i}.{k}": v for k, v in fields.items()}})
 
@@ -250,6 +294,13 @@ async def run_review(candidate_id: str, job: dict, retry: bool = False, org_id: 
     (site not live, AI down, failed or timed out) are given back to ``org_id``'s quota.
     """
     try:
+        if await _claim_lost():
+            return
+        if current_run():
+            await db.candidates.update_one(
+                {"candidate_id": candidate_id, "project_review.status": "running"},
+                {"$set": {"project_review.started_at": datetime.utcnow()}},
+            )
         candidate = await db.candidates.find_one({"candidate_id": candidate_id})
         projects = ((candidate or {}).get("project_review") or {}).get("projects") or []
 
@@ -265,6 +316,8 @@ async def run_review(candidate_id: str, job: dict, retry: bool = False, org_id: 
         async with httpx.AsyncClient(follow_redirects=False) as client:
             reviewed = await asyncio.gather(*(one(i, p, client) for i, p in enumerate(projects)
                                               if not retry or p.get("review_status") == "ai_unavailable"))
+        if await _claim_lost():
+            return
         unreviewed = reviewed.count(False)
         if org_id and unreviewed:
             await refund_quota(org_id, "ai_call", unreviewed, feature="project_reviews")
@@ -282,6 +335,8 @@ async def run_review(candidate_id: str, job: dict, retry: bool = False, org_id: 
                 "project_review.status": "failed", "project_review.interrupted": True, "project_review.error": INTERRUPTED}})
         raise
     except Exception as e:
+        if await _claim_lost():
+            return
         logger.warning("Project review run failed for candidate %s: %s", candidate_id, type(e).__name__)
         await db.candidates.update_one({"candidate_id": candidate_id}, {"$set": {
             "project_review.status": "failed", "project_review.error": "The review stopped unexpectedly. Run it again."}})
@@ -291,13 +346,18 @@ async def process_project_review_task(task: dict):
     """Queue handler for type='project_review' tasks."""
     task_id = task["task_id"]
     job_id = task.get("job_id")
-    job = None
+    oid = None
     if job_id:
         try:
-            job = await db.jobs.find_one({"_id": ObjectId(job_id)})
-        except Exception:
-            job = None
+            oid = ObjectId(job_id)
+        except (InvalidId, TypeError):
+            oid = None
+    job = await db.jobs.find_one({"_id": oid}) if oid is not None else None
     if not job:
+        await db.candidates.update_one(
+            {"candidate_id": task.get("resolved_candidate_id"), "project_review.status": "running"},
+            {"$set": {"project_review.status": "failed", "project_review.error": "Job not found."}},
+        )
         await db.tasks.update_one(
             claimed(task_id),
             {"$set": {"status": "done", "completed_at": datetime.utcnow(), "error": None}},

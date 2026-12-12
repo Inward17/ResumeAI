@@ -462,6 +462,49 @@ class TestEndpoints:
         finished = await mock_db.tasks.find_one({"task_id": requeued["task_id"]})
         assert finished["status"] == "done"
 
+    async def test_queued_over_15_min_stays_running_and_cannot_be_replaced(self, client, mock_db, owned_job_id, firecrawl):
+        await _setup(mock_db, owned_job_id)
+        assert (await client.post(_url(owned_job_id))).status_code == 202
+        old = datetime.utcnow() - timedelta(minutes=20)
+        await mock_db.candidates.update_one({"candidate_id": CID}, {"$set": {"project_review.started_at": old}})
+        assert (await client.get(_url(owned_job_id) + "/status")).json()["status"] == "running"
+        assert (await client.get(_url(owned_job_id))).json()["review"]["status"] == "running"
+        assert (await client.post(_url(owned_job_id))).status_code == 409
+        task = await mock_db.tasks.find_one({"type": "project_review", "resolved_candidate_id": CID})
+        assert task["status"] == "queued"
+
+    async def test_fenced_worker_cannot_overwrite_reclaimed_review(self, client, mock_db, owned_job_id, firecrawl):
+        from app.routes import project_review_routes as prr
+        from app.services.task_queue import _current_claim
+
+        await _setup(mock_db, owned_job_id)
+        assert (await client.post(_url(owned_job_id))).status_code == 202
+        task_id = f"project-review:{CID}"
+        await mock_db.tasks.update_one(
+            {"task_id": task_id},
+            {"$set": {"status": "processing", "worker_id": "new-worker", "claim_id": "new-claim"}},
+        )
+        token = _current_claim.set((task_id, {"worker_id": "old-worker", "claim_id": "old-claim"}, datetime.utcnow()))
+        try:
+            await prr.run_review(CID, await mock_db.jobs.find_one({}), org_id="org-1")
+        finally:
+            _current_claim.reset(token)
+        state = (await mock_db.candidates.find_one({"candidate_id": CID}))["project_review"]
+        assert state["status"] == "running"
+        assert state["projects"][0]["state"] == "queued"
+
+    async def test_job_lookup_db_error_propagates(self, client, mock_db, owned_job_id, firecrawl):
+        from pymongo.errors import PyMongoError
+        from app.routes import project_review_routes as prr
+
+        await _setup(mock_db, owned_job_id)
+        assert (await client.post(_url(owned_job_id))).status_code == 202
+        task = await mock_db.tasks.find_one({"type": "project_review", "resolved_candidate_id": CID})
+        with patch.object(type(prr.db.jobs), "find_one", side_effect=PyMongoError("db down")):
+            with pytest.raises(PyMongoError):
+                await prr.process_project_review_task(task)
+        assert (await mock_db.tasks.find_one({"task_id": task["task_id"]}))["status"] == "queued"
+
     async def test_job_relevance_only_on_the_job_it_was_reviewed_for(self, client, mock_db, owned_job_id, firecrawl):
         done = {"status": "done", "job_id": "another-job", "requested_at": datetime.utcnow(),
                 "projects": [{**PROJECT, "site_status": "live", "review": review.validate(GOOD)}]}
@@ -528,9 +571,10 @@ class TestBackgroundRun:
 
         async def review_stub(*args):
             return await real_review(*args[:5], gem)
-        job = await mock_db.jobs.find_one({})
+        from app.routes.resume import process_resume_task
+        queued = await mock_db.tasks.find_one({"type": "project_review", "resolved_candidate_id": CID})
         with patch.object(routes.visit, "visit", new=visit_stub), patch.object(routes.review, "review_project", new=review_stub):
-            await routes.run_review(CID, job)
+            await process_resume_task(queued)
         return before_app
 
     async def test_progress_results_and_no_score_change(self, client, mock_db, owned_job_id, firecrawl, monkeypatch):
