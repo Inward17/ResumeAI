@@ -69,7 +69,7 @@ motor==3.7.1
 mpmath==1.3.0
 multidict==7.2.1
 networkx==3.7
-numpy==2.3.5
+numpy==2.5.5
 onnxruntime==1.32.0
 opentelemetry-api==1.45.2
 opentelemetry-exporter-http-transport==0.66b2
