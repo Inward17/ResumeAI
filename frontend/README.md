@@ -42,7 +42,7 @@ The backend only accepts browser requests from origins in its `CORS_ORIGINS`, so
 - `src/App.jsx` — routes; pages are lazy-loaded.
 - `src/components/common.jsx` — the shared UI kit: buttons, fields, cards, status dots, score bars and rings, stat strip, menu, segmented filter. Build new screens from these.
 - `src/components/Modal.jsx` — accessible dialog and `ConfirmDialog` (use it instead of `window.confirm`).
-- `src/components/WorkspaceSettings.jsx` — Team, API keys, Plan & usage settings sections.
+- `src/components/settings/` — one file per workspace settings tab (Team, AI, Integrations, API keys, Plan & usage, Data retention) plus `shared.jsx`.
 - `src/services/` — API clients. `api.js` adds the sign-in token to every request; `jobService.js` maps snake_case API fields to camelCase.
 - `src/lib/theme.js` — light / dark / system theme (`index.html` applies it before first paint).
 - `src/lib/statuses.js` — candidate and job statuses; must match the backend.
