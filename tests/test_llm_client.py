@@ -32,3 +32,16 @@ async def test_groq_json_mode_and_untrusted_note(monkeypatch):
         assert await llm.groq_chat("sys", "user", json_mode=True) == "{}"
     assert seen[0]["response_format"] == {"type": "json_object"}
     assert seen[0]["messages"][0]["content"].endswith(UNTRUSTED_NOTE)
+
+
+import pytest
+
+
+@pytest.mark.parametrize("answer", [b"not json", b'{"choices": [{"message": null}]}', b'{"choices": []}', b"[]"])
+async def test_unreadable_groq_answer_is_unavailable(monkeypatch, answer):
+    monkeypatch.setenv("GROQ_API_KEY", "gq-test-placeholder")
+    real = httpx.AsyncClient
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, content=answer))
+    with patch.object(llm.httpx, "AsyncClient", lambda **kw: real(transport=transport, **kw)):
+        with pytest.raises(llm.AIServiceUnavailable):
+            await llm.groq_chat("sys", "user")

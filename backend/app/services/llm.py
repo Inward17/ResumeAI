@@ -57,9 +57,14 @@ async def groq_chat(system: str, user: str, temperature: float = 0.3, *, json_mo
     if resp.status_code != 200:
         logger.error("Groq HTTP %d: %s", resp.status_code, resp.text[:300])
         raise AIServiceUnavailable(f"Groq returned HTTP {resp.status_code}")
-    data = resp.json()
-    telemetry.ai_usage("groq", data.get("usage"))
-    return (data.get("choices") or [{}])[0].get("message", {}).get("content") or ""
+    try:
+        data = resp.json()
+        telemetry.ai_usage("groq", data.get("usage"))
+        content = data["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError, AttributeError, ValueError) as e:
+        logger.error("Groq returned an unreadable answer: %s", type(e).__name__)
+        raise AIServiceUnavailable(f"invalid answer ({type(e).__name__})") from e
+    return content or ""
 
 
 @telemetry.ai_call("gemini", GEMINI_MODEL)
