@@ -458,3 +458,88 @@ async def test_restricted_roles_see_only_assigned_jobs(client, mock_db):
     assert data["totals"]["jobs"] == 1
     assert (await client.get(f"/api/reports/overview?job_id={other}")).status_code == 404
     assert (await client.get(f"/api/reports/overview?job_id={assigned}")).status_code == 200
+
+
+class TestReportCache:
+    """The computed report is cached briefly per (visible jobs, filters); per-person parts are not."""
+
+    async def _seed(self, mock_db, test_user):
+        job_id = await _workspace_job(mock_db, test_user, job_title="Backend engineer", status="Active")
+        await mock_db.applications.insert_one({"job_id": job_id, "candidate_id": "c1", "status": "Shortlisted",
+                                               "application_date": _ago(20),
+                                               "status_history": _h(("Under Review", 20), ("Shortlisted", 10))})
+        await mock_db.candidates.insert_one({"candidate_id": "c1", "parsed": {"personal_info": {"full_name": "Sam Example"}}})
+        return job_id
+
+    async def test_numbers_are_reused_within_ttl(self, client, mock_db, test_user):
+        job_id = await self._seed(mock_db, test_user)
+        first = (await client.get("/api/reports/overview")).json()
+        await mock_db.applications.insert_one({"job_id": job_id, "candidate_id": "c2", "status": "Under Review",
+                                               "application_date": _ago(1)})
+        second = (await client.get("/api/reports/overview")).json()
+        assert second["totals"] == first["totals"] == {"jobs": 1, "candidates": 1}
+        assert second["generated_at"] == first["generated_at"]
+        # other filters are other entries
+        assert (await client.get("/api/reports/overview?stuck_days=8")).json()["totals"]["candidates"] == 2
+
+    async def test_names_and_usage_are_per_request(self, client, mock_db, test_user):
+        await self._seed(mock_db, test_user)
+        assert (await client.get("/api/reports/overview")).json()["stuck"]["candidates"][0]["name"] == "Sam Example"
+        await mock_db.candidates.update_one({"candidate_id": "c1"},
+                                            {"$set": {"parsed.personal_info.full_name": "Sam Renamed"}})
+        data = (await client.get("/api/reports/overview")).json()
+        assert data["stuck"]["candidates"][0]["name"] == "Sam Renamed"
+        assert "ai_usage" in data and data["pain_points"]
+
+    async def test_cache_off(self, client, mock_db, test_user, monkeypatch):
+        from app.routes import reports
+        monkeypatch.setattr(reports, "REPORTS_CACHE_SECONDS", 0)
+        job_id = await self._seed(mock_db, test_user)
+        await client.get("/api/reports/overview")
+        await mock_db.applications.insert_one({"job_id": job_id, "candidate_id": "c2", "status": "Under Review",
+                                               "application_date": _ago(1)})
+        assert (await client.get("/api/reports/overview")).json()["totals"]["candidates"] == 2
+        assert reports._cache == {}
+
+    async def test_expired_entry_is_rebuilt(self, client, mock_db, test_user, monkeypatch):
+        from app.routes import reports
+        job_id = await self._seed(mock_db, test_user)
+        await client.get("/api/reports/overview")
+        await mock_db.applications.insert_one({"job_id": job_id, "candidate_id": "c2", "status": "Under Review",
+                                               "application_date": _ago(1)})
+        for key, (at, fut) in list(reports._cache.items()):
+            reports._cache[key] = (at - reports.REPORTS_CACHE_SECONDS - 1, fut)
+        assert (await client.get("/api/reports/overview")).json()["totals"]["candidates"] == 2
+
+
+async def test_cache_never_shared_across_job_visibility(client, mock_db):
+    """Owner fills the cache first; a restricted teammate still gets only their assigned job."""
+    from tests.test_rbac import _sign_in_as, _user, _workspace
+    _, assigned, other = await _workspace(client, mock_db)
+    owner_view = (await client.get("/api/reports/overview")).json()
+    assert owner_view["totals"]["jobs"] >= 2
+    _sign_in_as(_user("iv"))
+    assert (await client.get("/api/reports/overview")).json()["totals"]["jobs"] == 1
+
+
+async def test_concurrent_misses_build_once_and_failures_are_not_kept(monkeypatch):
+    import asyncio
+    from app.routes import reports
+    calls = 0
+
+    async def build():
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(0.01)
+        return {"n": calls}
+
+    results = await asyncio.gather(*(reports._cached(("k",), build) for _ in range(10)))
+    assert calls == 1 and all(r == {"n": 1} for r in results)
+
+    async def broken():
+        raise RuntimeError("db down")
+
+    import pytest
+    with pytest.raises(RuntimeError):
+        await reports._cached(("bad",), broken)
+    assert ("bad",) not in reports._cache
