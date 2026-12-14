@@ -5,6 +5,7 @@ import langextract as lx
 from app.utils.prompts import PARSER_PROMPT, EXAMPLES
 from app import telemetry
 from app.services.provider_keys import key_for
+from app.services.llm import GEMINI_MODEL
 import os
 
 # Max resumes sent to Gemini at the same time (per backend process).
@@ -80,7 +81,7 @@ def parse_projects(extractions):
     return projects
 
 
-@telemetry.ai_call("gemini", "gemini-2.5-flash")
+@telemetry.ai_call("gemini", GEMINI_MODEL)
 async def _extract_with_retries(text: str):
     """Call langextract with bounded concurrency, retrying rate limits / transient errors."""
     GEMINI_API_KEY = key_for("gemini")
@@ -95,7 +96,7 @@ async def _extract_with_retries(text: str):
                         text_or_documents=text,
                         prompt_description=PARSER_PROMPT,
                         examples=EXAMPLES,
-                        model_id="gemini-2.5-flash",
+                        model_id=GEMINI_MODEL,
                         api_key=GEMINI_API_KEY,
                         max_char_buffer=PARSER_MAX_CHAR_BUFFER,
                     ),

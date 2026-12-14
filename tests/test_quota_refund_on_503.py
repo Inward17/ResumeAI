@@ -1,7 +1,7 @@
 """Regression tests: AI routes refund daily ai_call quota when the AI service fails (503 / unavailable)."""
 from unittest.mock import AsyncMock, patch
 
-from app.services.fact_checker_service import AIServiceUnavailable
+from app.services.llm import AIServiceUnavailable
 
 
 async def _quota_count(mock_db) -> int:
@@ -11,7 +11,7 @@ async def _quota_count(mock_db) -> int:
 
 async def test_jd_generation_refunds_quota_on_503(client, mock_db, monkeypatch):
     monkeypatch.setenv("QUOTA_AI_CALLS_PER_DAY", "5")
-    with patch("app.routes.jd_routes._call_groq", new=AsyncMock(side_effect=AIServiceUnavailable("down"))):
+    with patch("app.routes.jd_routes.groq_chat", new=AsyncMock(side_effect=AIServiceUnavailable("down"))):
         resp = await client.post("/api/jobs/generate-description", json={"job_title": "Backend Engineer"})
     assert resp.status_code == 503
     assert await _quota_count(mock_db) == 0
@@ -19,7 +19,7 @@ async def test_jd_generation_refunds_quota_on_503(client, mock_db, monkeypatch):
 
 async def test_jd_generation_refunds_quota_on_bad_ai_json(client, mock_db, monkeypatch):
     monkeypatch.setenv("QUOTA_AI_CALLS_PER_DAY", "5")
-    with patch("app.routes.jd_routes._call_groq", new=AsyncMock(return_value="not json")):
+    with patch("app.routes.jd_routes.groq_chat", new=AsyncMock(return_value="not json")):
         resp = await client.post("/api/jobs/generate-description", json={"job_title": "Backend Engineer"})
     assert resp.status_code == 503
     assert await _quota_count(mock_db) == 0
@@ -37,7 +37,7 @@ async def test_interview_questions_refunds_quota_on_503(client, mock_db, owned_j
 
 async def test_scorecard_suggest_refunds_quota_on_503(client, mock_db, owned_job_id, monkeypatch):
     monkeypatch.setenv("QUOTA_AI_CALLS_PER_DAY", "5")
-    with patch("app.routes.scorecard_routes._call_groq", new=AsyncMock(side_effect=AIServiceUnavailable("down"))):
+    with patch("app.routes.scorecard_routes.groq_chat", new=AsyncMock(side_effect=AIServiceUnavailable("down"))):
         resp = await client.post(f"/api/jobs/{owned_job_id}/scorecard/suggest")
     assert resp.status_code == 503
     assert await _quota_count(mock_db) == 0
@@ -55,7 +55,7 @@ async def test_scorecard_brief_refunds_quota_on_503(client, mock_db, owned_job_i
         "ratings": [],
         "summary": "Strong Python skills",
     })
-    with patch("app.routes.scorecard_routes._call_groq", new=AsyncMock(side_effect=AIServiceUnavailable("down"))):
+    with patch("app.routes.scorecard_routes.groq_chat", new=AsyncMock(side_effect=AIServiceUnavailable("down"))):
         resp = await client.post(f"/api/jobs/{owned_job_id}/candidates/c1/scorecards/brief")
     assert resp.status_code == 503
     assert await _quota_count(mock_db) == 0

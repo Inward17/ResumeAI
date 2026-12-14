@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field, StringConstraints
 
 from app.auth import AuthUser, get_current_user
 from app.org import access, require_action
-from app.services.fact_checker_service import AIServiceUnavailable, _call_groq
+from app.services.llm import AIServiceUnavailable, groq_chat
 from app.services.quota import rate_limit, refund_quota, use_quota
 from app.utils.text_utils import as_data
 
@@ -114,7 +114,7 @@ async def generate_description(body: GenerateDescriptionRequest, user: AuthUser 
     await rate_limit(user.uid, "ai")
     await use_quota(acc["org_id"], "ai_call", feature="jd_generation", user=user)
     try:
-        raw = await _call_groq(SYSTEM, _build_prompt(body), temperature=0.5)
+        raw = await groq_chat(SYSTEM, _build_prompt(body), temperature=0.5)
     except AIServiceUnavailable:
         await refund_quota(acc["org_id"], "ai_call", feature="jd_generation")
         raise HTTPException(503, AI_DOWN)

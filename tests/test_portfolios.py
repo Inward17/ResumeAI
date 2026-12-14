@@ -497,7 +497,7 @@ class TestFactChecker:
             _found("behance", projects=[{"title": "Banking app", "tools": ["Figma"]}]),
             FETCHED[1]]}
         groq = AsyncMock(return_value="ok")
-        with patch.object(fc, "_call_groq", groq):
+        with patch.object(fc, "groq_chat", groq):
             await getattr(fc, handler)("Stack Overflow?", {"parsed": {}}, verification, "Ada")
         prompt = groq.call_args.args[1]
         assert "stackoverflow 123456" in prompt and "reputation 4200" in prompt and "top tags python" in prompt

@@ -451,7 +451,7 @@ class TestFactCheckerCodingProfiles:
     async def test_summary_reaches_prompt(self, handler):
         from app.services import fact_checker_service as fc
         groq = AsyncMock(return_value="ok")
-        with patch.object(fc, "_call_groq", groq):
+        with patch.object(fc, "groq_chat", groq):
             await getattr(fc, handler)("HackerRank stats", {"parsed": {}}, CODING_VERIFICATION, "Ada")
         prompt = groq.call_args.args[1]
         assert "hackerrank ada_l" in prompt and "problems solved 382" in prompt
