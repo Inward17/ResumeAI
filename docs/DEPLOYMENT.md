@@ -81,7 +81,26 @@ Render, Railway, Fly.io, Cloud Run, a VPS: build `backend/Dockerfile` and set th
 - **Models:** baked in at build time; `--build-arg PREFETCH_MODELS=0` skips them (see [DOCKER.md](DOCKER.md#ml-models)).
 - **`AUTH_DISABLED=true`** refuses to start when `SPACE_ID`, `RENDER`, `RAILWAY_ENVIRONMENT`, `FLY_APP_NAME`, `K_SERVICE` (Cloud Run) or `DYNO` (Heroku) is set, when `PORT=7860`, or when `ENVIRONMENT`/`APP_ENV` is `production`. On other hosts, set `ENVIRONMENT=production` so the guard applies.
 - **Separate worker:** needs only the same `MONGO_URL`, no shared disk; see [DOCKER.md](DOCKER.md#api-and-worker-split-optional).
+- **More than one CPU:** set `WEB_CONCURRENCY`; see [below](#several-web-processes-web_concurrency).
 - **Monitoring:** set `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_EXPORTER_OTLP_HEADERS` (as a secret) to send traces and metrics to Grafana Cloud, Honeycomb, SigNoz or any OTLP backend; see [OBSERVABILITY.md](OBSERVABILITY.md), which also lists suggested alerts.
+
+### Several web processes: `WEB_CONCURRENCY`
+
+One Python process serves requests on one CPU core. On a host with more cores, set `WEB_CONCURRENCY` (the image passes it to `uvicorn --workers`; 1 when unset). Nothing else changes: rate limits, quotas, the resume queue, the retention lease, OAuth state and project-review runs are kept in MongoDB, so processes don't need to share memory. A few things are cached per process and can be a little stale in one process while fresh in another: Reports (`REPORTS_CACHE_SECONDS`), provider usage numbers and Firebase signing keys.
+
+Measured on one machine (16 logical cores, local MongoDB, k6 with 60 users and no pauses, mixed reads):
+
+| `WEB_CONCURRENCY` | Requests/s | Median | Memory |
+|---|---|---|---|
+| 1 | 68 | 759 ms | ~270 MB |
+| 2 | 143 | 362 ms | ~230 MB each |
+| 4 | 105 | 245 ms (p95 2.6 s) | ~220 MB each |
+
+More processes are not always better: past about one per spare core they compete with MongoDB and each other. Start with 2 and measure on your host.
+
+- Memory adds up per process (about 220 MB each when idle), and each process that processes resumes also loads the embedding models. Check the host's memory before raising it.
+- Each web process also starts `RESUME_WORKERS` resume-processing slots (8 when unset), so `WEB_CONCURRENCY=4` means up to 32 resumes processed at once on the same host. With more than one web process, set `RESUME_WORKERS=0` on the web container and run the queue in its own container ([DOCKER.md](DOCKER.md#api-and-worker-split-optional)).
+- Free hosting tiers with 512 MB of memory can't fit more than one process; keep the default there.
 
 ### Behind a reverse proxy: `FORWARDED_ALLOW_IPS`
 
