@@ -54,3 +54,15 @@ test.describe('375px phone layout', () => {
     });
   }
 });
+
+// App pages scroll inside <main>; the document itself must never grow taller than the window
+// (absolutely positioned sr-only captions once escaped the scroller and added blank page below).
+for (const path of ['/dashboard', '/jobs/job-1', '/reports', '/settings']) {
+  test(`page itself does not scroll vertically on ${path}`, async ({ page }) => {
+    await page.goto(path);
+    await page.waitForLoadState('networkidle');
+    await expect(page.locator('[aria-busy="true"]')).toHaveCount(0);
+    const overflow = await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight);
+    expect(overflow).toBeLessThanOrEqual(1);
+  });
+}

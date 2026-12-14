@@ -25,7 +25,7 @@
 | `RESUMES_DIR` (backend) | `/home/user/resumes` | The `resumes` volume. Uploads are kept only in MongoDB; this holds files saved before that change, until processed. Overrides `RESUMES_DIR=resumes` copied from `.env.example`. |
 | `VITE_API_URL` | `http://localhost:8000` | Unless your env file sets it. |
 
-Everything else comes from `backend/.env`, including `RESUME_WORKERS` (resume-processing slots in the API process; 8 when unset) (loaded with `env_file`, never copied into an image: `.env` files are in both `.dockerignore` files).
+Everything else comes from `backend/.env`, including `WEB_CONCURRENCY` (web processes, 1 when unset; see [DEPLOYMENT.md](DEPLOYMENT.md#several-web-processes-web_concurrency)) and `RESUME_WORKERS` (resume-processing slots in the API process; 8 when unset) (loaded with `env_file`, never copied into an image: `.env` files are in both `.dockerignore` files).
 
 ## Local MongoDB (optional)
 

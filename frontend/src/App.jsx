@@ -67,7 +67,8 @@ function AppLayout() {
       <div className="relative order-first flex min-h-0 min-w-0 flex-1 flex-col md:order-none">
         <TopNavbar />
         <VerifyEmailBanner />
-        <main id="main" ref={mainRef} className="flex-1 overflow-y-auto">
+        {/* relative: absolutely positioned children (sr-only captions) stay inside this scroller instead of growing the page */}
+        <main id="main" ref={mainRef} className="relative flex-1 overflow-y-auto">
           <div key={pathname} className="h-full animate-fade-in">
             <Suspense fallback={<PageSkeleton />}>
               <Outlet />
