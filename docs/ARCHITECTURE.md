@@ -101,10 +101,12 @@ Indexes for every hot query are created at startup (`database.ensure_indexes`).
 | `app/auth.py` | Token verification, API key sign-in, job/candidate access checks |
 | `app/org.py` | Workspace resolution, roles, invitation email (Composio Gmail), key hashing |
 | `app/routes/auth_routes.py` | `/api/me`: who is signed in, personal data export, account deletion |
-| `app/routes/job_routes.py` | Job CRUD with candidate counts |
+| `app/routes/job_routes.py`, `app/services/job_deletion.py` | Job CRUD with candidate counts; resumable job deletion |
 | `app/routes/jd_routes.py` | Write a job description with AI from a few inputs (the recruiter edits it before saving) |
-| `app/routes/resume.py` | Upload, task progress, candidate list, status changes, the parse → verify → score pipeline |
-| `app/routes/org_routes.py` | Workspace, members, invitations, API keys, plan & usage |
+| `app/routes/resume.py` | Upload, task progress, candidate list, status changes, candidate removal and verification endpoints |
+| `app/services/resume_pipeline.py` | The parse → verify → score pipeline the task queue runs (`process_resume_task`, `process_verify_task`) |
+| `app/services/candidate_removal.py`, `app/services/candidate_status.py` | Removing a candidate and purging people in no job; the status list (matches `frontend/src/lib/statuses.js`) |
+| `app/routes/org_routes.py`, `app/services/workspace_deletion.py` | Workspace, members, invitations, API keys, plan & usage; resumable workspace deletion |
 | `app/routes/integration_routes.py`, `app/services/integrations.py` | Per-user Google/Microsoft OAuth connections (signed state, PKCE, public callback hands the code to the signed-in app, which finishes it for the same user and workspace; encrypted tokens, refresh) and the workspace Slack app or webhook |
 | `app/routes/retention_routes.py`, `app/services/retention.py` | Retention policy, preview, background run with a Mongo lease, candidate data export |
 | `app/routes/scheduling_routes.py`, `app/services/scheduling.py` | Free/busy, common free slots, booking, self-scheduling links (public page), reschedule, cancel. A candidate's pick claims the link (`booking`); any failure before the calendar event exists gives it back, once the event exists the booking is saved before email and Slack (whose failures are reported, never fatal), and a claim older than `BOOKING_CLAIM_TIMEOUT` seconds (default 300) is free again for the candidate and can be cancelled |

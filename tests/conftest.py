@@ -107,7 +107,7 @@ def _extract_in_process():
 @pytest.fixture(autouse=True)
 def _isolate_resume_storage(tmp_path):
     """Uploaded files go to a temp dir instead of the repo's resumes/ folder."""
-    with patch("app.routes.resume.RESUMES_DIR", str(tmp_path)):
+    with patch("app.services.resume_pipeline.RESUMES_DIR", str(tmp_path)):
         yield
 
 

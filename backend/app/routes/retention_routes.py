@@ -78,7 +78,8 @@ async def export_candidate(job_id: str, candidate_id: str, job: dict = Depends(r
     reject_api_key(user)  # a bulk copy of personal data: a signed-in person, not an integration
     if not await db.applications.find_one({"job_id": job_id, "candidate_id": candidate_id}, {"_id": 1}):
         raise HTTPException(404, "Candidate not found")
-    from app.routes.resume import RESUMES_DIR, _tasks_of
+    from app.services.candidate_removal import tasks_of
+    from app.services.resume_pipeline import RESUMES_DIR
 
     job_ids = [str(j["_id"]) async for j in db.jobs.find(job_filter(await access(user)), {"_id": 1})]
     if await blind.masked_pairs((jid, candidate_id) for jid in job_ids):
@@ -89,7 +90,7 @@ async def export_candidate(job_id: str, candidate_id: str, job: dict = Depends(r
     candidate = await db.candidates.find_one({"candidate_id": candidate_id}) or {}
     if candidate.get("org_id") not in (job.get("org_id"), None):
         candidate = {}  # never another workspace's record
-    tasks = await db.tasks.find(_tasks_of(candidate_id, job_id={"$in": job_ids})).to_list(500)
+    tasks = await db.tasks.find(tasks_of(candidate_id, job_id={"$in": job_ids})).to_list(500)
 
     data = {
         "exported_at": datetime.utcnow(),

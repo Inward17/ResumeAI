@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from tests.conftest import TEST_USER_UID, create_owned_job
+from app.services import resume_pipeline
 
 
 def _sign_in_as(user):
@@ -140,11 +141,12 @@ class TestRecord:
 
     async def test_scoring_is_recorded_as_ai(self, mock_db):
         from app.routes import resume
+        from app.services import resume_pipeline
         job_id = await create_owned_job(mock_db, org_id="org-1")
         await mock_db.candidates.insert_one({"candidate_id": "c9", "parsed": {}})
         scoring = {"skill_scores": [], "jd_match_score": 5.0}
-        with patch.object(resume, "run_unified_skill_scoring", AsyncMock(return_value=scoring)):
-            await resume._create_application("c9", job_id, verification_data={})
+        with patch.object(resume_pipeline, "run_unified_skill_scoring", AsyncMock(return_value=scoring)):
+            await resume_pipeline._create_application("c9", job_id, verification_data={})
         [ev] = await _events(mock_db, "candidate.scored")
         assert ev["actor"] == {"type": "ai", "label": "ai"} and ev["org_id"] == "org-1"
         assert ev["details"]["new_application"] is True
@@ -159,8 +161,8 @@ class TestRecord:
             "discrepancies": [{"field": "company", "resumeValue": "Lead at Secret Corp", "foundValue": "Intern",
                                "description": "Resume claims Lead at Secret Corp"}]}}
         scoring = {"skill_scores": [], "jd_match_score": 5.0}
-        with patch.object(resume, "run_unified_skill_scoring", AsyncMock(return_value=scoring)):
-            await resume._create_application("c9", job_id, verification_data=verification)
+        with patch.object(resume_pipeline, "run_unified_skill_scoring", AsyncMock(return_value=scoring)):
+            await resume_pipeline._create_application("c9", job_id, verification_data=verification)
         [ev] = await _events(mock_db, "candidate.scored")
         assert ev["details"]["verification"] == {"github": "verified", "linkedin": "unverified",
                                                  "sources": {"github": "ok", "linkedin": "failed"}, "discrepancies": 1}

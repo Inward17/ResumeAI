@@ -4,13 +4,12 @@ Evaluation Routes — Store interview evaluation scores in the evaluations colle
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException
 from app.auth import AuthUser, get_current_user, require_job_action, require_job_owner
-from app.org import access, can
 from app.services import audit, erasure
-from app.services.status_history import set_status
 from pydantic import BaseModel
-from typing import List, Dict
+from typing import List
 
 from app.database import db
+from app.services.status_history import move_to_interview
 
 router = APIRouter(prefix="/jobs", tags=["evaluations"])
 
@@ -18,19 +17,6 @@ router = APIRouter(prefix="/jobs", tags=["evaluations"])
 async def _require_application(job_id: str, candidate_id: str) -> None:
     """404 unless the candidate applied to this job and isn't being removed (the job's workspace is checked by require_job_owner)."""
     await erasure.require_active(job_id, candidate_id)
-
-# Statuses (old spellings included) that move to "Interview" once an evaluation is submitted
-EARLY_STATUSES = ["Under Review", "Shortlisted", "New", "Reviewing", "Pending Review", "new", "shortlisted", None]
-
-
-async def move_to_interview(job_id: str, candidate_id: str, user: AuthUser) -> bool:
-    """After an evaluation or scorecard: move an early-stage candidate to Interview, but only
-    for callers whose role may change the stage (candidate.status). Others (interviewers) just
-    record their evaluation; the stage, and blind-screening masking with it, stays as it is."""
-    if not can((await access(user))["role"], "candidate.status"):
-        return False
-    _, moved = await set_status(job_id, candidate_id, "Interview", user, source="system", only_from=EARLY_STATUSES)
-    return moved
 
 
 class QuestionEvaluation(BaseModel):

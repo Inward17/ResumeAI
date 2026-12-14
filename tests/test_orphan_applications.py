@@ -8,6 +8,7 @@ import pytest
 from bson import ObjectId
 
 from app.routes import resume
+from app.services import resume_pipeline
 from tests.conftest import create_owned_job
 
 SCORING = {"skill_scores": [], "jd_match_score": 5.0}
@@ -15,7 +16,7 @@ SCORING = {"skill_scores": [], "jd_match_score": 5.0}
 
 @pytest.fixture(autouse=True)
 def _scoring():
-    with patch.object(resume, "run_unified_skill_scoring", AsyncMock(return_value=SCORING)):
+    with patch.object(resume_pipeline, "run_unified_skill_scoring", AsyncMock(return_value=SCORING)):
         yield
 
 
@@ -28,8 +29,8 @@ class TestJobDeletedDuringScreening:
     async def test_no_application_when_the_job_is_gone(self, mock_db):
         job_id = str(ObjectId())
         await _parsed_task(mock_db, job_id)
-        with pytest.raises(resume.JobDeleted):
-            await resume._create_application("c1", job_id)
+        with pytest.raises(resume_pipeline.JobDeleted):
+            await resume_pipeline._create_application("c1", job_id)
         assert await mock_db.applications.count_documents({}) == 0
 
     async def test_job_deleted_while_scoring_leaves_no_application(self, mock_db):
@@ -43,15 +44,15 @@ class TestJobDeletedDuringScreening:
             await mock_db.applications.delete_many({"job_id": job_id})
             return SCORING
 
-        with patch.object(resume, "run_unified_skill_scoring", AsyncMock(side_effect=delete_job_midway)):
-            with pytest.raises(resume.JobDeleted):
-                await resume._create_application("c1", job_id)
+        with patch.object(resume_pipeline, "run_unified_skill_scoring", AsyncMock(side_effect=delete_job_midway)):
+            with pytest.raises(resume_pipeline.JobDeleted):
+                await resume_pipeline._create_application("c1", job_id)
         assert await mock_db.applications.count_documents({}) == 0
 
     async def test_worker_finishing_after_delete_saves_nothing(self, mock_db):
         job_id = str(ObjectId())  # never existed / already deleted
         await _parsed_task(mock_db, job_id)
-        await resume._run_unified_verification("c1", job_id)
+        await resume_pipeline._run_unified_verification("c1", job_id)
         assert await mock_db.applications.count_documents({}) == 0
         # The task isn't reported as a save failure (it was deleted with the job)
         assert (await mock_db.tasks.find_one({"task_id": "c1"}))["status"] == "verifying"

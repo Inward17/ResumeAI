@@ -17,7 +17,7 @@ from fastapi.responses import Response
 from app.auth import AuthUser, get_current_user
 from app.database import db
 from app.org import membership, reject_api_key, require_action
-from app.routes.reports import to_csv
+from app.utils.csv_export import to_csv
 from app.services import audit, blind
 
 router = APIRouter(prefix="/org/activity", tags=["activity"])

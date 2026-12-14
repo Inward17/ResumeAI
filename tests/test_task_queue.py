@@ -274,7 +274,7 @@ class TestBulkUploadEndToEnd:
         """Upload 100 resumes through the API and let the real queue + handler process them
         (Gemini, embeddings and external verification are mocked)."""
         from unittest.mock import AsyncMock, MagicMock
-        from app.routes.resume import process_resume_task
+        from app.services.resume_pipeline import process_resume_task
 
         # Two requests: one request takes at most MAX_FILES_PER_UPLOAD (50) files
         for start in (0, 50):
@@ -298,11 +298,11 @@ class TestBulkUploadEndToEnd:
         verification.matchScore.overallCredibility = 70
         verification.to_mongo_dict.return_value = {"matchScore": {"overallCredibility": 70}}
 
-        with patch("app.routes.resume.parse_resume", side_effect=fake_parse), \
+        with patch("app.services.resume_pipeline.parse_resume", side_effect=fake_parse), \
              patch("app.services.embedding_service.generate_embedding", return_value=[0.0] * 384), \
-             patch("app.routes.resume.unified_verification_service.run_unified_verification",
+             patch("app.services.resume_pipeline.unified_verification_service.run_unified_verification",
                    new=AsyncMock(return_value=verification)), \
-             patch("app.routes.resume.run_unified_skill_scoring",
+             patch("app.services.resume_pipeline.run_unified_skill_scoring",
                    new=AsyncMock(return_value={"skill_scores": [], "jd_match_score": 5.0})):
             queue = tq.TaskQueue()
             queue.start(process_resume_task, concurrency=8)

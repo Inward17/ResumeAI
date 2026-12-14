@@ -12,7 +12,7 @@ See docs/MCP.md.
 """
 import functools
 import json
-from typing import Any, Literal, Optional
+from typing import Literal, Optional
 
 from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
@@ -29,7 +29,7 @@ from app import telemetry
 from app.database import db
 from app.org import API_KEY_PREFIX, access, hash_secret, job_filter, require_action
 from app.routes import job_routes, resume
-from app.services import blind
+from app.services import blind, candidate_status
 from app.services.project_reviews import review as project_review
 from app.services import audit
 from app.services.quota import rate_limit
@@ -61,7 +61,7 @@ READ = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
 JobId = Annotated[str, Field(description="Job id from list_jobs", min_length=1, max_length=64)]
 CandidateId = Annotated[str, Field(description="Candidate id from list_candidates or search_candidates",
                                    min_length=1, max_length=100)]
-CandidateStatus = Literal[tuple(resume.CANDIDATE_STATUSES)]
+CandidateStatus = Literal[tuple(candidate_status.CANDIDATE_STATUSES)]
 Score = Annotated[Optional[float], Field(ge=0, le=100, description="Only candidates with a role match of at least this (0-100)")]
 TEXT_LIMIT = 4000
 
@@ -271,14 +271,14 @@ async def pipeline_summary(ctx: Context, job_id: Optional[JobId] = None) -> dict
         jobs = {job_id: job.get("job_title", "")}
     else:
         jobs = {str(j["_id"]): j.get("job_title", "") async for j in db.jobs.find(job_filter(await access(user)), {"job_title": 1})}
-    per_job = {jid: dict.fromkeys(resume.CANDIDATE_STATUSES, 0) for jid in jobs}
+    per_job = {jid: dict.fromkeys(candidate_status.CANDIDATE_STATUSES, 0) for jid in jobs}
     async for row in db.applications.aggregate([
         {"$match": {"job_id": {"$in": list(jobs)}}},
         {"$group": {"_id": {"job": "$job_id", "status": "$status"}, "n": {"$sum": 1}}},
     ]):
-        status = resume.normalize_status(row["_id"]["status"]) or "Under Review"
+        status = candidate_status.normalize_status(row["_id"]["status"]) or "Under Review"
         per_job[row["_id"]["job"]][status] += row["n"]
-    totals = {s: sum(c[s] for c in per_job.values()) for s in resume.CANDIDATE_STATUSES}
+    totals = {s: sum(c[s] for c in per_job.values()) for s in candidate_status.CANDIDATE_STATUSES}
     return {"totals": totals, "jobs": [{"job_id": jid, "job_title": jobs[jid], "counts": c} for jid, c in per_job.items()]}
 
 
