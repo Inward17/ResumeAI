@@ -532,6 +532,17 @@ async def _cached(key: tuple, build) -> dict:
         raise
 
 
+async def _still_applied(*row_lists: list) -> tuple:
+    """Each list without rows whose application no longer exists."""
+    pairs = {(r["job_id"], r["candidate_id"]) for rows in row_lists for r in rows}
+    if not pairs:
+        return row_lists
+    found = {(a["job_id"], a["candidate_id"]) async for a in db.applications.find(
+        {"job_id": {"$in": list({j for j, _ in pairs})}, "candidate_id": {"$in": list({c for _, c in pairs})}},
+        {"job_id": 1, "candidate_id": 1})}
+    return tuple([r for r in rows if (r["job_id"], r["candidate_id"]) in found] for rows in row_lists)
+
+
 async def build_report(user, job_id: Optional[str], start: Optional[date], end: Optional[date],
                        stuck_days: int, feedback_days: int) -> dict:
     jobs = await _jobs(user, job_id)
@@ -546,10 +557,12 @@ async def build_report(user, job_id: Optional[str], start: Optional[date], end: 
     core = await _cached(key, build)
 
     # Per request: never cached, so renames, blind screening changes and today's usage show at once
-    stuck_rows, overdue_rows = core["_stuck_rows"], core["_overdue_rows"]
+    # Cached rows can outlive their application (candidate removed since): drop those, and mask
+    # fail-closed so a row whose application is gone never shows a name in a blind job
+    stuck_rows, overdue_rows = await _still_applied(core["_stuck_rows"], core["_overdue_rows"])
     listed = stuck_rows[:MAX_LIST_ROWS] + overdue_rows[:MAX_LIST_ROWS]
     names = await _names(listed)
-    hidden = await blind.masked_pairs((r["job_id"], r["candidate_id"]) for r in listed)
+    hidden = await blind.hidden_pairs((r["job_id"], r["candidate_id"]) for r in listed)
     report = {k: v for k, v in core.items() if not k.startswith("_")}
     report["stuck"] = {**core["stuck"], "candidates": _person_rows(stuck_rows, names, titles, hidden)}
     report["overdue_feedback"] = {**core["overdue_feedback"],

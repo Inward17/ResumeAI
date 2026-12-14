@@ -491,6 +491,17 @@ class TestReportCache:
         assert data["stuck"]["candidates"][0]["name"] == "Sam Renamed"
         assert "ai_usage" in data and data["pain_points"]
 
+    async def test_removed_candidate_leaves_cached_lists_and_stays_masked(self, client, mock_db, test_user):
+        job_id = await self._seed(mock_db, test_user)
+        await mock_db.jobs.update_one({"job_title": "Backend engineer"}, {"$set": {"blind_screening": True}})
+        first = (await client.get("/api/reports/overview")).json()["stuck"]["candidates"]
+        assert first and first[0]["name"] != "Sam Example"
+        # Removed from this job while still in the cache; the person record stays (in another job)
+        await mock_db.applications.delete_one({"job_id": job_id, "candidate_id": "c1"})
+        data = (await client.get("/api/reports/overview")).json()
+        assert data["stuck"]["candidates"] == []
+        assert "Sam Example" not in str(data)
+
     async def test_cache_off(self, client, mock_db, test_user, monkeypatch):
         from app.routes import reports
         monkeypatch.setattr(reports, "REPORTS_CACHE_SECONDS", 0)
