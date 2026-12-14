@@ -189,20 +189,22 @@ const CANDIDATE_PAGE = 500;
 export const getJobCandidates = async (jobId) => {
     const rows = [];
     const seen = new Set();
-    let skip = 0;
+    let after = null;
     for (;;) {
-        const response = await apiFetch(`/api/v1/jobs/${jobId}/candidates?skip=${skip}&limit=${CANDIDATE_PAGE}`);
+        // Cursor paging: candidates added or removed meanwhile neither shift nor drop later pages
+        const cursor = after ? `&after=${encodeURIComponent(after)}` : '';
+        const response = await apiFetch(`/api/v1/jobs/${jobId}/candidates?limit=${CANDIDATE_PAGE}${cursor}`);
         if (!response.ok) throw new Error('Failed to fetch candidates');
         const data = await response.json();
-        // A candidate added while paging shifts later pages by one: skip repeats
+        // Defensive: never list anyone twice
         for (const c of data.candidates || []) {
             if (!seen.has(c.candidate_id)) {
                 seen.add(c.candidate_id);
                 rows.push(c);
             }
         }
-        if (data.next_skip == null || !(data.candidates || []).length) break;
-        skip = data.next_skip;
+        if (data.next == null || !(data.candidates || []).length) break;
+        after = data.next;
     }
     return rows.map(transformCandidateFromAPI);
 };

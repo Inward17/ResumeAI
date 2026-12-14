@@ -1,4 +1,4 @@
-"""Candidate list: paging (total / next_skip, stable order) and the fast JSON encoder."""
+"""Candidate list: paging (after cursor and the older skip, stable order) and the fast JSON encoder."""
 import json
 from datetime import date, datetime, timedelta
 
@@ -39,6 +39,50 @@ async def test_newest_first_and_last_page_has_no_next(client, mock_db):
     assert data["candidates"][0]["application_date"] == (BASE + timedelta(hours=3)).isoformat()
     empty = (await client.get(f"/api/v1/jobs/{job_id}/candidates?skip=10")).json()
     assert empty["candidates"] == [] and empty["next_skip"] is None
+
+
+async def _all_by_cursor(client, job_id, limit, between_pages=None):
+    seen, after, pages = [], None, 0
+    while True:
+        q = f"limit={limit}" + (f"&after={after}" if after else "")
+        data = (await client.get(f"/api/v1/jobs/{job_id}/candidates?{q}")).json()
+        seen += [c["candidate_id"] for c in data["candidates"]]
+        pages += 1
+        if data["next"] is None:
+            return seen, pages
+        after = data["next"]
+        if between_pages:
+            await between_pages(pages)
+
+
+async def test_cursor_pages_cover_everyone_once(client, mock_db):
+    job_id = await _job_with(mock_db, 7, same_date=True)
+    seen, pages = await _all_by_cursor(client, job_id, 3)
+    assert pages == 3 and sorted(seen) == [f"c{i:02d}" for i in range(7)] and len(set(seen)) == 7
+
+
+async def test_removal_while_paging_skips_nobody(client, mock_db):
+    job_id = await _job_with(mock_db, 7)
+
+    async def remove_one_already_listed(page):
+        if page == 1:  # c06 (newest) was on page 1
+            await mock_db.applications.delete_one({"job_id": job_id, "candidate_id": "c06"})
+
+    seen, _ = await _all_by_cursor(client, job_id, 3, remove_one_already_listed)
+    assert seen == ["c06", "c05", "c04", "c03", "c02", "c01", "c00"]
+
+
+async def test_cursor_reaches_undated_applications(client, mock_db):
+    job_id = await _job_with(mock_db, 3)
+    await mock_db.candidates.insert_one({"candidate_id": "old", "parsed": {"personal_info": {"full_name": "Old"}}})
+    await mock_db.applications.insert_one({"candidate_id": "old", "job_id": job_id, "status": "Under Review"})
+    seen, _ = await _all_by_cursor(client, job_id, 2)
+    assert seen == ["c02", "c01", "c00", "old"]
+
+
+async def test_bad_cursor_is_400(client, mock_db):
+    job_id = await _job_with(mock_db, 1)
+    assert (await client.get(f"/api/v1/jobs/{job_id}/candidates?after=nonsense")).status_code == 400
 
 
 async def test_fast_json_matches_fastapi_encoding():

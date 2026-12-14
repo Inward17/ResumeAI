@@ -127,5 +127,5 @@ test('a job with more candidates than one page shows all of them', async ({ page
   await page.getByPlaceholder('Search name or email').first().fill('Person 1202');
   await expect(page.getByRole('row', { name: /Person 1202/ })).toBeVisible();
   const pages = api.calls.filter((c) => c.path === '/api/v1/jobs/job-1/candidates').map((c) => c.query);
-  expect(new Set(pages)).toEqual(new Set(['?skip=0&limit=500', '?skip=500&limit=500', '?skip=1000&limit=500']));
+  expect(new Set(pages)).toEqual(new Set(['?limit=500', '?limit=500&after=c-499', '?limit=500&after=c-999']));
 });

@@ -152,12 +152,14 @@ export async function mockApi(page, overrides = {}) {
     if (/^\/api\/jobs\/[^/]+\/candidates\/[^/]+\/scorecards$/.test(p)) return json(route, { template: [], mine: null, locked: false, others: [], interviewers: [] });
 
     if (/^\/api\/v1\/jobs\/[^/]+\/candidates$/.test(p)) {
-      // Paged like the backend: skip/limit, total, next_skip (null after the last page)
-      const skip = Number(url.searchParams.get('skip') || 0);
+      // Paged like the backend: limit + after cursor, total, next (null after the last page)
+      const after = url.searchParams.get('after');
       const limit = Number(url.searchParams.get('limit') || 1000);
-      const page = state.candidates.slice(skip, skip + limit);
+      const start = after ? state.candidates.findIndex((c) => c.candidate_id === after) + 1 : 0;
+      const page = state.candidates.slice(start, start + limit);
       const total = state.candidates.length;
-      return json(route, { job_id: JOB_ID, candidates: page, total, next_skip: skip + page.length < total ? skip + page.length : null });
+      const next = page.length === limit ? page[page.length - 1].candidate_id : null;
+      return json(route, { job_id: JOB_ID, candidates: page, total, next });
     }
     if (/^\/api\/v1\/jobs\/[^/]+\/tasks$/.test(p)) {
       const n = state.candidates.length;
