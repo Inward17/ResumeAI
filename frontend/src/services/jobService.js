@@ -182,13 +182,29 @@ export const revealCandidateIdentity = async (jobId, candidateId) => {
  *  These live under /api/v1/jobs (different prefix from jobs CRUD)
  * ───────────────────────────────────────────────────────────── */
 
-/** Fetch candidates for a job (GET /api/v1/jobs/:id/candidates) */
+const CANDIDATE_PAGE = 500;
+
+/** Every candidate of a job (GET /api/v1/jobs/:id/candidates), fetched a page at a time so
+ *  no single request is huge and jobs with more than one page are complete. */
 export const getJobCandidates = async (jobId) => {
-    const response = await apiFetch(`/api/v1/jobs/${jobId}/candidates`);
-    if (!response.ok) throw new Error('Failed to fetch candidates');
-    const data = await response.json();
-    // Backend returns { job_id, candidates: [...] }
-    return (data.candidates || []).map(transformCandidateFromAPI);
+    const rows = [];
+    const seen = new Set();
+    let skip = 0;
+    for (;;) {
+        const response = await apiFetch(`/api/v1/jobs/${jobId}/candidates?skip=${skip}&limit=${CANDIDATE_PAGE}`);
+        if (!response.ok) throw new Error('Failed to fetch candidates');
+        const data = await response.json();
+        // A candidate added while paging shifts later pages by one: skip repeats
+        for (const c of data.candidates || []) {
+            if (!seen.has(c.candidate_id)) {
+                seen.add(c.candidate_id);
+                rows.push(c);
+            }
+        }
+        if (data.next_skip == null || !(data.candidates || []).length) break;
+        skip = data.next_skip;
+    }
+    return rows.map(transformCandidateFromAPI);
 };
 
 // null (shown as "—") for anything that isn't a number: a missing score is not 0%

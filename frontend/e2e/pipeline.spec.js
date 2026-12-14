@@ -1,4 +1,5 @@
-import { test, expect } from './fixtures.js';
+import { test, expect, mockApi } from './fixtures.js';
+import { candidate } from './mock-api.js';
 
 const names = (page) => page.locator('table tbody tr td:nth-child(2) button').allInnerTexts();
 // The phone list is in the DOM too (hidden at desktop width): scope row controls to the table
@@ -116,4 +117,15 @@ test('cancelling the remove confirmation keeps the candidate', async ({ page, ap
   await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel' }).click();
   await expect(page.getByRole('row', { name: /Ben Example/ })).toBeVisible();
   expect(api.calls.some((c) => c.method === 'DELETE')).toBe(false);
+});
+
+test('a job with more candidates than one page shows all of them', async ({ page }) => {
+  const many = Array.from({ length: 1203 }, (_, i) => candidate({
+    candidate_id: `c-${i}`, name: `Person ${String(i).padStart(4, '0')}`, email: `p${i}@example.com` }));
+  const api = await mockApi(page, { candidates: many });
+  await page.goto('/jobs/job-1');
+  await page.getByPlaceholder('Search name or email').first().fill('Person 1202');
+  await expect(page.getByRole('row', { name: /Person 1202/ })).toBeVisible();
+  const pages = api.calls.filter((c) => c.path === '/api/v1/jobs/job-1/candidates').map((c) => c.query);
+  expect(new Set(pages)).toEqual(new Set(['?skip=0&limit=500', '?skip=500&limit=500', '?skip=1000&limit=500']));
 });

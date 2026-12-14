@@ -19,6 +19,7 @@ from app.services.unified_verification import unified_verification_service
 from app.services.coding_profiles import detect_claims, extract_coding_profiles, profile_url
 from app.services import portfolios as portfolio_checks
 from app.services.project_reviews import from_resume as project_links_from_resume
+from app.utils.fast_json import json_response
 from app.utils.file_utils import (MAX_DOCUMENT_PAGES, UnreadableDocument, content_matches_type,
                                   extract_document_bounded, hidden_text_flag)
 from app.services.quota import rate_limit, refund_quota, use_quota
@@ -1533,13 +1534,20 @@ def _portfolios_summary(candidate: dict | None, verification: dict | None) -> Li
 
 
 @router.get("/{job_id}/candidates", dependencies=[Depends(require_job_owner)])
-async def get_job_candidates(job_id: str, skip: int = 0, limit: int = 1000):
-    """Get all candidates for a job from applications collection"""
-    # Previously capped at 100 with 2-3 queries per candidate; now batched
+async def get_job_candidates_route(job_id: str, skip: int = 0, limit: int = 1000):
+    """A page of a job's candidates, newest first. ``total`` is the job's application count;
+    ``next_skip`` is the ``skip`` for the next page, or null after the last one."""
+    return json_response(await get_job_candidates(job_id, skip, limit))
+
+
+async def get_job_candidates(job_id: str, skip: int = 0, limit: int = 1000) -> dict:
+    """Candidate rows for a job (the list endpoint and the MCP server)."""
     limit = min(max(limit, 1), 5000)
+    skip = max(skip, 0)
+    total = await db.applications.count_documents({"job_id": job_id})
     applications = await db.applications.find({"job_id": job_id}, {"cover_letter.text": 0}).sort(
-        "application_date", -1
-    ).skip(max(skip, 0)).to_list(length=limit)
+        [("application_date", -1), ("_id", -1)]  # _id: stable order across pages for equal dates
+    ).skip(skip).limit(limit).to_list(length=limit)
     candidate_ids = [app.get("candidate_id") for app in applications]
 
     candidates_by_id = {
@@ -1638,7 +1646,9 @@ async def get_job_candidates(job_id: str, skip: int = 0, limit: int = 1000):
         masks = await blind.maskers((job_id, row["candidate_id"]) for row in result)
         result = [masks[(job_id, row["candidate_id"])].row(row) if (job_id, row["candidate_id"]) in masks else row
                   for row in result]
-    return {"job_id": job_id, "blind_screening": is_blind, "candidates": result}
+    next_skip = skip + len(applications) if skip + len(applications) < total else None
+    return {"job_id": job_id, "blind_screening": is_blind, "candidates": result,
+            "total": total, "next_skip": next_skip}
 
 
 @router.post("/{job_id}/candidates/{candidate_id}/reveal", dependencies=[Depends(require_job_action("blind.manage"))])

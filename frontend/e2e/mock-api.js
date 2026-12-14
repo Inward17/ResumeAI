@@ -27,7 +27,7 @@ export const job = (over = {}) => ({
   ...over,
 });
 
-const candidate = (over) => ({
+export const candidate = (over) => ({
   status: 'Under Review',
   application_date: '2026-11-25T10:00:00Z',
   jd_match_score: null,
@@ -151,7 +151,14 @@ export async function mockApi(page, overrides = {}) {
     if (/^\/api\/jobs\/[^/]+\/scorecard-counts$/.test(p)) return json(route, { counts: {} });
     if (/^\/api\/jobs\/[^/]+\/candidates\/[^/]+\/scorecards$/.test(p)) return json(route, { template: [], mine: null, locked: false, others: [], interviewers: [] });
 
-    if (/^\/api\/v1\/jobs\/[^/]+\/candidates$/.test(p)) return json(route, { job_id: JOB_ID, candidates: state.candidates });
+    if (/^\/api\/v1\/jobs\/[^/]+\/candidates$/.test(p)) {
+      // Paged like the backend: skip/limit, total, next_skip (null after the last page)
+      const skip = Number(url.searchParams.get('skip') || 0);
+      const limit = Number(url.searchParams.get('limit') || 1000);
+      const page = state.candidates.slice(skip, skip + limit);
+      const total = state.candidates.length;
+      return json(route, { job_id: JOB_ID, candidates: page, total, next_skip: skip + page.length < total ? skip + page.length : null });
+    }
     if (/^\/api\/v1\/jobs\/[^/]+\/tasks$/.test(p)) {
       const n = state.candidates.length;
       return json(route, { counts: { queued: 0, processing: 0, done: n, failed: 0, total: n }, tasks: [], unpaired_cover_letters: 0 });
