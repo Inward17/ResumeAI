@@ -100,7 +100,9 @@ Indexes for every hot query are created at startup (`database.ensure_indexes`).
 | `app/main.py` | App, CORS, router mounting, queue start/stop |
 | `app/auth.py` | Token verification, API key sign-in, job/candidate access checks |
 | `app/org.py` | Workspace resolution, roles, invitation email (Composio Gmail), key hashing |
+| `app/routes/auth_routes.py` | `/api/me`: who is signed in, personal data export, account deletion |
 | `app/routes/job_routes.py` | Job CRUD with candidate counts |
+| `app/routes/jd_routes.py` | Write a job description with AI from a few inputs (the recruiter edits it before saving) |
 | `app/routes/resume.py` | Upload, task progress, candidate list, status changes, the parse → verify → score pipeline |
 | `app/routes/org_routes.py` | Workspace, members, invitations, API keys, plan & usage |
 | `app/routes/integration_routes.py`, `app/services/integrations.py` | Per-user Google/Microsoft OAuth connections (signed state, PKCE, public callback hands the code to the signed-in app, which finishes it for the same user and workspace; encrypted tokens, refresh) and the workspace Slack app or webhook |
@@ -109,7 +111,11 @@ Indexes for every hot query are created at startup (`database.ensure_indexes`).
 | `app/services/audit.py`, `app/routes/activity_routes.py` | Audit log: `audit.record(...)` (awaited, never raises), request ids, retention; the owner/admin Activity page with filters and CSV export |
 | `app/routes/reports.py` | Hiring reports: funnel, time in stage, stuck candidates, job health, pain points, CSV export |
 | `app/routes/onboarding_routes.py`, `app/services/sample_data.py` | Dashboard getting-started checklist (ticked from real data, dismissal per person and workspace) and the one-click sample job: fictional, precomputed candidates tagged `is_sample`, one per workspace, left out of reports and usage |
-| `app/routes/interview_questions_routes.py`, `evaluation_routes.py`, `fact_checker_routes.py` | Interview kit |
+| `app/routes/interview_questions_routes.py`, `evaluation_routes.py`, `fact_checker_routes.py`; `app/services/interview_questions_service.py`, `app/services/fact_checker_service.py` | Interview kit: AI questions, evaluations, and the fact checker (classifies the interviewer's question, then answers from stored evidence) |
+| `app/routes/cover_letter_routes.py`, `app/services/cover_letter_service.py` | Cover letters: attach, detect and pair in bulk uploads, AI analysis (evidence only, never scored) |
+| `app/routes/project_review_routes.py`, `app/services/project_reviews/` | On-demand AI review of a candidate's deployed projects (evidence only) |
+| `app/routes/unified_verification_routes.py` | Read a candidate's stored verification result |
+| `app/routes/observability_routes.py`, `app/routes/client_error_routes.py` | Grafana link for Settings > Observability; browser error reports ([OBSERVABILITY.md](OBSERVABILITY.md)) |
 | `app/mcp_server.py` | MCP endpoint at `/mcp` for AI assistants, API-key auth ([MCP.md](MCP.md)) |
 | `app/routes/scorecard_routes.py`, `app/services/scorecards.py` | Interview scorecards: template, submissions, independent review, evidence summary |
 | `app/services/task_queue.py` | Durable MongoDB queue |
@@ -120,6 +126,13 @@ Indexes for every hot query are created at startup (`database.ensure_indexes`).
 | `app/services/skill_matching/` | Evidence-weighted semantic skill scoring |
 | `app/services/linkedinScraper.py` | LinkedIn lookup: Firecrawl `fullenrich/people/match`, Apify fallback |
 | `app/services/usage_service.py` | Live limits of external API keys |
+| `app/services/provider_keys.py` | Per-workspace provider keys (Fernet-encrypted), `key_for(provider)` with the server key as fallback |
+| `app/services/quota.py` | Daily workspace quotas and per-user rate limits, stored in MongoDB |
+| `app/services/status_history.py` | Every application status change (with who, when, source) and its audit event |
+| `app/services/blind.py` | Blind screening: masks identity in API responses until a person reveals it |
+| `app/services/coding_profiles/`, `app/services/portfolios/` | Competitive-programming profiles; portfolio and community profiles (evidence only, never scored) |
+| `app/services/verifier.py`, `app/services/search.py` | Web verification of education and employment (DuckDuckGo, Firecrawl fallback) |
+| `app/services/embedding_service.py` | Local FastEmbed embeddings (all-MiniLM-L6-v2) for skill matching |
 
 ## Frontend layout
 
