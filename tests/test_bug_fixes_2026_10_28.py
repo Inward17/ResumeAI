@@ -1,5 +1,5 @@
 """
-Regression tests for the critical/high bugs in docs/BUGS_FOUND_2026-10-28.md.
+Regression tests for the critical/high bugs in docs/archive/BUGS_FOUND_2026-10-28.md.
 Each test is named after its bug ID.
 """
 from datetime import datetime
