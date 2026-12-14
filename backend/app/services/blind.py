@@ -65,7 +65,7 @@ class Masker:
     def __init__(self, candidate_id: str, *candidates: dict):
         """candidates: the person record and the resumes their applications keep (app.services.app_resume).
         Each upload can list other contact details: every one of them is hidden."""
-        from app.routes.resume import _institution_from_education  # lazy: resume imports this module
+        from app.utils.institutions import institution_from_education  # lazy: resume imports this module
         self.pseudonym = pseudonym(candidate_id)
         names, others, self.schools = [], [], []
         for candidate in candidates:
@@ -75,7 +75,7 @@ class Masker:
             email = (info.get("email") or "").strip()
             education = [e for e in parsed.get("education") or [] if isinstance(e, str)]
             schools = [u for u in parsed.get("university") or [] if isinstance(u, str)] + \
-                [s for s in (_institution_from_education(e) for e in education) if s]
+                [s for s in (institution_from_education(e) for e in education) if s]
             self.schools += [s for s in schools if s not in self.schools]
             handles = [h for d in (candidate.get("coding_profiles"), candidate.get("portfolios")) if isinstance(d, dict)
                        for h in d.values() if isinstance(h, str)]
@@ -109,12 +109,12 @@ class Masker:
 
     def education(self, line: str) -> str:
         """Degree level and field only: school names and years removed."""
-        from app.routes.resume import _institution_from_education
+        from app.utils.institutions import institution_from_education
         parts = []
         for part in re.split(r"\s*[,|]\s*", self.text(line)):
             part = _YEAR.sub("", part)
             part = re.sub(r"\(\s*[-–—to\s]*\)", "", part).strip(" -–—:()")
-            if part and HIDDEN not in part and not _institution_from_education(part):
+            if part and HIDDEN not in part and not institution_from_education(part):
                 parts.append(part)
         return ", ".join(parts) or "Education details hidden"
 

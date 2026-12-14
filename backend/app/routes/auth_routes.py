@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from app.auth import AuthUser, get_current_user, upsert_user
 from app.database import db
 from app.org import reject_api_key
-from app.routes.org_routes import ConfirmDelete, begin_workspace_deletion, cancel_workspace_deletion, drop_membership, erase_workspace
+from app.services.workspace_deletion import ConfirmDelete, begin_workspace_deletion, cancel_workspace_deletion, drop_membership, erase_workspace
 from app.services import audit
 
 router = APIRouter(prefix="/auth", tags=["auth"])

@@ -7,6 +7,7 @@ from unittest.mock import patch
 import numpy as np
 
 from app.routes import resume
+from app.services import resume_pipeline
 from app.services.github_services_v2 import github_client
 from app.services.github_services_v2.analysis import code_similarity
 
@@ -54,4 +55,4 @@ async def test_embedding_disk_cache_round_trip_and_expiry(tmp_path, monkeypatch)
 def test_read_bytes(tmp_path):
     path = tmp_path / "r.txt"
     path.write_bytes(b"resume")
-    assert resume._read_bytes(os.fspath(path)) == b"resume"
+    assert resume_pipeline._read_bytes(os.fspath(path)) == b"resume"

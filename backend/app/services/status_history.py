@@ -12,7 +12,9 @@ status they had, marked ``legacy``, so reports keep treating them as partial.
 """
 from datetime import datetime
 
+from app.auth import AuthUser
 from app.database import db
+from app.org import access, can
 from app.services import audit
 
 HISTORY_LIMIT = 50
@@ -70,3 +72,17 @@ async def set_status(job_id: str, candidate_id: str, status: str, actor, *, sour
         return True, True
     found = await db.applications.find_one({"job_id": job_id, "candidate_id": candidate_id}, {"_id": 1})
     return bool(found), False
+
+
+# Statuses (old spellings included) that move to "Interview" once an evaluation is submitted
+EARLY_STATUSES = ["Under Review", "Shortlisted", "New", "Reviewing", "Pending Review", "new", "shortlisted", None]
+
+
+async def move_to_interview(job_id: str, candidate_id: str, user: AuthUser) -> bool:
+    """After an evaluation or scorecard: move an early-stage candidate to Interview, but only
+    for callers whose role may change the stage (candidate.status). Others (interviewers) just
+    record their evaluation; the stage, and blind-screening masking with it, stays as it is."""
+    if not can((await access(user))["role"], "candidate.status"):
+        return False
+    _, moved = await set_status(job_id, candidate_id, "Interview", user, source="system", only_from=EARLY_STATUSES)
+    return moved

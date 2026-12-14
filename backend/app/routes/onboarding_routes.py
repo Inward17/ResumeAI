@@ -17,7 +17,8 @@ from pymongo.errors import DuplicateKeyError
 from app.auth import AuthUser, get_current_user
 from app.database import db
 from app.org import access, job_filter, reject_api_key, require_action
-from app.routes.job_routes import SHORTLISTED_STATUSES, delete_job
+from app.services.candidate_status import SHORTLISTED_STATUSES
+from app.services.job_deletion import remove_job
 from app.services import audit
 from app.services.sample_data import SAMPLE_JOB, SAMPLE_SCORECARD, candidate_docs
 
@@ -131,5 +132,5 @@ async def remove_sample(user: AuthUser = Depends(get_current_user)):
     if not job:
         raise HTTPException(404, "There is no sample data in this workspace")
     # Same cleanup as deleting the job from the jobs page, fictional candidates included
-    await delete_job(str(job["_id"]), job=job, user=user)  # recorded as job.deleted
+    await remove_job(job, str(job["_id"]), user)  # recorded as job.deleted
     return {"removed": str(job["_id"])}

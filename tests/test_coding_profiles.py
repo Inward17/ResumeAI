@@ -346,12 +346,13 @@ class TestPipeline:
 
     async def test_parse_stores_handles_and_claims(self, mock_db, tmp_path):
         from app.routes import resume
+        from app.services import resume_pipeline
         (tmp_path / "r.txt").write_text("Ada Lovelace\nleetcode.com/u/ada_dev | LeetCode Knight\n", encoding="utf-8")
         parsed = {"personal_info": {"full_name": "Ada Lovelace"}, "skills": "Python"}
-        with patch.object(resume, "RESUMES_DIR", str(tmp_path)), \
-             patch.object(resume, "parse_resume", AsyncMock(return_value=parsed)), \
+        with patch.object(resume_pipeline, "RESUMES_DIR", str(tmp_path)), \
+             patch.object(resume_pipeline, "parse_resume", AsyncMock(return_value=parsed)), \
              patch("app.services.embedding_service.generate_embedding", return_value=[0.0]):
-            cid = await resume._parse_and_store("r.txt", "task-cp")
+            cid = await resume_pipeline._parse_and_store("r.txt", "task-cp")
         doc = await mock_db.candidates.find_one({"candidate_id": cid})
         assert doc["coding_profiles"] == {"leetcode": "ada_dev"}
         assert doc["coding_claims"][0]["kind"] == "title"

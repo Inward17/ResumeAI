@@ -72,7 +72,7 @@ async def run_unified_skill_scoring(
         required_skills:  List of skill strings from the job posting.
         preferred_skills: Optional nice-to-have skills; scored the same way
                           and included in jd_match_score (as the keyword
-                          fallback in routes/resume.py does).
+                          fallback in services/resume_pipeline.py does).
         parsed:           Parsed resume dict (from parser.py output).
         github_v2_data:   github_v2_data field from verification_data.githubData
                           (optional — pipeline degrades gracefully without it).
