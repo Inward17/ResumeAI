@@ -22,7 +22,7 @@ cd frontend && yarn build       # no linter: the build is the compile check
 cd frontend && yarn test:e2e    # Playwright, backend mocked in the browser (e2e/mock-api.js); first run: npx playwright install chromium
 ```
 
-Both run in CI on every pull request. Pushes to `main` deploy the frontend to GitHub Pages and the backend to Hugging Face.
+Both run in CI on every pull request. Publishing a GitHub Release deploys the frontend to GitHub Pages and the backend to Hugging Face; merging to `main` does not (docs/RELEASING.md).
 
 ## Conventions
 

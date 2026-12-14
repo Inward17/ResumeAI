@@ -40,7 +40,7 @@ CI runs all three on every pull request.
 - Fill in the pull request template: what changed, why, how you tested it, and any linked issue (`Fixes #123`).
 - Keep the description factual: say what you verified and what you didn't.
 - Codex reviews pull requests. Comment `@codex review` to request one if it hasn't started.
-- A maintainer merges once checks pass and review comments are resolved. Merging to `main` deploys the app, so we merge carefully.
+- A maintainer squash-merges once checks pass and review comments are resolved. Merging to `main` does not deploy: the site updates when a release is published ([docs/RELEASING.md](docs/RELEASING.md)).
 
 ## License
 
