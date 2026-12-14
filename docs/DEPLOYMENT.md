@@ -1,13 +1,13 @@
 # Deployment (CI/CD)
 
-`.github/workflows/ci-cd.yml` runs on every pull request and every push to `main`:
+`.github/workflows/ci-cd.yml` runs the tests on every pull request and every push to `main`. It deploys only when a GitHub Release is published, or when someone clicks **Run workflow** on `main` (urgent redeploy). See [RELEASING.md](RELEASING.md).
 
 | Job | When | What |
 |---|---|---|
 | Backend tests | Always | `pytest` with CPU-only PyTorch; every external service is mocked |
 | Frontend build | Always | `yarn build` for GitHub Pages (base path `/<repo>/`; prerenders `/`, `/privacy`, `/terms` and writes the `404.html` app shell for deep links) |
-| Deploy frontend | Push to `main`, tests and build green | Publishes `frontend/dist` to **GitHub Pages** |
-| Deploy backend | Push to `main`, tests green, `HF_SPACE` set | Uploads `backend/` to a **Hugging Face Docker Space** and syncs its settings |
+| Deploy frontend | Release published (or Run workflow on `main`), tests and build green | Publishes `frontend/dist` to **GitHub Pages** |
+| Deploy backend | Release published (or Run workflow on `main`), tests green, `HF_SPACE` set | Uploads `backend/` to a **Hugging Face Docker Space** and syncs its settings |
 
 `.github/workflows/keep-warm.yml` requests the backend's `GET /health` every 6 hours (and on **Run workflow**) so the Space doesn't sleep. It uses `API_URL`, or the URL derived from `HF_SPACE`, and is skipped when neither is set. It needs no secrets; a failed ping marks the run failed so you can see the backend is down.
 
