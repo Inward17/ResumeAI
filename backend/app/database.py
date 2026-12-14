@@ -76,8 +76,10 @@ _INDEXES = [
     # Fair claiming: oldest queued task per workspace (TaskQueue._claim)
     ("tasks", [("status", ASCENDING), ("org_id", ASCENDING), ("created_at", ASCENDING)], {}),
     ("tasks", [("job_id", ASCENDING), ("created_at", DESCENDING)], {}),
+    ("tasks", [("job_id", ASCENDING), ("type", ASCENDING), ("created_at", DESCENDING)], {}),
     # Covers the per-status counts the progress poll runs (GET /jobs/{id}/tasks)
     ("tasks", [("job_id", ASCENDING), ("status", ASCENDING)], {}),
+    ("tasks", [("job_id", ASCENDING), ("status", ASCENDING), ("type", ASCENDING)], {}),
     ("candidates", [("candidate_id", ASCENDING)], {"unique": True}),
     ("candidates", [("parsed.personal_info.full_name", ASCENDING), ("parsed.personal_info.phone_number", ASCENDING)], {}),
     ("applications", [("job_id", ASCENDING), ("candidate_id", ASCENDING)], {"unique": True}),

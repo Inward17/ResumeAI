@@ -118,7 +118,7 @@ class TestUploadResumes:
 
 class TestJobTasks:
     async def test_task_progress_counts(self, client, mock_db, owned_job_id):
-        now = datetime.utcnow()
+        now = datetime.utcnow().replace(microsecond=123000)
         for i, status in enumerate(["queued", "processing", "verifying", "done", "done", "failed", "verification_failed"]):
             await mock_db.tasks.insert_one({
                 "task_id": f"t{i}", "job_id": owned_job_id, "status": status,
@@ -150,6 +150,31 @@ class TestJobTasks:
         body = (await client.get(url)).json()
         # Nothing in flight: the stranded letter is released and counted as unpaired
         assert body["unpaired_cover_letters"] == 1 and body["counts"]["done"] == 1
+
+    async def test_tasks_empty_skips_blind_check_and_serializes_datetimes(self, client, mock_db, owned_job_id):
+        from app import database
+        from app.services import blind
+        from pymongo import ASCENDING, DESCENDING
+
+        index_keys = [(col, keys) for col, keys, _ in database._INDEXES]
+        assert ("tasks", [("job_id", ASCENDING), ("status", ASCENDING), ("type", ASCENDING)]) in index_keys
+        assert ("tasks", [("job_id", ASCENDING), ("type", ASCENDING), ("created_at", DESCENDING)]) in index_keys
+
+        with patch.object(blind, "hidden_pairs", AsyncMock()) as hidden:
+            r = await client.get(f"/api/v1/jobs/{owned_job_id}/tasks")
+            assert r.status_code == 200
+            hidden.assert_not_called()
+
+        now = datetime.utcnow().replace(microsecond=123000)
+        await mock_db.tasks.insert_one({
+            "task_id": "t-iso", "job_id": owned_job_id, "status": "done",
+            "original_filename": "cv.pdf", "created_at": now, "completed_at": now,
+        })
+        r = await client.get(f"/api/v1/jobs/{owned_job_id}/tasks")
+        assert r.status_code == 200
+        task_item = r.json()["tasks"][0]
+        assert task_item["created_at"] == now.isoformat()
+        assert task_item["completed_at"] == now.isoformat()
 
 
 # ============================================================================

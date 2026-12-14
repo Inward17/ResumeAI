@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 import uuid
@@ -141,7 +142,17 @@ async def get_job_tasks(job_id: str, limit: int = 200):
 
     no-store: the task list holds resume file names, which often carry the candidate's name.
     """
-    by_status = await _task_status_counts(job_id)
+    recent_cursor = db.tasks.find(
+        {"job_id": job_id, **UPLOADS_ONLY},
+        {"_id": 0, "task_id": 1, "original_filename": 1, "filename": 1, "status": 1,
+         "error": 1, "created_at": 1, "completed_at": 1, "resolved_candidate_id": 1},
+    ).sort("created_at", -1)
+    max_items = min(max(limit, 1), 1000)
+
+    by_status, recent = await asyncio.gather(
+        _task_status_counts(job_id),
+        recent_cursor.to_list(length=max_items),
+    )
     if by_status.get(cover_letter_service.PENDING):
         # Rare recovery path: only when a letter is still waiting for its resume
         await cover_letter_service.expire_waiting_letters(job_id)
@@ -159,25 +170,24 @@ async def get_job_tasks(job_id: str, limit: int = 200):
         else:  # processing / parsed / verifying / cover letter waiting
             counts["processing"] += n
 
-    recent = await db.tasks.find(
-        {"job_id": job_id, **UPLOADS_ONLY},
-        {"_id": 0, "task_id": 1, "original_filename": 1, "filename": 1, "status": 1,
-         "error": 1, "created_at": 1, "completed_at": 1, "resolved_candidate_id": 1},
-    ).sort("created_at", -1).to_list(length=min(max(limit, 1), 1000))
     # Blind screening: a resume's file name often is the candidate's name. Shown only once the
     # resolved candidate's application here is revealed (not while parsing, failed or unmatched).
-    hidden = await blind.hidden_pairs((job_id, t.get("resolved_candidate_id")) for t in recent)
+    hidden = await blind.hidden_pairs((job_id, t.get("resolved_candidate_id")) for t in recent) if recent else set()
     for t in recent:
         if (job_id, t.pop("resolved_candidate_id", None)) in hidden:
             t["original_filename"] = t["filename"] = None
+        for dt_key in ("created_at", "completed_at"):
+            val = t.get(dt_key)
+            if isinstance(val, datetime):
+                t[dt_key] = val.isoformat()
 
-    return JSONResponse(jsonable_encoder({
+    return JSONResponse({
         "job_id": job_id,
         "counts": {**counts, "total": sum(counts.values())},
         # Included in "done"; these letters need attaching by hand
         "unpaired_cover_letters": by_status.get(cover_letter_service.UNPAIRED, 0),
         "tasks": recent,
-    }), headers={"Cache-Control": "no-store"})
+    }, headers={"Cache-Control": "no-store"})
 
 
 @router.put("/{job_id}/candidates/{candidate_id}/status", dependencies=[Depends(require_job_action("candidate.status"))])
