@@ -5,7 +5,7 @@
 | Job | When | What |
 |---|---|---|
 | Backend tests | Always | `pytest` with CPU-only PyTorch; every external service is mocked |
-| Frontend build | Always | `yarn build` for GitHub Pages (base path `/<repo>/`, `404.html` fallback for deep links) |
+| Frontend build | Always | `yarn build` for GitHub Pages (base path `/<repo>/`; prerenders `/`, `/privacy`, `/terms` and writes the `404.html` app shell for deep links) |
 | Deploy frontend | Push to `main`, tests and build green | Publishes `frontend/dist` to **GitHub Pages** |
 | Deploy backend | Push to `main`, tests green, `HF_SPACE` set | Uploads `backend/` to a **Hugging Face Docker Space** and syncs its settings |
 
@@ -70,6 +70,7 @@ Merge to `main` (or **Actions → CI/CD → Run workflow** on `main`). The first
 - **Uploaded resumes** are stored in MongoDB (`upload_files`, one document per file, at most `MAX_UPLOAD_MB`, capped at 15) until processed, then deleted; a TTL index removes any still there (failed or never processed) after `TASK_MAX_QUEUE_AGE_HOURS` + 24 h. No instance keeps a copy on disk (a worker writes a temporary file only while it processes the task, and removes it however the task ends), so a redeploy or restart loses nothing: tasks it interrupted are re-queued (right away on a clean shutdown, after `TASK_STALE_SECONDS` after a crash) and any instance continues them. On the Atlas free tier (512 MB) keep in mind that a large queued batch occupies its file size until processed.
 - **Several instances** can share one database: task claims are atomic, rate limits are counters in MongoDB (`rate_limits`, one-minute windows), and workspace provider keys are read from MongoDB on each request, so a removed key stops working on every instance at once. Project reviews running on an instance that shuts down are marked interrupted and can be run again at once; after a crash they can be re-run after 15 minutes.
 - **Pull requests** run tests and the build but never deploy.
+- **Search engines (public name HireCert):** `yarn build` runs `frontend/scripts/prerender.mjs`, which server-renders the public pages into `dist/index.html`, `dist/privacy/index.html` and `dist/terms/index.html` (status 200, real text, per-page title and canonical) and copies the plain app shell to `dist/404.html`, which Pages serves for every other path (status 404; the app marks those pages `noindex`). Canonical URLs use the trailing-slash form Pages serves (`/ResumeAI/privacy/`); set `SITE_URL` at build time if the site lives elsewhere. To get indexed, add a **URL-prefix** property for `https://inward17.github.io/ResumeAI/` in Google Search Console (verify with the HTML-tag method: put the meta tag in `frontend/index.html`) and submit `https://inward17.github.io/ResumeAI/sitemap.xml`. There is no `robots.txt`: Pages would only serve it under `/ResumeAI/`, where crawlers don't look.
 - The backend image (`backend/Dockerfile`) runs on any container host: set `PORT` and the variables in `backend/.env.example`. See below.
 
 ## Running the backend image on other hosts
@@ -80,7 +81,26 @@ Render, Railway, Fly.io, Cloud Run, a VPS: build `backend/Dockerfile` and set th
 - **Models:** baked in at build time; `--build-arg PREFETCH_MODELS=0` skips them (see [DOCKER.md](DOCKER.md#ml-models)).
 - **`AUTH_DISABLED=true`** refuses to start when `SPACE_ID`, `RENDER`, `RAILWAY_ENVIRONMENT`, `FLY_APP_NAME`, `K_SERVICE` (Cloud Run) or `DYNO` (Heroku) is set, when `PORT=7860`, or when `ENVIRONMENT`/`APP_ENV` is `production`. On other hosts, set `ENVIRONMENT=production` so the guard applies.
 - **Separate worker:** needs only the same `MONGO_URL`, no shared disk; see [DOCKER.md](DOCKER.md#api-and-worker-split-optional).
+- **More than one CPU:** set `WEB_CONCURRENCY`; see [below](#several-web-processes-web_concurrency).
 - **Monitoring:** set `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_EXPORTER_OTLP_HEADERS` (as a secret) to send traces and metrics to Grafana Cloud, Honeycomb, SigNoz or any OTLP backend; see [OBSERVABILITY.md](OBSERVABILITY.md), which also lists suggested alerts.
+
+### Several web processes: `WEB_CONCURRENCY`
+
+One Python process serves requests on one CPU core. On a host with more cores, set `WEB_CONCURRENCY` (the image passes it to `uvicorn --workers`; 1 when unset). Nothing else changes: rate limits, quotas, the resume queue, the retention lease, OAuth state and project-review runs are kept in MongoDB, so processes don't need to share memory. A few things are cached per process and can be a little stale in one process while fresh in another: Reports (`REPORTS_CACHE_SECONDS`), provider usage numbers and Firebase signing keys.
+
+Measured on one machine (16 logical cores, local MongoDB, k6 with 60 users and no pauses, mixed reads):
+
+| `WEB_CONCURRENCY` | Requests/s | Median | Memory |
+|---|---|---|---|
+| 1 | 68 | 759 ms | ~270 MB |
+| 2 | 143 | 362 ms | ~230 MB each |
+| 4 | 105 | 245 ms (p95 2.6 s) | ~220 MB each |
+
+More processes are not always better: past about one per spare core they compete with MongoDB and each other. Start with 2 and measure on your host.
+
+- Memory adds up per process (about 220 MB each when idle), and each process that processes resumes also loads the embedding models. Check the host's memory before raising it.
+- Each web process also starts `RESUME_WORKERS` resume-processing slots (8 when unset), so `WEB_CONCURRENCY=4` means up to 32 resumes processed at once on the same host. With more than one web process, set `RESUME_WORKERS=0` on the web container and run the queue in its own container ([DOCKER.md](DOCKER.md#api-and-worker-split-optional)).
+- Free hosting tiers with 512 MB of memory can't fit more than one process; keep the default there.
 
 ### Behind a reverse proxy: `FORWARDED_ALLOW_IPS`
 

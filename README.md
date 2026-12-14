@@ -1,5 +1,7 @@
 # ResumeAI
 
+**HireCert** is the public name of the hosted app (<https://inward17.github.io/ResumeAI/>); the repository and code are still called ResumeAI.
+
 AI resume screening for hiring teams. ResumeAI parses every resume with Gemini, checks the candidate's claims against GitHub, LinkedIn and the web, scores them against your job description, and ranks the pipeline so recruiters start with the strongest, most credible candidates.
 
 ## Features
@@ -121,8 +123,7 @@ docs/                    Architecture, setup guides, reports
 - [Project report](docs/PROJECT_REPORT.md): algorithms and implementation in depth
 - [Evaluation results](docs/EVALUATION_RESULTS.md)
 - [Resume screening Agent Skill](skills/resumeai-screening/README.md): the screening workflow as a standalone skill in the open Agent Skills format for any AI agent that supports skills (for example Codex, Gemini CLI, Cursor, Copilot or Claude Code; no backend or API keys)
-- Review records: [backend analysis](docs/BACKEND_ANALYSIS.md), [bugs found on 28 Oct 2026](docs/BUGS_FOUND_2026-10-28.md)
-- [LangGraph migration plan](docs/LANGGRAPH_MIGRATION_PLAN.md) (proposal, not implemented)
+- [Archive](docs/archive/README.md): old review records and proposals (backend analysis and bug list of 28 Oct 2026, PostgreSQL and LangGraph studies)
 
 ## License
 

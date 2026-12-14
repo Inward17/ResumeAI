@@ -353,7 +353,7 @@ def _url(job_id, cid=CID):
 
 @pytest.fixture
 def no_run():
-    with patch("app.routes.project_review_routes.run_review", new=AsyncMock()) as m:
+    with patch("app.services.project_reviews.runner.run_review", new=AsyncMock()) as m:
         yield m
 
 
@@ -431,8 +431,8 @@ class TestEndpoints:
     async def test_worker_shutdown_requeues_and_resume_completes(self, client, mock_db, owned_job_id, firecrawl):
         # A redeploy stops this worker's in-flight task and re-queues it so another worker
         # picks it up; upload queries (UPLOADS_ONLY) ignore project_review tasks.
-        from app.routes import project_review_routes as prr
-        from app.routes.resume import process_resume_task
+        from app.services.project_reviews import runner as prr
+        from app.services.resume_pipeline import process_resume_task
         from app.services.task_queue import TaskQueue, UPLOADS_ONLY
 
         await _setup(mock_db, owned_job_id)
@@ -474,7 +474,7 @@ class TestEndpoints:
         assert task["status"] == "queued"
 
     async def test_fenced_worker_cannot_overwrite_reclaimed_review(self, client, mock_db, owned_job_id, firecrawl):
-        from app.routes import project_review_routes as prr
+        from app.services.project_reviews import runner as prr
         from app.services.task_queue import _current_claim
 
         await _setup(mock_db, owned_job_id)
@@ -497,8 +497,8 @@ class TestEndpoints:
         self, client, mock_db, owned_job_id, firecrawl
     ):
         from pymongo.errors import PyMongoError
-        from app.routes import project_review_routes as prr
-        from app.routes.resume import process_resume_task
+        from app.services.project_reviews import runner as prr
+        from app.services.resume_pipeline import process_resume_task
         from app.services.task_queue import TaskQueue
 
         await _setup(mock_db, owned_job_id)
@@ -532,7 +532,7 @@ class TestEndpoints:
     async def test_atomic_fencing_blocks_write_after_claim_change_between_check_and_write(
         self, client, mock_db, owned_job_id, firecrawl
     ):
-        from app.routes import project_review_routes as prr
+        from app.services.project_reviews import runner as prr
 
         await _setup(mock_db, owned_job_id, {
             "status": "running", "run_id": "new-run", "claim_id": "new-claim",
@@ -565,8 +565,8 @@ class TestEndpoints:
     async def test_quota_refund_is_idempotent_across_recovered_runs(
         self, client, mock_db, owned_job_id, firecrawl, monkeypatch
     ):
-        from app.routes import project_review_routes as prr
-        from app.routes.resume import process_resume_task
+        from app.services.project_reviews import runner as prr
+        from app.services.resume_pipeline import process_resume_task
         from app.services.task_queue import _current_claim
 
         monkeypatch.setenv("GEMINI_API_KEY", "gm-test-placeholder")
@@ -660,7 +660,7 @@ class TestEndpoints:
 
 class TestBackgroundRun:
     async def _run(self, mock_db, owned_job_id, client, gemini_answers, monkeypatch, questions=None):
-        from app.routes import project_review_routes as routes
+        from app.services.project_reviews import runner as routes
         monkeypatch.setenv("GEMINI_API_KEY", "gm-test-placeholder")
         await _setup(mock_db, owned_job_id)
         if questions:
@@ -678,7 +678,7 @@ class TestBackgroundRun:
 
         async def review_stub(*args):
             return await real_review(*args[:5], gem)
-        from app.routes.resume import process_resume_task
+        from app.services.resume_pipeline import process_resume_task
         queued = await mock_db.tasks.find_one({"type": "project_review", "resolved_candidate_id": CID})
         with patch.object(routes.visit, "visit", new=visit_stub), patch.object(routes.review, "review_project", new=review_stub):
             await process_resume_task(queued)
@@ -705,13 +705,13 @@ class TestBackgroundRun:
         assert "interview_questions" not in await mock_db.applications.find_one({"candidate_id": CID})
 
     async def test_ai_down_then_retry(self, client, mock_db, owned_job_id, firecrawl, monkeypatch):
-        from app.routes import project_review_routes as routes
+        from app.services.project_reviews import runner as routes
         await self._run(mock_db, owned_job_id, client, [503, 503, 503, 503], monkeypatch)
         state = (await mock_db.candidates.find_one({"candidate_id": CID}))["project_review"]
         assert {p["review_status"] for p in state["projects"]} == {"ai_unavailable"}
         assert state["projects"][0]["review_note"] == routes.AI_DOWN and state["projects"][0]["pages"]
         # Retry skips the cooldown and Firecrawl: only the AI runs again
-        from app.routes.resume import process_resume_task
+        from app.services.resume_pipeline import process_resume_task
         assert (await client.post(_url(owned_job_id) + "?retry=true")).status_code == 202
         queued = await mock_db.tasks.find_one({"type": "project_review", "resolved_candidate_id": CID})
         assert queued["retry"] is True
@@ -728,8 +728,8 @@ class TestBackgroundRun:
         assert {p["review_status"] for p in state["projects"]} == {"done"} and state["status"] == "done"
 
     async def test_projects_without_an_ai_review_are_refunded(self, client, mock_db, owned_job_id, firecrawl, monkeypatch):
-        from app.routes import project_review_routes as routes
-        from app.routes.resume import process_resume_task
+        from app.services.project_reviews import runner as routes
+        from app.services.resume_pipeline import process_resume_task
         monkeypatch.setenv("GEMINI_API_KEY", "gm-test-placeholder")
         await _setup(mock_db, owned_job_id)
         assert (await client.post(_url(owned_job_id))).status_code == 202

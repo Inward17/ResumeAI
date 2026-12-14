@@ -10,6 +10,7 @@ from fastapi import HTTPException
 from pymongo.errors import ServerSelectionTimeoutError
 
 from app.services import upload_store
+from app.services import resume_pipeline
 
 PDF = b"%PDF-1.4 fictional resume"
 
@@ -67,9 +68,10 @@ class TestUploadStore:
 
     async def test_upload_route_stores_files_in_the_database(self, client, mock_db, owned_job_id, hosts):
         from app.routes import resume
+        from app.services import resume_pipeline
         a, b, tmp = hosts
         files = [("files", (f"r{i}.pdf", PDF, "application/pdf")) for i in range(2)]
-        with patch.object(resume, "RESUMES_DIR", str(a)):
+        with patch.object(resume_pipeline, "RESUMES_DIR", str(a)):
             saved = (await client.post(f"/api/v1/jobs/{owned_job_id}/upload", files=files)).json()["saved"]
         stored = {d["_id"] async for d in mock_db.upload_files.find()}
         assert stored == {s["stored_as"] for s in saved}
@@ -86,10 +88,10 @@ class TestUploadStore:
         async def prepare(task, path):
             seen["content"] = open(path, "rb").read()
             return {"kind": "cover_letter"}
-        with patch.object(resume, "RESUMES_DIR", str(b)), \
+        with patch.object(resume_pipeline, "RESUMES_DIR", str(b)), \
                 patch.object(resume.cover_letter_service, "prepare_upload", prepare), \
                 patch.object(resume.cover_letter_service, "after_resume", AsyncMock()):
-            await resume.process_resume_task({"job_id": owned_job_id, "filename": "t1_cv.pdf", "task_id": "t1"})
+            await resume_pipeline.process_resume_task({"job_id": owned_job_id, "filename": "t1_cv.pdf", "task_id": "t1"})
         assert seen["content"] == PDF
         # A cover letter keeps its text on the task; the file is gone from the database and every disk
         assert await mock_db.upload_files.count_documents({}) == 0 and self._files(a, b, tmp) == []
@@ -101,7 +103,7 @@ class TestUploadStore:
         from app.routes import resume
         a, b, tmp = hosts
         content = b"" if outcome == "parse_failure" else b"Jane Example, Python developer"
-        with patch.object(resume, "RESUMES_DIR", str(a)):
+        with patch.object(resume_pipeline, "RESUMES_DIR", str(a)):
             saved = (await client.post(f"/api/v1/jobs/{owned_job_id}/upload",
                                        files=[("files", ("cv.txt", content or b" ", "text/plain"))])).json()["saved"]
         name = saved[0]["stored_as"]
@@ -115,23 +117,23 @@ class TestUploadStore:
             assert os.path.exists(path)
             if outcome == "exception":
                 raise RuntimeError("worker crashed mid-task")
-            await resume.remove_stored_file(args[0])
+            await resume_pipeline.remove_stored_file(args[0])
 
         prepare = AsyncMock(return_value={"kind": "resume", "resume_text": None, "letter_text": None})
-        with patch.object(resume, "RESUMES_DIR", str(b)), \
+        with patch.object(resume_pipeline, "RESUMES_DIR", str(b)), \
                 patch.object(resume.cover_letter_service, "prepare_upload", prepare), \
                 patch.object(resume.cover_letter_service, "after_resume", AsyncMock()), \
-                patch.object(resume, "_run_unified_verification", AsyncMock()):
+                patch.object(resume_pipeline, "_run_unified_verification", AsyncMock()):
             if outcome == "parse_failure":
-                await resume.process_resume_task(task)
+                await resume_pipeline.process_resume_task(task)
                 assert (await mock_db.tasks.find_one({"task_id": task["task_id"]}))["status"] == "failed"
             else:
-                with patch.object(resume, "_parse_and_verify", parse_ok):
+                with patch.object(resume_pipeline, "_parse_and_verify", parse_ok):
                     if outcome == "exception":
                         with pytest.raises(RuntimeError):
-                            await resume.process_resume_task(task)
+                            await resume_pipeline.process_resume_task(task)
                     else:
-                        await resume.process_resume_task(task)
+                        await resume_pipeline.process_resume_task(task)
                 assert seen["path"].startswith(str(tmp))
         assert self._files(a, b, tmp) == []
         assert (await client.delete(f"/api/jobs/{owned_job_id}")).status_code == 200
@@ -143,7 +145,7 @@ class TestUploadStore:
         await mock_db.tasks.insert_one({"task_id": "t1", "job_id": owned_job_id, "status": "processing"})
         prepare = AsyncMock()
         with patch.object(resume.cover_letter_service, "prepare_upload", prepare):
-            await resume.process_resume_task({"job_id": owned_job_id, "filename": "t1_cv.pdf", "task_id": "t1"})
+            await resume_pipeline.process_resume_task({"job_id": owned_job_id, "filename": "t1_cv.pdf", "task_id": "t1"})
         task = await mock_db.tasks.find_one({"task_id": "t1"})
         assert task["status"] == "failed" and "Re-upload" in task["error"]
         prepare.assert_not_called()

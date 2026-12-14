@@ -68,11 +68,11 @@ class TestProfileLinkValidation:
         "jane doe <script>",
     ])
     def test_linkedin_rejects_other_hosts(self, value):
-        from app.routes.resume import extract_linkedin_url
+        from app.services.resume_pipeline import extract_linkedin_url
         assert extract_linkedin_url(value) is None
 
     def test_linkedin_accepts_subdomain_and_upgrades_http(self):
-        from app.routes.resume import extract_linkedin_url
+        from app.services.resume_pipeline import extract_linkedin_url
         assert extract_linkedin_url("http://in.linkedin.com/in/jane") == "https://in.linkedin.com/in/jane"
         assert extract_linkedin_url("www.linkedin.com/in/jane") == "https://www.linkedin.com/in/jane"
 
@@ -85,11 +85,11 @@ class TestProfileLinkValidation:
         "jane doe",
     ])
     def test_github_rejects_invalid_usernames(self, value):
-        from app.routes.resume import extract_github_username
+        from app.services.resume_pipeline import extract_github_username
         assert extract_github_username(value) is None
 
     def test_github_takes_first_path_segment(self):
-        from app.routes.resume import extract_github_username
+        from app.services.resume_pipeline import extract_github_username
         assert extract_github_username("https://www.github.com/jane-doe/some-repo") == "jane-doe"
 
 

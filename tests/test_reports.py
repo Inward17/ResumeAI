@@ -37,12 +37,12 @@ async def _workspace_job(mock_db, test_user, **fields):
 
 class TestStatusHistory:
     async def test_new_application_starts_history(self, mock_db):
-        from app.routes.resume import _create_application
+        from app.services.resume_pipeline import _create_application
         job_id = "a" * 24
         await mock_db.jobs.insert_one({"_id": ObjectId(job_id), "required_skills": ["Python"]})
         await mock_db.candidates.insert_one({"candidate_id": "c1", "parsed": {"skills": "Python"}})
         scoring = {"skill_scores": [{"skill": "Python", "score": 8, "found": True, "evidence": {}}], "jd_match_score": 8}
-        with patch("app.routes.resume.run_unified_skill_scoring", AsyncMock(return_value=scoring)):
+        with patch("app.services.resume_pipeline.run_unified_skill_scoring", AsyncMock(return_value=scoring)):
             await _create_application("c1", job_id)
             await _create_application("c1", job_id)  # re-scoring doesn't add an entry
         app = await mock_db.applications.find_one({"candidate_id": "c1"})
@@ -346,7 +346,7 @@ class TestPainPoints:
 
 class TestCsv:
     def test_formula_injection_guard(self):
-        from app.routes.reports import safe_cell
+        from app.utils.csv_export import safe_cell
         for bad in ("=HYPERLINK(\"x\")", "+1", "-2+3", "@SUM(A1)", "\tx", "\rx"):
             assert safe_cell(bad) == "'" + bad
         assert safe_cell("Jane Doe") == "Jane Doe"
@@ -355,7 +355,7 @@ class TestCsv:
         assert safe_cell(True) == "yes"
 
     def test_escaping_round_trips(self):
-        from app.routes.reports import to_csv
+        from app.utils.csv_export import to_csv
         text = to_csv(["Name", "Note"], [['Doe, "Jane"', "line1\nline2"], ["=cmd", None]])
         rows = list(csv.reader(io.StringIO(text)))
         assert rows == [["Name", "Note"], ['Doe, "Jane"', "line1\nline2"], ["'=cmd", ""]]

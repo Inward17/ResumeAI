@@ -35,10 +35,10 @@ fsspec==2026.9.0
 google-api-core==2.44.0
 google-auth==2.43.0
 google-cloud-core==2.5.0
-google-cloud-storage==3.6.0
+google-cloud-storage==3.18.0
 google-crc32c==1.7.1
 google-genai==1.52.0
-google-resumable-media==2.8.0
+google-resumable-media==2.11.0
 googleapis-common-protos==1.76.0
 h11==0.16.0
 h2==4.4.1
@@ -69,7 +69,7 @@ motor==3.7.1
 mpmath==1.3.0
 multidict==7.2.1
 networkx==3.7
-numpy==2.3.5
+numpy==2.5.5
 onnxruntime==1.32.0
 opentelemetry-api==1.45.2
 opentelemetry-exporter-http-transport==0.66b2

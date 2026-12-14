@@ -28,7 +28,8 @@ Both run in CI on every pull request. Pushes to `main` deploy the frontend to Gi
 
 - Keep diffs small and match the surrounding code. Don't add a dependency for what a few lines can do.
 - Colours come from the theme tokens in `frontend/src/index.css`, so light and dark both work. Reuse the components in `common.jsx`.
-- Candidate statuses are defined in `frontend/src/lib/statuses.js` and must match the backend's list in `backend/app/routes/resume.py`.
+- Route modules (`backend/app/routes/`) are the HTTP layer only: put shared logic in `app/services` or `app/utils`; nothing but `app/main.py` and `app/mcp_server.py` imports from `app.routes` (`tests/test_import_layers.py` checks it).
+- Candidate statuses are defined in `frontend/src/lib/statuses.js` and must match the backend's list in `backend/app/services/candidate_status.py`.
 - Scores reach the UI as 0–100, and `null` means "not available", never 0. Skill and role-match scores are 0–10 in the database.
 - When the AI service fails, tell the user that it is down and which feature can't work. Never substitute made-up or generic results.
 - `_patch_db` in `tests/conftest.py` finds every module with a top-level `from app.database import db` by scanning `backend/app`, and gives it the test database. Keep the name `db` (no `import db as ...`); `tests/test_db_patch_targets.py` fails if a module escapes the patch.

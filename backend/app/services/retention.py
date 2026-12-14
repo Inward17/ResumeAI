@@ -4,7 +4,7 @@ of months after their application reached a final status (Rejected, optionally H
 Off by default. The policy lives on ``orgs.retention``.
 
 - delete: the same removal as DELETE /api/v1/jobs/{job}/candidates/{candidate}
-  (app.routes.resume.remove_candidate).
+  (app.services.candidate_removal.remove_candidate).
 - anonymise: the application keeps its status, dates, status history and scores, so
   reports still count it; everything that identifies the person (name, contacts, links,
   resume text and file, cover letter, interview notes, raw verification data) goes.
@@ -40,7 +40,7 @@ from pydantic import BaseModel, Field
 from pymongo.errors import DuplicateKeyError, PyMongoError
 
 from app.database import db
-from app.services import audit, erasure, upload_store
+from app.services import audit, candidate_removal, erasure, resume_pipeline, upload_store
 
 logger = logging.getLogger(__name__)
 
@@ -110,9 +110,8 @@ async def due_applications(org_id: str, policy: dict, now: datetime) -> list:
 
 async def blocked(job_id: str, candidate_id: str) -> bool:
     """Same refusal rules as a manual removal: still screening, or an interview being booked or upcoming."""
-    from app.routes import resume
-    in_flight = resume._tasks_of(candidate_id, job_id=job_id, status={"$in": resume._IN_FLIGHT})
-    return bool(await db.tasks.find_one(in_flight, {"_id": 1}) or await resume._upcoming_interview(job_id, candidate_id))
+    in_flight = candidate_removal.tasks_of(candidate_id, job_id=job_id, status={"$in": candidate_removal.IN_FLIGHT})
+    return bool(await db.tasks.find_one(in_flight, {"_id": 1}) or await candidate_removal.upcoming_interview(job_id, candidate_id))
 
 
 async def preview(org_id: str, policy: dict, now: datetime | None = None) -> dict:
@@ -141,11 +140,10 @@ async def _still_due(app: dict, org_id: str, action: str, now: datetime) -> dict
 
 async def _delete_files(filenames) -> bool:
     """Delete stored resume files (database copy and any disk copy); True when every one is gone (a missing file counts)."""
-    from app.routes import resume
     ok = True
     for name in dict.fromkeys(f for f in filenames if f):
         try:
-            await upload_store.delete(name, resume.RESUMES_DIR)
+            await upload_store.delete(name, resume_pipeline.RESUMES_DIR)
         except (OSError, PyMongoError) as e:
             logger.warning("Retention could not delete a stored resume file: %s", type(e).__name__)
             ok = False
@@ -225,13 +223,12 @@ async def anonymise_candidate(job_id: str, candidate_id: str, org_id: str | None
 
 
 async def _anonymise(job_id: str, candidate_id: str, org_id: str | None, token: str, expect: dict | None) -> dict:
-    from app.routes import resume
     pair = {"job_id": job_id, "candidate_id": candidate_id}
     await erasure.renew_removal(job_id, candidate_id, token)
     # Open self-scheduling links stop working, as on removal
     await db.interviews.update_many({**pair, "status": "proposed"},
                                     {"$set": {"status": "cancelled"}, "$unset": {"token_hash": ""}})
-    if await resume._upcoming_interview(job_id, candidate_id):
+    if await candidate_removal.upcoming_interview(job_id, candidate_id):
         raise HTTPException(409, "Has an upcoming interview")
     now = datetime.utcnow()
     app = await db.applications.find_one({**erasure.owned(job_id, candidate_id, token), **(expect or {})})
@@ -248,7 +245,7 @@ async def _anonymise(job_id: str, candidate_id: str, org_id: str | None, token: 
     # Past and cancelled interviews (upcoming ones were refused above); an event left on a calendar keeps a tombstone
     await erasure.keep_calendar_tombstones(pair)
     await db.interviews.delete_many(pair)
-    clean = await _scrub_task_files(resume._tasks_of(candidate_id, job_id=job_id))
+    clean = await _scrub_task_files(candidate_removal.tasks_of(candidate_id, job_id=job_id))
 
     await erasure.renew_removal(job_id, candidate_id, token)
 
@@ -258,11 +255,11 @@ async def _anonymise(job_id: str, candidate_id: str, org_id: str | None, token: 
         candidate and candidate.get("org_id") in (org_id, None)
         and not await db.applications.find_one(
             {"candidate_id": candidate_id, "anonymized_at": None, "_id": {"$ne": app["_id"]}}, {"_id": 1})
-        and not await db.tasks.find_one(resume._tasks_of(candidate_id, status={"$in": resume._IN_FLIGHT}), {"_id": 1})
+        and not await db.tasks.find_one(candidate_removal.tasks_of(candidate_id, status={"$in": candidate_removal.IN_FLIGHT}), {"_id": 1})
     )
     if person:
         clean &= await _delete_files([candidate.get("filename")])
-        clean &= await _scrub_task_files(resume._tasks_of(candidate_id))
+        clean &= await _scrub_task_files(candidate_removal.tasks_of(candidate_id))
         async for v in db.verification_data.find({"$or": [{"candidateId": candidate_id}, {"candidate_id": candidate_id}],
                                                   "anonymized_at": None}):  # a retry skips the ones already done
             await db.verification_data.replace_one({"_id": v["_id"]}, anonymised_verification(v, now))
@@ -283,7 +280,6 @@ async def _anonymise(job_id: str, candidate_id: str, org_id: str | None, token: 
 
 
 async def apply_policy(org_id: str, policy: dict, now: datetime) -> dict:
-    from app.routes import resume
     counts = {"removed": 0, "anonymised": 0, "skipped": 0, "failed": 0}
     for app in await due_applications(org_id, policy, now):
         job_id, cid = app["job_id"], app["candidate_id"]
@@ -294,7 +290,7 @@ async def apply_policy(org_id: str, policy: dict, now: datetime) -> dict:
                 counts["skipped"] += 1
                 continue
             if policy["action"] == "delete":
-                await resume.remove_candidate(job_id, cid, org_id, expect=expect)
+                await candidate_removal.remove_candidate(job_id, cid, org_id, expect=expect)
                 counts["removed"] += 1
             else:
                 result = await anonymise_candidate(job_id, cid, org_id, expect=expect)

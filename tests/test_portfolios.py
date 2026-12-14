@@ -432,13 +432,14 @@ class TestPipeline:
 
     async def test_parse_stores_portfolios_and_claims(self, mock_db, tmp_path):
         from app.routes import resume
+        from app.services import resume_pipeline
         (tmp_path / "r.txt").write_text("Ada Lovelace\nPortfolio: https://ada.dev | kaggle.com/adalove | Kaggle Expert\n",
                                         encoding="utf-8")
         parsed = {"personal_info": {"full_name": "Ada Lovelace"}, "skills": "Python"}
-        with patch.object(resume, "RESUMES_DIR", str(tmp_path)), \
-             patch.object(resume, "parse_resume", AsyncMock(return_value=parsed)), \
+        with patch.object(resume_pipeline, "RESUMES_DIR", str(tmp_path)), \
+             patch.object(resume_pipeline, "parse_resume", AsyncMock(return_value=parsed)), \
              patch("app.services.embedding_service.generate_embedding", return_value=[0.0]):
-            cid = await resume._parse_and_store("r.txt", "task-pf")
+            cid = await resume_pipeline._parse_and_store("r.txt", "task-pf")
         doc = await mock_db.candidates.find_one({"candidate_id": cid})
         assert doc["portfolios"] == {"website": "https://ada.dev/", "kaggle": "adalove"}
         assert doc["portfolio_claims"][0]["value"] == "expert"
