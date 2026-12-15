@@ -82,6 +82,8 @@ _INDEXES = [
     ("candidates", [("parsed.personal_info.full_name", ASCENDING), ("parsed.personal_info.phone_number", ASCENDING)], {}),
     ("applications", [("job_id", ASCENDING), ("candidate_id", ASCENDING)], {"unique": True}),
     ("applications", [("candidate_id", ASCENDING)], {}),
+    # Candidate list: one job's applications newest first, paged
+    ("applications", [("job_id", ASCENDING), ("application_date", DESCENDING), ("_id", DESCENDING)], {}),
     ("verification_data", [("candidateId", ASCENDING)], {}),
     # One result per person (and per resume version once results carry one; a missing resumeVersion
     # indexes as null): the first write is insert-only, so two runs can't both create it

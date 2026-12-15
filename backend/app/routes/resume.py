@@ -3,7 +3,7 @@ import os
 import uuid
 from bson import ObjectId
 from pymongo.errors import DuplicateKeyError
-from typing import List, Dict
+from typing import List, Dict, Optional
 from datetime import datetime
 from fastapi import APIRouter, Depends, File, UploadFile, HTTPException
 from app import telemetry
@@ -13,6 +13,7 @@ from app.auth import AuthUser, get_current_user, require_job_action, require_job
 from app.database import db
 from app.services.coding_profiles import profile_url
 from app.services import portfolios as portfolio_checks
+from app.utils.fast_json import json_response
 from app.utils.file_utils import (content_matches_type)
 from app.services.quota import rate_limit, refund_quota, use_quota
 from app.org import ensure_org, reject_api_key
@@ -346,13 +347,46 @@ def _portfolios_summary(candidate: dict | None, verification: dict | None) -> Li
 
 
 @router.get("/{job_id}/candidates", dependencies=[Depends(require_job_owner)])
-async def get_job_candidates(job_id: str, skip: int = 0, limit: int = 1000):
-    """Get all candidates for a job from applications collection"""
-    # Previously capped at 100 with 2-3 queries per candidate; now batched
+async def get_job_candidates_route(job_id: str, skip: int = 0, limit: int = 1000, after: Optional[str] = None):
+    """A page of a job's candidates, newest first. ``total`` is the job's application count.
+    ``next`` is the ``after`` cursor for the next page, or null after the last one; paging by
+    cursor neither skips nor repeats anyone when candidates are added or removed meanwhile.
+    ``next_skip`` (offset paging) is kept for older clients."""
+    return json_response(await get_job_candidates(job_id, skip, limit, after))
+
+
+def _page_cursor(app: dict) -> str:
+    """Position of an application in the list order (application_date desc, _id desc)."""
+    when = app.get("application_date")
+    return f"{when.isoformat() if isinstance(when, datetime) else ''}|{app['_id']}"
+
+
+def _after_filter(cursor: str) -> dict:
+    """Applications that come after ``cursor`` in the list order. Ones without a date sort last."""
+    try:
+        when, _, raw_id = cursor.partition("|")
+        last_id = ObjectId(raw_id) if ObjectId.is_valid(raw_id) else raw_id
+        if not raw_id:
+            raise ValueError
+        if not when:
+            return {"application_date": None, "_id": {"$lt": last_id}}
+        when = datetime.fromisoformat(when)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid page cursor")
+    return {"$or": [{"application_date": {"$lt": when}},
+                    {"application_date": when, "_id": {"$lt": last_id}},
+                    {"application_date": None}]}
+
+
+async def get_job_candidates(job_id: str, skip: int = 0, limit: int = 1000, after: Optional[str] = None) -> dict:
+    """Candidate rows for a job (the list endpoint and the MCP server)."""
     limit = min(max(limit, 1), 5000)
-    applications = await db.applications.find({"job_id": job_id}, {"cover_letter.text": 0}).sort(
-        "application_date", -1
-    ).skip(max(skip, 0)).to_list(length=limit)
+    skip = 0 if after else max(skip, 0)
+    total = await db.applications.count_documents({"job_id": job_id})
+    query = {"job_id": job_id, **(_after_filter(after) if after else {})}
+    applications = await db.applications.find(query, {"cover_letter.text": 0}).sort(
+        [("application_date", -1), ("_id", -1)]  # _id: stable order across pages for equal dates
+    ).skip(skip).limit(limit).to_list(length=limit)
     candidate_ids = [app.get("candidate_id") for app in applications]
 
     candidates_by_id = {
@@ -451,7 +485,10 @@ async def get_job_candidates(job_id: str, skip: int = 0, limit: int = 1000):
         masks = await blind.maskers((job_id, row["candidate_id"]) for row in result)
         result = [masks[(job_id, row["candidate_id"])].row(row) if (job_id, row["candidate_id"]) in masks else row
                   for row in result]
-    return {"job_id": job_id, "blind_screening": is_blind, "candidates": result}
+    full = len(applications) == limit
+    next_skip = skip + len(applications) if not after and skip + len(applications) < total else None
+    return {"job_id": job_id, "blind_screening": is_blind, "candidates": result,
+            "total": total, "next_skip": next_skip, "next": _page_cursor(applications[-1]) if full else None}
 
 
 @router.post("/{job_id}/candidates/{candidate_id}/reveal", dependencies=[Depends(require_job_action("blind.manage"))])
