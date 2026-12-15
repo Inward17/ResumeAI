@@ -117,8 +117,10 @@ def _fresh_caches():
 
     Rate limits live in the (fresh, per-test) mock database.
     """
+    from app.routes import reports
     from app.services import usage_service
     usage_service._cache.clear()
+    reports._cache.clear()
     yield
 
 

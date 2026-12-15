@@ -10,12 +10,19 @@ at most MAX_JOBS jobs and MAX_APPLICATIONS applications (newest first; ``truncat
 set when the cap is hit), candidate names only for the listed rows (MAX_LIST_ROWS),
 and resume-processing failures are grouped by a MongoDB aggregation (MAX_ERROR_GROUPS).
 
+Reports are computed off the event loop and cached for REPORTS_CACHE_SECONDS (default 60) per
+set of visible jobs and filters; candidate names, blind-screening masks, today's AI usage and the
+pain points that depend on it are added per request.
+
 Time in stage comes from ``applications.status_history`` (app.services.status_history).
 Applications created before it existed fall back to their timestamps, and the report
 says the data is partial.
 """
+import asyncio
 import math
+import os
 import statistics
+import time
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 from typing import Literal, Optional
@@ -429,21 +436,16 @@ def _person_rows(rows: list, names: dict, titles: dict, hidden: set = frozenset(
              "partial": r["partial"]} for r in rows[:MAX_LIST_ROWS]]
 
 
-async def build_report(user, job_id: Optional[str], start: Optional[date], end: Optional[date],
-                       stuck_days: int, feedback_days: int) -> dict:
-    now = datetime.utcnow()
-    jobs = await _jobs(user, job_id)
+async def _load(jobs: list, start: Optional[date], end: Optional[date]) -> dict:
+    """Everything the report needs from MongoDB for these jobs."""
     job_ids = [str(j["_id"]) for j in jobs]
-    titles = {str(j["_id"]): j.get("job_title") or "Untitled job" for j in jobs}
     rng = _date_range(start, end)
-
     app_query = {"job_id": {"$in": job_ids}, **({"application_date": rng} if rng else {})}
     apps = await db.applications.find(
         app_query, {"job_id": 1, "candidate_id": 1, "status": 1, "application_date": 1, "updated_at": 1,
                     "status_history": 1, "score_details.overall_score": 1, "score_details.score_source": 1},
     ).sort("application_date", -1).to_list(MAX_APPLICATIONS)
-    rows = [app_row(a, now) for a in apps]
-    cids = list({r["candidate_id"] for r in rows})
+    cids = list({a["candidate_id"] for a in apps})
     last_applied_by_job = {row["_id"]: row["last"] async for row in db.applications.aggregate([
         {"$match": {"job_id": {"$in": job_ids}}},
         {"$group": {"_id": "$job_id", "last": {"$max": "$application_date"}}}])}
@@ -466,17 +468,20 @@ async def build_report(user, job_id: Optional[str], start: Optional[date], end: 
                     {"$match": {**task_match, "status": {"$in": ["failed", "verification_failed"]}}},
                     {"$group": {"_id": {"status": "$status", "error": "$error"}, "n": {"$sum": 1}}},
                     {"$sort": {"n": -1}}, {"$limit": MAX_ERROR_GROUPS}])]
+    return {"apps": apps, "last_applied_by_job": last_applied_by_job, "evaluated": evaluated,
+            "verification_by_cid": verification_by_cid, "task_counts": task_counts, "failures": failures}
 
+
+def _compute(jobs: list, data: dict, now: datetime, filters: dict, stuck_days: int, feedback_days: int) -> dict:
+    """The CPU-heavy part, as a pure function (run in a thread). Keys starting with ``_`` are for the caller only."""
+    apps = data["apps"]
+    rows = [app_row(a, now) for a in apps]
     stuck_rows = stuck(rows, stuck_days)
-    overdue_rows = overdue_feedback(rows, evaluated, feedback_days)
-    listed = stuck_rows[:MAX_LIST_ROWS] + overdue_rows[:MAX_LIST_ROWS]
-    names = await _names(listed)
-    hidden = await blind.masked_pairs((r["job_id"], r["candidate_id"]) for r in listed)
+    overdue_rows = overdue_feedback(rows, data["evaluated"], feedback_days)
     by_stage = Counter(r["status"] for r in stuck_rows)
-
-    report = {
+    return {
         "generated_at": now,
-        "filters": {"job_id": job_id, "from": start, "to": end, "stuck_days": stuck_days, "feedback_days": feedback_days},
+        "filters": filters,
         "truncated": len(apps) >= MAX_APPLICATIONS or len(jobs) >= MAX_JOBS,
         "partial_data": any(r["partial"] for r in rows),
         "partial_count": sum(1 for r in rows if r["partial"]),
@@ -485,14 +490,82 @@ async def build_report(user, job_id: Optional[str], start: Optional[date], end: 
         "time_in_stage": time_in_stage(rows),
         "milestones": milestones(rows),
         "stuck": {"count": len(stuck_rows), "threshold_days": stuck_days,
-                  "by_stage": {s: by_stage[s] for s in ACTIVE_STAGES},
-                  "candidates": _person_rows(stuck_rows, names, titles, hidden)},
-        "overdue_feedback": {"count": len(overdue_rows), "days": feedback_days,
-                             "candidates": _person_rows(overdue_rows, names, titles, hidden)},
-        "screening": screening(rows, verification_by_cid, task_counts, failures),
-        "jobs": job_health(jobs, rows, stuck_rows, overdue_rows, now, last_applied_by_job),
-        "ai_usage": await usage_today((await membership(user))["org_id"]),
+                  "by_stage": {s: by_stage[s] for s in ACTIVE_STAGES}},
+        "overdue_feedback": {"count": len(overdue_rows), "days": feedback_days},
+        "screening": screening(rows, data["verification_by_cid"], data["task_counts"], data["failures"]),
+        "jobs": job_health(jobs, rows, stuck_rows, overdue_rows, now, data["last_applied_by_job"]),
+        "_stuck_rows": stuck_rows,
+        "_overdue_rows": overdue_rows,
     }
+
+
+# Computed reports are kept for a short time, keyed by the exact set of jobs the caller can see plus
+# the filters, so people with different job visibility never share an entry. Names, blind-screening
+# masks and today's AI usage are applied per request on top. Numbers can lag real changes by up to
+# REPORTS_CACHE_SECONDS; "generated_at" says when they were computed. 0 turns the cache off.
+# ponytail: in-process cache, so each web worker keeps its own copy; move to a shared store if that matters.
+REPORTS_CACHE_SECONDS = float(os.getenv("REPORTS_CACHE_SECONDS", "60"))
+MAX_CACHE_ENTRIES = 256
+_cache: dict[tuple, tuple[float, asyncio.Future]] = {}
+
+
+async def _cached(key: tuple, build) -> dict:
+    """Return the entry for ``key`` or build it once; concurrent callers share one build."""
+    if REPORTS_CACHE_SECONDS <= 0:
+        return await build()
+    now = time.monotonic()
+    hit = _cache.get(key)
+    if hit and now - hit[0] < REPORTS_CACHE_SECONDS:
+        return await asyncio.shield(hit[1])
+    if len(_cache) >= MAX_CACHE_ENTRIES:
+        for k in [k for k, (t, _) in _cache.items() if now - t >= REPORTS_CACHE_SECONDS] or list(_cache)[:1]:
+            _cache.pop(k, None)
+    task = asyncio.ensure_future(build())
+    _cache[key] = (now, task)
+    try:
+        return await asyncio.shield(task)
+    except Exception:
+        if _cache.get(key, (None, None))[1] is task:
+            _cache.pop(key, None)  # never keep a failed build
+        raise
+
+
+async def _still_applied(*row_lists: list) -> tuple:
+    """Each list without rows whose application no longer exists."""
+    pairs = {(r["job_id"], r["candidate_id"]) for rows in row_lists for r in rows}
+    if not pairs:
+        return row_lists
+    found = {(a["job_id"], a["candidate_id"]) async for a in db.applications.find(
+        {"job_id": {"$in": list({j for j, _ in pairs})}, "candidate_id": {"$in": list({c for _, c in pairs})}},
+        {"job_id": 1, "candidate_id": 1})}
+    return tuple([r for r in rows if (r["job_id"], r["candidate_id"]) in found] for rows in row_lists)
+
+
+async def build_report(user, job_id: Optional[str], start: Optional[date], end: Optional[date],
+                       stuck_days: int, feedback_days: int) -> dict:
+    jobs = await _jobs(user, job_id)
+    titles = {str(j["_id"]): j.get("job_title") or "Untitled job" for j in jobs}
+    filters = {"job_id": job_id, "from": start, "to": end, "stuck_days": stuck_days, "feedback_days": feedback_days}
+
+    async def build():
+        data = await _load(jobs, start, end)
+        return await asyncio.to_thread(_compute, jobs, data, datetime.utcnow(), filters, stuck_days, feedback_days)
+
+    key = (tuple(sorted(titles)), job_id, start, end, stuck_days, feedback_days)
+    core = await _cached(key, build)
+
+    # Per request: never cached, so renames, blind screening changes and today's usage show at once
+    # Cached rows can outlive their application (candidate removed since): drop those, and mask
+    # fail-closed so a row whose application is gone never shows a name in a blind job
+    stuck_rows, overdue_rows = await _still_applied(core["_stuck_rows"], core["_overdue_rows"])
+    listed = stuck_rows[:MAX_LIST_ROWS] + overdue_rows[:MAX_LIST_ROWS]
+    names = await _names(listed)
+    hidden = await blind.hidden_pairs((r["job_id"], r["candidate_id"]) for r in listed)
+    report = {k: v for k, v in core.items() if not k.startswith("_")}
+    report["stuck"] = {**core["stuck"], "candidates": _person_rows(stuck_rows, names, titles, hidden)}
+    report["overdue_feedback"] = {**core["overdue_feedback"],
+                                  "candidates": _person_rows(overdue_rows, names, titles, hidden)}
+    report["ai_usage"] = await usage_today((await membership(user))["org_id"])
     report["pain_points"] = pain_points(report, stuck_rows, overdue_rows, stuck_days, feedback_days)
     return report
 
