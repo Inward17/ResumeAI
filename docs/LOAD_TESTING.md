@@ -9,12 +9,17 @@ Repeatable `k6` and `Locust` load-test scripts live in `tests/load/` (`k6_loadte
 - `GET /api/reports/overview`
 - `POST /api/v1/jobs/{id}/upload`
 
+> **Warning:** Load tests must **never** point at a shared or production database. `app/database.py` calls `load_dotenv()`, which reads `MONGO_URL` from `backend/.env` unless you override it explicitly below.
+
 ## 1. Start an Isolated Local Backend
 
-Always use a dedicated `DB_NAME` so dev data is untouched, and set `RESUME_WORKERS=0` when benchmarking API throughput without calling external AI providers:
+Start a local or throwaway MongoDB instance (for example, `docker run --rm -p 27017:27017 mongo:7`), and always override both `MONGO_URL` and `DB_NAME` so dev or shared Atlas data is never touched.
+
+Setting `RESUME_WORKERS=0` leaves uploaded resumes queued without calling external AI providers, so the upload numbers measure **enqueue latency only** (not end-to-end resume processing):
 
 ```bash
 cd backend
+MONGO_URL=mongodb://127.0.0.1:27017 \
 DB_NAME=resume_validator_loadtest \
 AUTH_DISABLED=true \
 RESUME_WORKERS=0 \
@@ -37,17 +42,20 @@ Enforces two default thresholds: `http_req_failed < 1%` and `http_req_duration p
 
 ## 3. Run `Locust`
 
+`locust` is not in `requirements-dev.txt`; install it in a separate virtual environment (not the backend runtime venv):
+
 ```bash
-pip install locust
-locust -f tests/load/locustfile.py --headless -H http://127.0.0.1:8011 -u 50 -r 10 -t 30s --only-summary
+python -m venv .locust-venv
+.locust-venv/bin/pip install locust
+.locust-venv/bin/locust -f tests/load/locustfile.py --headless -H http://127.0.0.1:8011 -u 50 -r 10 -t 30s --only-summary
 ```
 
 Omit `--headless` to open Locust's live web UI on `http://localhost:8089`.
 
 ## 4. Clean Up
 
-Stop the test server and drop the temporary database:
+Stop the test server (and throwaway container, if used) or drop the temporary database on localhost:
 
 ```bash
-python -c "from pymongo import MongoClient; MongoClient('mongodb://localhost:27017').drop_database('resume_validator_loadtest')"
+python -c "from pymongo import MongoClient; MongoClient('mongodb://127.0.0.1:27017').drop_database('resume_validator_loadtest')"
 ```
