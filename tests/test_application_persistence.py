@@ -9,6 +9,7 @@ import pytest
 from bson import ObjectId
 
 from app.routes import resume
+from app.services import resume_pipeline
 
 JOB_ID = "a" * 24
 SCORING = {"skill_scores": [], "jd_match_score": 5.0}
@@ -34,7 +35,7 @@ class _FailingApplicationWrites:
 
 @pytest.fixture(autouse=True)
 def _scoring():
-    with patch.object(resume, "run_unified_skill_scoring", AsyncMock(return_value=SCORING)):
+    with patch.object(resume_pipeline, "run_unified_skill_scoring", AsyncMock(return_value=SCORING)):
         yield
 
 
@@ -54,19 +55,19 @@ def _verified():
     result = MagicMock()
     result.matchScore.overallCredibility = 70
     result.to_mongo_dict.return_value = {"matchScore": {"overallCredibility": 70}}
-    return patch.object(resume.unified_verification_service, "run_unified_verification", AsyncMock(return_value=result))
+    return patch.object(resume_pipeline.unified_verification_service, "run_unified_verification", AsyncMock(return_value=result))
 
 
 def _verification_down():
-    return patch.object(resume.unified_verification_service, "run_unified_verification",
+    return patch.object(resume_pipeline.unified_verification_service, "run_unified_verification",
                         AsyncMock(side_effect=RuntimeError("GitHub is down")))
 
 
 class TestSaveFailures:
     async def test_failed_insert_is_not_reported_as_done(self, mock_db):
         await _candidate(mock_db)
-        with patch.object(resume, "db", _FailingApplicationWrites(mock_db)):
-            await resume._run_unified_verification("c1", JOB_ID)
+        with patch.object(resume_pipeline, "db", _FailingApplicationWrites(mock_db)):
+            await resume_pipeline._run_unified_verification("c1", JOB_ID)
         task = await _task(mock_db)
         assert task["status"] == "failed"
         assert SAVE_ERROR in task["error"] and "Re-upload" in task["error"]
@@ -76,40 +77,40 @@ class TestSaveFailures:
     async def test_failed_update_is_not_reported_as_done(self, mock_db):
         await _candidate(mock_db)
         await mock_db.applications.insert_one({"candidate_id": "c1", "job_id": JOB_ID, "status": "Offer"})
-        with patch.object(resume, "db", _FailingApplicationWrites(mock_db)):
-            await resume._run_unified_verification("c1", JOB_ID)
+        with patch.object(resume_pipeline, "db", _FailingApplicationWrites(mock_db)):
+            await resume_pipeline._run_unified_verification("c1", JOB_ID)
         assert (await _task(mock_db))["status"] == "failed"
         assert (await mock_db.applications.find_one({}))["status"] == "Offer"
 
     async def test_failed_scoring_is_not_reported_as_done(self, mock_db):
         await _candidate(mock_db)
-        with patch.object(resume, "run_unified_skill_scoring", AsyncMock(side_effect=ValueError("bad"))):
-            await resume._run_unified_verification("c1", JOB_ID)
+        with patch.object(resume_pipeline, "run_unified_skill_scoring", AsyncMock(side_effect=ValueError("bad"))):
+            await resume_pipeline._run_unified_verification("c1", JOB_ID)
         assert SAVE_ERROR in (await _task(mock_db))["error"]
 
     async def test_error_does_not_expose_driver_message(self, mock_db):
         await _candidate(mock_db)
-        with patch.object(resume, "db", _FailingApplicationWrites(mock_db)):
-            await resume._run_unified_verification("c1", JOB_ID)
+        with patch.object(resume_pipeline, "db", _FailingApplicationWrites(mock_db)):
+            await resume_pipeline._run_unified_verification("c1", JOB_ID)
         assert "secret-host" not in (await _task(mock_db))["error"]
 
     async def test_verification_fallback_needs_the_save_too(self, mock_db):
         await _candidate(mock_db, github_username="jane")
-        with _verification_down(), patch.object(resume, "db", _FailingApplicationWrites(mock_db)):
-            await resume._run_unified_verification("c1", JOB_ID)
+        with _verification_down(), patch.object(resume_pipeline, "db", _FailingApplicationWrites(mock_db)):
+            await resume_pipeline._run_unified_verification("c1", JOB_ID)
         assert (await _task(mock_db))["status"] == "failed"
 
     async def test_failed_task_counts_as_failed_in_progress(self, client, mock_db, owned_job_id):
         await _candidate(mock_db)
         await mock_db.tasks.update_one({"task_id": "c1"}, {"$set": {"job_id": owned_job_id}})
-        with patch.object(resume, "db", _FailingApplicationWrites(mock_db)):
-            await resume._run_unified_verification("c1", owned_job_id)
+        with patch.object(resume_pipeline, "db", _FailingApplicationWrites(mock_db)):
+            await resume_pipeline._run_unified_verification("c1", owned_job_id)
         counts = (await client.get(f"/api/v1/jobs/{owned_job_id}/tasks")).json()["counts"]
         assert counts["failed"] == 1 and counts["done"] == 0
 
     async def test_missing_candidate_fails_without_an_application(self, mock_db):
         await mock_db.tasks.insert_one({"task_id": "c1", "status": "parsed"})
-        await resume._run_unified_verification("c1", JOB_ID)
+        await resume_pipeline._run_unified_verification("c1", JOB_ID)
         assert (await _task(mock_db))["status"] == "failed"
         assert await mock_db.applications.count_documents({}) == 0
 
@@ -118,7 +119,7 @@ class TestSuccessfulPaths:
     async def test_verified_candidate(self, mock_db):
         await _candidate(mock_db, github_username="jane")
         with _verified():
-            await resume._run_unified_verification("c1", JOB_ID)
+            await resume_pipeline._run_unified_verification("c1", JOB_ID)
         task = await _task(mock_db)
         assert task["status"] == "done" and task["result"] == {"verified": True}
         app = await mock_db.applications.find_one({})
@@ -126,7 +127,7 @@ class TestSuccessfulPaths:
 
     async def test_no_verification_sources(self, mock_db):
         await _candidate(mock_db)
-        await resume._run_unified_verification("c1", JOB_ID)
+        await resume_pipeline._run_unified_verification("c1", JOB_ID)
         task = await _task(mock_db)
         assert task["status"] == "done" and task["result"]["verified"] is False
         assert await mock_db.applications.count_documents({}) == 1
@@ -134,19 +135,19 @@ class TestSuccessfulPaths:
     async def test_verification_failure_falls_back_after_saving(self, mock_db):
         await _candidate(mock_db, github_username="jane")
         with _verification_down():
-            await resume._run_unified_verification("c1", JOB_ID)
+            await resume_pipeline._run_unified_verification("c1", JOB_ID)
         task = await _task(mock_db)
-        assert task["status"] == "verification_failed" and task["error"] == resume.VERIFICATION_FAILED
+        assert task["status"] == "verification_failed" and task["error"] == resume_pipeline.VERIFICATION_FAILED
         assert task["completed_at"]
         assert (await mock_db.applications.find_one({}))["score_details"]["score_source"] == "unverified"
 
     async def test_verification_failure_without_a_message_is_still_a_failure(self, mock_db):
         await _candidate(mock_db, github_username="jane")
         run = AsyncMock(side_effect=TimeoutError())
-        with patch.object(resume.unified_verification_service, "run_unified_verification", run):
-            await resume._run_unified_verification("c1", JOB_ID)
+        with patch.object(resume_pipeline.unified_verification_service, "run_unified_verification", run):
+            await resume_pipeline._run_unified_verification("c1", JOB_ID)
         task = await _task(mock_db)
-        assert task["status"] == "verification_failed" and task["error"] == resume.VERIFICATION_FAILED
+        assert task["status"] == "verification_failed" and task["error"] == resume_pipeline.VERIFICATION_FAILED
         assert await mock_db.applications.count_documents({}) == 1
 
     @pytest.mark.parametrize("verification", [_verified, _verification_down])
@@ -157,8 +158,8 @@ class TestSuccessfulPaths:
         async def save(*args, **kwargs):
             seen.append((await _task(mock_db))["status"])
 
-        with verification(), patch.object(resume, "_create_application", save):
-            await resume._run_unified_verification("c1", JOB_ID)
+        with verification(), patch.object(resume_pipeline, "_create_application", save):
+            await resume_pipeline._run_unified_verification("c1", JOB_ID)
         assert seen == ["verifying"]
         assert (await _task(mock_db))["status"] in ("done", "verification_failed")
 
@@ -166,9 +167,9 @@ class TestSuccessfulPaths:
 class TestRetry:
     async def test_retry_after_failure_creates_one_application(self, mock_db):
         await _candidate(mock_db)
-        with patch.object(resume, "db", _FailingApplicationWrites(mock_db)):
-            await resume._run_unified_verification("c1", JOB_ID)
-        await resume._run_unified_verification("c1", JOB_ID)
+        with patch.object(resume_pipeline, "db", _FailingApplicationWrites(mock_db)):
+            await resume_pipeline._run_unified_verification("c1", JOB_ID)
+        await resume_pipeline._run_unified_verification("c1", JOB_ID)
         assert (await _task(mock_db))["status"] == "done"
         assert await mock_db.applications.count_documents({"candidate_id": "c1", "job_id": JOB_ID}) == 1
 
@@ -178,7 +179,7 @@ class TestRetry:
             "candidate_id": "c1", "job_id": JOB_ID, "status": "Shortlisted",
             "recruiter_notes": "Strong referral", "score_details": {"jd_match_score": 1.0},
         })
-        await resume._run_unified_verification("c1", JOB_ID)
+        await resume_pipeline._run_unified_verification("c1", JOB_ID)
         assert await mock_db.applications.count_documents({}) == 1
         app = await mock_db.applications.find_one({})
         assert app["status"] == "Shortlisted" and app["recruiter_notes"] == "Strong referral"
@@ -186,7 +187,7 @@ class TestRetry:
 
     async def test_new_application_gets_defaults(self, mock_db):
         await _candidate(mock_db)
-        await resume._run_unified_verification("c1", JOB_ID)
+        await resume_pipeline._run_unified_verification("c1", JOB_ID)
         app = await mock_db.applications.find_one({})
         assert app["status"] == "Under Review" and app["recruiter_notes"] == "" and app["application_date"]
 
@@ -209,9 +210,9 @@ class TestStaleRun:
             return _verified_result()
 
         async def handler(t):
-            await resume._run_unified_verification("c1", JOB_ID, t["task_id"])
+            await resume_pipeline._run_unified_verification("c1", JOB_ID, t["task_id"])
         stale._handler, stale._slots = handler, asyncio.Semaphore(0)
-        with patch.object(resume.unified_verification_service, "run_unified_verification", new=taken_over):
+        with patch.object(resume_pipeline.unified_verification_service, "run_unified_verification", new=taken_over):
             await stale._run(task)
         return stale
 
@@ -239,16 +240,16 @@ class TestStaleRun:
             return _verified_result()
 
         async def handler(t):
-            await resume._run_unified_verification("c1", JOB_ID, t["task_id"])
+            await resume_pipeline._run_unified_verification("c1", JOB_ID, t["task_id"])
         queue._handler, queue._slots = handler, asyncio.Semaphore(0)
-        with patch.object(resume.unified_verification_service, "run_unified_verification", new=removed_meanwhile):
+        with patch.object(resume_pipeline.unified_verification_service, "run_unified_verification", new=removed_meanwhile):
             await queue._run(task)
         assert await mock_db.verification_data.count_documents({}) == 0
         assert await mock_db.applications.count_documents({}) == 0
 
     async def test_outside_the_queue_writes_are_unchanged(self, mock_db):
         await _candidate(mock_db)
-        await resume._run_unified_verification("c1", JOB_ID)
+        await resume_pipeline._run_unified_verification("c1", JOB_ID)
         assert (await _task(mock_db))["status"] == "done"
 
 

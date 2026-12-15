@@ -11,6 +11,7 @@ import pytest
 from bson import ObjectId
 
 from app.routes import resume
+from app.services import resume_pipeline
 from tests.conftest import TEST_USER_UID, create_owned_job
 from tests.test_rbac import _sign_in_as, _user
 
@@ -32,18 +33,18 @@ async def _scoring(required_skills, preferred_skills, parsed, github_v2_data):
 
 @pytest.fixture(autouse=True)
 def _pipeline():
-    with patch.object(resume, "run_unified_skill_scoring", side_effect=_scoring), \
+    with patch.object(resume_pipeline, "run_unified_skill_scoring", side_effect=_scoring), \
          patch("app.services.embedding_service.generate_embedding", return_value=[0.0] * 384), \
-         patch.object(resume.unified_verification_service, "run_unified_verification", AsyncMock(return_value=None)):
+         patch.object(resume_pipeline.unified_verification_service, "run_unified_verification", AsyncMock(return_value=None)):
         yield
 
 
 async def _upload(mock_db, job_id, task_id, parsed):
-    with open(os.path.join(resume.RESUMES_DIR, f"{task_id}.txt"), "w") as f:
+    with open(os.path.join(resume_pipeline.RESUMES_DIR, f"{task_id}.txt"), "w") as f:
         f.write("resume")
     await mock_db.tasks.insert_one({"task_id": task_id, "job_id": job_id, "status": "processing"})
-    with patch.object(resume, "parse_resume", AsyncMock(return_value=copy.deepcopy(parsed))):
-        await resume._parse_and_verify(f"{task_id}.txt", task_id, job_id, TEST_USER_UID)
+    with patch.object(resume_pipeline, "parse_resume", AsyncMock(return_value=copy.deepcopy(parsed))):
+        await resume_pipeline._parse_and_verify(f"{task_id}.txt", task_id, job_id, TEST_USER_UID)
     return (await mock_db.tasks.find_one({"task_id": task_id}))["resolved_candidate_id"]
 
 
@@ -72,7 +73,7 @@ async def test_earlier_job_keeps_its_resume_and_scores(client, mock_db):
     assert (await mock_db.candidates.find_one({"candidate_id": cid}))["parsed"]["skills"] == "Rust, Embedded C"
 
     # A Verify run rescores every application on its own resume
-    await resume.process_verify_task({"task_id": "v1", "resolved_candidate_id": cid, "job_id": job_a})
+    await resume_pipeline.process_verify_task({"task_id": "v1", "resolved_candidate_id": cid, "job_id": job_a})
     assert (await _row(client, job_a))["jd_match_score"] == 90.0
     assert (await _row(client, job_b))["jd_match_score"] == 10.0
 
@@ -158,15 +159,15 @@ async def test_recovered_task_keeps_its_own_upload(client, mock_db):
     job_a = await create_owned_job(mock_db, job_title="A")
     job_b = await create_owned_job(mock_db, job_title="B")
     await client.get("/api/org")
-    with open(os.path.join(resume.RESUMES_DIR, "t1.txt"), "w") as f:
+    with open(os.path.join(resume_pipeline.RESUMES_DIR, "t1.txt"), "w") as f:
         f.write("resume")
     await mock_db.tasks.insert_one({"task_id": "t1", "job_id": job_a, "status": "processing"})
     org_id = (await mock_db.users.find_one({"uid": TEST_USER_UID}))["org_id"]
-    with patch.object(resume, "parse_resume", AsyncMock(return_value=copy.deepcopy(FIRST))):
-        cid = await resume._parse_and_store("t1.txt", "t1", TEST_USER_UID, org_id)  # then the worker stops
+    with patch.object(resume_pipeline, "parse_resume", AsyncMock(return_value=copy.deepcopy(FIRST))):
+        cid = await resume_pipeline._parse_and_store("t1.txt", "t1", TEST_USER_UID, org_id)  # then the worker stops
     assert await _upload(mock_db, job_b, "t2", SECOND) == cid
 
-    await resume.process_resume_task({"task_id": "t1", "job_id": job_a, "filename": "t1.txt",
+    await resume_pipeline.process_resume_task({"task_id": "t1", "job_id": job_a, "filename": "t1.txt",
                                       "owner_uid": TEST_USER_UID, "resolved_candidate_id": cid})
     a = await _row(client, job_a)
     assert a["skills"] == ["Python", "FastAPI"] and a["jd_match_score"] == 90.0
@@ -178,7 +179,7 @@ async def test_recovered_old_task_without_a_copy_keeps_the_applications_resume(c
     _, job_a, _, cid = await _two_jobs(client, mock_db)
     # A task from before uploads kept their resume, recovered after job B's upload
     await mock_db.tasks.insert_one({"task_id": "old", "job_id": job_a, "status": "parsed", "resolved_candidate_id": cid})
-    await resume.process_resume_task({"task_id": "old", "job_id": job_a, "filename": "old.txt",
+    await resume_pipeline.process_resume_task({"task_id": "old", "job_id": job_a, "filename": "old.txt",
                                       "owner_uid": TEST_USER_UID, "resolved_candidate_id": cid})
     assert (await mock_db.applications.find_one({"job_id": job_a}))["resume"]["parsed"]["skills"] == "Python, FastAPI"
 
@@ -197,7 +198,7 @@ def _fake_verification(mock_db, credibility):
         result.matchScore.overallCredibility = doc["matchScore"]["overallCredibility"]
         result.to_mongo_dict.return_value = dict(doc)
         return result
-    return patch.object(resume.unified_verification_service, "run_unified_verification", side_effect=run)
+    return patch.object(resume_pipeline.unified_verification_service, "run_unified_verification", side_effect=run)
 
 
 async def test_verify_from_one_job_leaves_other_resume_versions_alone(client, mock_db):
@@ -211,7 +212,7 @@ async def test_verify_from_one_job_leaves_other_resume_versions_alone(client, mo
 
         # Verify started from job A checks A's resume and rescores only A
         credibility["jane-first"] = 95
-        await resume.process_verify_task({"task_id": "v1", "resolved_candidate_id": cid, "job_id": job_a})
+        await resume_pipeline.process_verify_task({"task_id": "v1", "resolved_candidate_id": cid, "job_id": job_a})
     a, b = await _row(client, job_a), await _row(client, job_b)
     assert (a["verification_score"], a["verification_status"]["checked"]) == (95, "jane-first")
     assert (b["verification_score"], b["verification_status"]["checked"]) == (40, "jane-second")
@@ -236,7 +237,7 @@ async def test_versioned_application_never_shows_a_result_from_before_versions(c
     app = await mock_db.applications.find_one({"job_id": job_a})
     person = await mock_db.candidates.find_one({"candidate_id": cid})
     assert await app_resume.verification(cid, app_resume.overlay(person, app)) is None
-    assert await resume._current_verification(cid, app_resume.overlay(person, app)) is None
+    assert await resume_pipeline._current_verification(cid, app_resume.overlay(person, app)) is None
 
 
 async def test_application_from_before_copies_still_reads_a_result_from_before_versions(client, mock_db):

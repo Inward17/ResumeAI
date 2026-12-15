@@ -8,6 +8,7 @@ import pytest
 
 from tests.conftest import create_owned_job
 from tests.test_candidate_deletion import add_candidate
+from app.services import job_deletion
 
 
 def _sign_in_as(user):
@@ -34,7 +35,8 @@ async def _add_member(db, org_id, uid, role="member"):
 @pytest.fixture()
 def resumes_dir():
     from app.routes import resume
-    return resume.RESUMES_DIR
+    from app.services import resume_pipeline
+    return resume_pipeline.RESUMES_DIR
 
 
 class TestExport:
@@ -229,7 +231,7 @@ class TestWorkspaceDeletion:
         job_id = await create_owned_job(mock_db, org_id=org_id)
         await add_candidate(mock_db, job_id, "c1", org_id=org_id)
         refused = []
-        real_erase = job_routes.erase_job_data
+        real_erase = job_deletion.erase_job_data
 
         async def erase_job_racing(job):
             try:
@@ -237,7 +239,7 @@ class TestWorkspaceDeletion:
             except HTTPException as e:
                 refused.append(e.status_code)
             return await real_erase(job)
-        monkeypatch.setattr(job_routes, "erase_job_data", erase_job_racing)
+        monkeypatch.setattr(job_deletion, "erase_job_data", erase_job_racing)
         assert (await client.request("DELETE", "/api/org", json={"confirm": name})).status_code == 200
         assert refused and refused[0] in (404, 409)
 
@@ -304,7 +306,7 @@ class TestDeletingMarker:
         jobs = [await create_owned_job(mock_db, org_id=org_id, job_title=t) for t in ("A", "B")]
         await add_candidate(mock_db, jobs[0], "c1", org_id=org_id, files_dir=resumes_dir)
         await add_candidate(mock_db, jobs[1], "c2", org_id=org_id, files_dir=resumes_dir)
-        real = job_routes.erase_job_data
+        real = job_deletion.erase_job_data
         calls = []
 
         async def crash_on_second(job):
@@ -312,14 +314,14 @@ class TestDeletingMarker:
             if len(calls) == 2:
                 raise RuntimeError("worker died")
             return await real(job)
-        monkeypatch.setattr(job_routes, "erase_job_data", crash_on_second)
+        monkeypatch.setattr(job_deletion, "erase_job_data", crash_on_second)
         with pytest.raises(RuntimeError):
             await client.request("DELETE", "/api/org", json={"confirm": name})
         org = await mock_db.orgs.find_one({"_id": ObjectId(org_id)})
         assert org and org.get("deleting")  # not reported as deleted; writes stay blocked
         assert (await client.post("/api/org/api-keys", json={"name": "ATS"})).status_code == 409
 
-        monkeypatch.setattr(job_routes, "erase_job_data", real)
+        monkeypatch.setattr(job_deletion, "erase_job_data", real)
         r = await client.request("DELETE", "/api/org", json={"confirm": name})
         assert r.status_code == 200, r.text
         assert await mock_db.orgs.count_documents({}) == 0 and await mock_db.jobs.count_documents({}) == 0

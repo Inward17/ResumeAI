@@ -44,7 +44,7 @@ TASK_HEARTBEAT_SECONDS = int(os.getenv("TASK_HEARTBEAT_SECONDS", "30"))
 TASK_MAX_ATTEMPTS = int(os.getenv("TASK_MAX_ATTEMPTS", "3"))
 TASK_POLL_SECONDS = float(os.getenv("TASK_POLL_SECONDS", "2"))
 
-# Statuses written while a task is being worked on (see app/routes/resume.py).
+# Statuses written while a task is being worked on (see app/services/resume_pipeline.py).
 IN_PROGRESS_STATUSES = ["processing", "parsed", "verifying"]
 TERMINAL_STATUSES = ["done", "failed", "verification_failed"]
 # Verify / Retry runs (type "verify") carry their job_id so job and candidate cleanup removes

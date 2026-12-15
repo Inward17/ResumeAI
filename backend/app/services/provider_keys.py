@@ -7,7 +7,7 @@ provider asks ``key_for(provider)``, which returns the key of the workspace
 doing the work, or the server's env var when the workspace has none.
 
 The workspace is set per request (dependency in app.main) and per resume
-task (app.routes.resume.process_resume_task) with ``use_org``. It lives in a
+task (app.services.resume_pipeline.process_resume_task) with ``use_org``. It lives in a
 ContextVar, so it follows the work into asyncio.create_task and to_thread
 and never leaks between concurrent requests.
 """

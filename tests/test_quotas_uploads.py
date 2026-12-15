@@ -171,10 +171,10 @@ async def _queued_task(mock_db, tmp_path, name="t1_resume.txt", content=b"Jane D
 
 class TestParseStep:
     async def test_provider_error_text_not_stored_and_file_deleted(self, mock_db, tmp_path):
-        from app.routes.resume import process_resume_task
+        from app.services.resume_pipeline import process_resume_task
         task = await _queued_task(mock_db, tmp_path)
         boom = RuntimeError("429 from https://internal-host.example/v1?key=abc")
-        with patch("app.routes.resume.parse_resume", new=AsyncMock(side_effect=boom)):
+        with patch("app.services.resume_pipeline.parse_resume", new=AsyncMock(side_effect=boom)):
             await process_resume_task(task)
         doc = await mock_db.tasks.find_one({"task_id": "t1"})
         assert doc["status"] == "failed"
@@ -183,7 +183,7 @@ class TestParseStep:
         assert not (tmp_path / task["filename"]).exists()
 
     async def test_extraction_timeout_fails_task(self, mock_db, tmp_path):
-        from app.routes.resume import process_resume_task
+        from app.services.resume_pipeline import process_resume_task
         task = await _queued_task(mock_db, tmp_path)
 
         def slow_read(*_):
@@ -193,19 +193,19 @@ class TestParseStep:
             return Extracted(["text"])
 
         with patch("app.utils.file_utils.extract_document", side_effect=slow_read), \
-             patch("app.routes.resume.TEXT_EXTRACT_TIMEOUT_SECONDS", 0.05),              patch("app.services.cover_letter_service.TEXT_EXTRACT_TIMEOUT_SECONDS", 0.05), \
-             patch("app.routes.resume.parse_resume", new=AsyncMock()) as parse:
+             patch("app.services.resume_pipeline.TEXT_EXTRACT_TIMEOUT_SECONDS", 0.05),              patch("app.services.cover_letter_service.TEXT_EXTRACT_TIMEOUT_SECONDS", 0.05), \
+             patch("app.services.resume_pipeline.parse_resume", new=AsyncMock()) as parse:
             await process_resume_task(task)
         doc = await mock_db.tasks.find_one({"task_id": "t1"})
         assert doc["status"] == "failed" and "too long" in doc["error"]
         parse.assert_not_called()
 
     async def test_file_deleted_after_candidate_stored(self, mock_db, tmp_path, sample_parsed_resume):
-        from app.routes.resume import process_resume_task
+        from app.services.resume_pipeline import process_resume_task
         task = await _queued_task(mock_db, tmp_path)
-        with patch("app.routes.resume.parse_resume", new=AsyncMock(return_value=sample_parsed_resume)), \
+        with patch("app.services.resume_pipeline.parse_resume", new=AsyncMock(return_value=sample_parsed_resume)), \
              patch("app.services.embedding_service.generate_embedding", return_value=[0.0] * 384), \
-             patch("app.routes.resume._run_unified_verification", new=AsyncMock()) as verify:
+             patch("app.services.resume_pipeline._run_unified_verification", new=AsyncMock()) as verify:
             await process_resume_task(task)
         assert await mock_db.candidates.count_documents({"candidate_id": "t1"}) == 1
         assert not (tmp_path / task["filename"]).exists()
@@ -213,12 +213,12 @@ class TestParseStep:
 
     async def test_retry_after_parse_skips_parsing(self, mock_db, tmp_path):
         """A task re-queued after a crash during verification has no file left; it goes straight to verification."""
-        from app.routes.resume import process_resume_task
+        from app.services.resume_pipeline import process_resume_task
         task = {"task_id": "t1", "job_id": "j1", "owner_uid": "u", "filename": "gone.pdf",
                 "status": "processing", "resolved_candidate_id": "c-existing"}
         await mock_db.tasks.insert_one(dict(task))
-        with patch("app.routes.resume.parse_resume", new=AsyncMock()) as parse, \
-             patch("app.routes.resume._run_unified_verification", new=AsyncMock()) as verify:
+        with patch("app.services.resume_pipeline.parse_resume", new=AsyncMock()) as parse, \
+             patch("app.services.resume_pipeline._run_unified_verification", new=AsyncMock()) as verify:
             await process_resume_task(task)
         parse.assert_not_called()
         verify.assert_awaited_once_with("c-existing", "j1", "t1", resume=None)  # no stored upload copy

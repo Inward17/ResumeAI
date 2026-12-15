@@ -58,7 +58,8 @@ async def add(db, job_id, cid, org_id, status="Rejected", since=LONG_AGO, files_
 @pytest.fixture()
 def resumes_dir():
     from app.routes import resume
-    return resume.RESUMES_DIR
+    from app.services import resume_pipeline
+    return resume_pipeline.RESUMES_DIR
 
 
 class TestPolicySelection:

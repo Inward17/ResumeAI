@@ -190,6 +190,7 @@ class TestKeyResolution:
 
     async def test_resume_task_runs_with_its_workspace_keys(self, mock_db):
         from app.routes import resume
+        from app.services import resume_pipeline
         from app.services import provider_keys
         job_id = str((await mock_db.jobs.insert_one({"job_title": "x", "org_id": "o1"})).inserted_id)
         await mock_db.provider_keys.insert_one({"org_id": "o1", "provider": "gemini",
@@ -204,7 +205,7 @@ class TestKeyResolution:
         with patch.object(resume.cover_letter_service, "prepare_upload", prepare), \
                 patch.object(resume.cover_letter_service, "after_resume", AsyncMock()):
             import asyncio
-            await asyncio.create_task(resume.process_resume_task({"job_id": job_id, "filename": "f.pdf", "task_id": "t1"}))
+            await asyncio.create_task(resume_pipeline.process_resume_task({"job_id": job_id, "filename": "f.pdf", "task_id": "t1"}))
         assert seen["gemini"] == WS_KEY
 
     async def test_no_provider_check_puts_a_key_in_the_url(self, provider_http, calls):
