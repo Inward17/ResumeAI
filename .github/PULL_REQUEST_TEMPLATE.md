@@ -14,6 +14,7 @@ Fixes #
 
 ## Checklist
 
+- [ ] Title reads as a release-note line; one label and the release milestone set ([RELEASING.md](../docs/RELEASING.md))
 - [ ] No secrets, real `.env` values or real candidate data in the diff
 - [ ] Follows [AGENTS.md](../AGENTS.md) and [SECURITY.md](../SECURITY.md)
 - [ ] New modules using `app.database.db` are added to `_patch_db` in `tests/conftest.py`

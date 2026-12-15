@@ -1,6 +1,6 @@
 # Backend analysis
 
-> **Review record (28 Oct 2026).** Findings describe the code at that date. Since then: the legacy root scripts (`server.py`, `resume_parser.py`, `extra/test.py`, `check_db.py`, `test_tasks.py`, `profile_github.py`, the root `test_*.py` files) were deleted, `requirements.txt` was converted to UTF-8, LinkedIn verification moved to Firecrawl with Apify as fallback, and jobs became shared per workspace. Fix status is tracked in [BUGS_FOUND_2026-10-28.md](BUGS_FOUND_2026-10-28.md); the current design is in [ARCHITECTURE.md](ARCHITECTURE.md).
+> **Review record (28 Oct 2026).** Findings describe the code at that date. Since then: the legacy root scripts (`server.py`, `resume_parser.py`, `extra/test.py`, `check_db.py`, `test_tasks.py`, `profile_github.py`, the root `test_*.py` files) were deleted, `requirements.txt` was converted to UTF-8, LinkedIn verification moved to Firecrawl with Apify as fallback, and jobs became shared per workspace. Fix status is tracked in [BUGS_FOUND_2026-10-28.md](BUGS_FOUND_2026-10-28.md); the current design is in [ARCHITECTURE.md](../ARCHITECTURE.md).
 
 Scope: everything under `backend/app` (~10.6k lines), plus the legacy files beside it.
 

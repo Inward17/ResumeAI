@@ -8,6 +8,7 @@ import pytest
 
 from tests.conftest import create_owned_job
 from tests.test_rbac import _sign_in_as, _user, _workspace
+from app.services import candidate_removal
 
 
 def url(job_id, cid):
@@ -46,7 +47,9 @@ async def leftovers(db, job_id, cid):
 @pytest.fixture()
 def resumes_dir():
     from app.routes import resume
-    return resume.RESUMES_DIR  # the temp dir conftest points uploads at
+    from app.services import resume_pipeline
+    from app.services import candidate_removal
+    return resume_pipeline.RESUMES_DIR  # the temp dir conftest points uploads at
 
 
 class TestAccess:
@@ -156,7 +159,7 @@ class TestRefused:
         """A candidate's pick claims its link between the first look and closing the links."""
         from app.routes import resume
         await add_candidate(mock_db, owned_job_id, "c1")
-        real, calls = resume._upcoming_interview, []
+        real, calls = candidate_removal.upcoming_interview, []
 
         async def racing(job_id, cid):
             calls.append(1)
@@ -166,11 +169,11 @@ class TestRefused:
                 return None
             return await real(job_id, cid)
 
-        resume._upcoming_interview = racing
+        candidate_removal.upcoming_interview = racing
         try:
             assert (await client.delete(url(owned_job_id, "c1"))).status_code == 409
         finally:
-            resume._upcoming_interview = real
+            candidate_removal.upcoming_interview = real
         assert (await leftovers(mock_db, owned_job_id, "c1"))["applications"] == 1
 
     @pytest.mark.parametrize("status", ["queued", "processing", "parsed", "verifying"])

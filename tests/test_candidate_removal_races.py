@@ -11,12 +11,14 @@ from tests.conftest import create_owned_job
 from tests.test_candidate_deletion import add_candidate, leftovers, url
 from tests.test_scheduling import at, book_body, next_monday, setup, z  # noqa: F401 (fixture)
 from tests.test_user_connections import _env, fake  # noqa: F401 (fixtures)
+from app.services import candidate_removal, resume_pipeline
 
 
 @pytest.fixture()
 def resumes_dir():
     from app.routes import resume
-    return resume.RESUMES_DIR
+    from app.services import resume_pipeline
+    return resume_pipeline.RESUMES_DIR
 
 
 def _during(monkeypatch, module, name, action):
@@ -52,7 +54,7 @@ class TestBooking:
     async def test_booking_refused_while_removal_runs(self, client, setup, fake, mock_db, monkeypatch):
         """A booking arriving mid-removal never creates an interview or calendar event."""
         from app.routes import resume
-        seen = _during(monkeypatch, resume, "_upcoming_interview",
+        seen = _during(monkeypatch, candidate_removal, "upcoming_interview",
                        lambda: client.post(setup["base"], json=book_body(at(next_monday(), 14))))
         assert (await client.delete(url(setup["job_id"], "cand-1"))).status_code == 200
         assert seen[0].status_code == 404
@@ -206,7 +208,7 @@ class TestFencing:
             taken["token"] = await (erasure.start_booking(owned_job_id, "c1") if by == "booking"
                                     else erasure.start_removal(owned_job_id, "c1", "other"))
 
-        _during(monkeypatch, resume, "_upcoming_interview", take_over)
+        _during(monkeypatch, candidate_removal, "upcoming_interview", take_over)
         resp = await client.delete(url(owned_job_id, "c1"))
         assert resp.status_code == 409 and "stopped" in resp.json()["detail"]
         assert (await leftovers(mock_db, owned_job_id, "c1"))["applications"] == 1
@@ -243,9 +245,9 @@ class TestScreeningElsewhere:
                 await mock_db.verification_data.insert_one({"candidateId": "c1", "matchScore": {}})
                 return None
 
-        monkeypatch.setattr(resume, "unified_verification_service", Verifier())
+        monkeypatch.setattr(resume_pipeline, "unified_verification_service", Verifier())
         await mock_db.candidates.update_one({"candidate_id": "c1"}, {"$set": {"github_username": "octocat"}})
-        await resume._run_unified_verification("c1", other, "t2")
+        await resume_pipeline._run_unified_verification("c1", other, "t2")
         assert await mock_db.applications.count_documents({"candidate_id": "c1"}) == 0
         assert await mock_db.candidates.count_documents({}) == 0
         assert await mock_db.verification_data.count_documents({}) == 0
@@ -254,8 +256,8 @@ class TestScreeningElsewhere:
 
     async def test_create_application_refuses_a_purged_candidate(self, mock_db, owned_job_id):
         from app.routes import resume
-        with pytest.raises(resume.CandidateRemoved):
-            await resume._create_application("gone", owned_job_id)
+        with pytest.raises(resume_pipeline.CandidateRemoved):
+            await resume_pipeline._create_application("gone", owned_job_id)
         assert await mock_db.applications.count_documents({}) == 0
 
 

@@ -9,7 +9,12 @@ import { DEFAULT_PREFERENCES, loadPreferences, savePreferences } from '../lib/pr
 import { Card, CardHeader, PageContainer, PageHeader, Button } from './common';
 import ActivitySettings from './ActivitySettings';
 import { usePermissions } from '../lib/permissions';
-import { TeamSettings, AiSettings, IntegrationsSettings, ApiKeysSettings, UsageSettings, RetentionSettings } from './WorkspaceSettings';
+import { TeamSettings } from './settings/TeamSettings';
+import { AiSettings } from './settings/AiSettings';
+import { IntegrationsSettings } from './settings/IntegrationsSettings';
+import { ApiKeysSettings } from './settings/ApiKeysSettings';
+import { UsageSettings } from './settings/UsageSettings';
+import { RetentionSettings } from './settings/RetentionSettings';
 import ObservabilitySettings from './ObservabilitySettings';
 import { getObservabilityConfig } from '../services/orgService';
 

@@ -81,9 +81,9 @@ class TestFullPipelineFlow:
 
         # The worker handler runs the full pipeline with the task's data
         with patch(
-            "app.routes.resume._parse_and_verify", new_callable=AsyncMock
+            "app.services.resume_pipeline._parse_and_verify", new_callable=AsyncMock
         ) as mock_pipeline:
-            from app.routes.resume import process_resume_task
+            from app.services.resume_pipeline import process_resume_task
             await process_resume_task(task)
             mock_pipeline.assert_called_once_with(
                 task["filename"], candidate_id, job_id, "test-user", path=ANY, extracted=ANY
@@ -458,7 +458,7 @@ class TestResumeRoutesRegression:
 
     def test_compute_skill_matches_exact_skills(self):
         """Legacy compute_skill_matches: exact match in skills → score 10."""
-        from app.routes.resume import compute_skill_matches
+        from app.services.resume_pipeline import compute_skill_matches
 
         parsed = {"skills": "Python, React, Docker", "experience": [], "projects": []}
         results = compute_skill_matches(["Python"], parsed)
@@ -470,7 +470,7 @@ class TestResumeRoutesRegression:
 
     def test_compute_skill_matches_experience(self):
         """Exact match in experience → score 7."""
-        from app.routes.resume import compute_skill_matches
+        from app.services.resume_pipeline import compute_skill_matches
 
         parsed = {
             "skills": "",
@@ -483,7 +483,7 @@ class TestResumeRoutesRegression:
 
     def test_compute_skill_matches_projects(self):
         """Exact match in projects → score 6."""
-        from app.routes.resume import compute_skill_matches
+        from app.services.resume_pipeline import compute_skill_matches
 
         parsed = {
             "skills": "",
@@ -496,7 +496,7 @@ class TestResumeRoutesRegression:
 
     def test_compute_skill_matches_not_found(self):
         """Skills not in resume → score 0."""
-        from app.routes.resume import compute_skill_matches
+        from app.services.resume_pipeline import compute_skill_matches
 
         parsed = {"skills": "Python", "experience": [], "projects": []}
         results = compute_skill_matches(["Rust"], parsed)
@@ -505,7 +505,7 @@ class TestResumeRoutesRegression:
 
     def test_compute_skill_matches_skills_list_format(self):
         """Skills as list (not string) must work."""
-        from app.routes.resume import compute_skill_matches
+        from app.services.resume_pipeline import compute_skill_matches
 
         parsed = {"skills": ["Python", "React"], "experience": [], "projects": []}
         results = compute_skill_matches(["Python"], parsed)
@@ -513,7 +513,7 @@ class TestResumeRoutesRegression:
 
     def test_compute_skill_matches_none_fields(self):
         """None values in parsed data must not crash."""
-        from app.routes.resume import compute_skill_matches
+        from app.services.resume_pipeline import compute_skill_matches
 
         parsed = {"skills": None, "experience": None, "projects": None}
         results = compute_skill_matches(["Python"], parsed)
@@ -941,7 +941,7 @@ class TestDataIntegrity:
 
     async def test_create_application_with_full_verification(self, mock_db):
         """_create_application must compute all score fields correctly."""
-        from app.routes.resume import _create_application
+        from app.services.resume_pipeline import _create_application
 
         candidate_id = "integrity-cand"
         job_id = "a" * 24
@@ -978,7 +978,7 @@ class TestDataIntegrity:
         }
 
         with patch("app.routes.resume.db", mock_db), \
-             patch("app.routes.resume.run_unified_skill_scoring",
+             patch("app.services.resume_pipeline.run_unified_skill_scoring",
                    new_callable=AsyncMock, return_value=mock_scoring):
             await _create_application(candidate_id, job_id)
 
@@ -995,7 +995,7 @@ class TestDataIntegrity:
 
     async def test_application_stores_skill_matches(self, mock_db):
         """Skill matches computed by unified pipeline must be stored in application."""
-        from app.routes.resume import _create_application
+        from app.services.resume_pipeline import _create_application
 
         candidate_id = "skill-store-cand"
         job_id = "b" * 24
@@ -1019,7 +1019,7 @@ class TestDataIntegrity:
         }
 
         with patch("app.routes.resume.db", mock_db), \
-             patch("app.routes.resume.run_unified_skill_scoring",
+             patch("app.services.resume_pipeline.run_unified_skill_scoring",
                    new_callable=AsyncMock, return_value=mock_scoring):
             await _create_application(candidate_id, job_id)
 
@@ -1102,7 +1102,7 @@ class TestEdgeCasesAndFailures:
 
     def test_extract_github_username_edge_cases(self):
         """GitHub username extraction must handle all edge cases."""
-        from app.routes.resume import extract_github_username
+        from app.services.resume_pipeline import extract_github_username
 
         assert extract_github_username(None) is None
         assert extract_github_username("") is None
@@ -1112,7 +1112,7 @@ class TestEdgeCasesAndFailures:
 
     def test_extract_linkedin_url_edge_cases(self):
         """LinkedIn URL extraction must handle all formats."""
-        from app.routes.resume import extract_linkedin_url
+        from app.services.resume_pipeline import extract_linkedin_url
 
         assert extract_linkedin_url(None) is None
         assert extract_linkedin_url("") is None
@@ -1133,7 +1133,7 @@ class TestEdgeCasesAndFailures:
 
     def test_compute_skill_matches_empty_resume(self):
         """Skill matching against completely empty resume must not crash."""
-        from app.routes.resume import compute_skill_matches
+        from app.services.resume_pipeline import compute_skill_matches
 
         parsed = {}
         results = compute_skill_matches(["Python", "React"], parsed)
@@ -1142,7 +1142,7 @@ class TestEdgeCasesAndFailures:
 
     def test_compute_skill_matches_empty_skills_list(self):
         """Empty required skills list must return empty results."""
-        from app.routes.resume import compute_skill_matches
+        from app.services.resume_pipeline import compute_skill_matches
 
         results = compute_skill_matches([], {"skills": "Python"})
         assert results == []

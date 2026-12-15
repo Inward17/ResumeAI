@@ -4,6 +4,8 @@ import os
 from scripts.purge_orphan_candidates import purge_orphans
 from tests.conftest import create_owned_job
 from tests.test_candidate_deletion import add_candidate, resumes_dir  # noqa: F401 (fixture)
+from app.services import candidate_removal
+from app.services import job_deletion
 
 
 async def _org(client, mock_db):
@@ -72,6 +74,7 @@ async def test_verify_run_finishing_after_job_delete_leaves_no_results(client, m
     the results it saves afterwards are removed, not left behind without a candidate."""
     from unittest.mock import AsyncMock, MagicMock, patch
     from app.routes import resume
+    from app.services import resume_pipeline
     from tests.test_verification_reliability import _applied, _url
 
     await client.get("/api/org")
@@ -89,9 +92,9 @@ async def test_verify_run_finishing_after_job_delete_leaves_no_results(client, m
         await mock_db.verification_data.update_one({"candidateId": "cand-1"}, {"$set": {"matchScore": {}}}, upsert=True)
         return model
 
-    with patch.object(resume.unified_verification_service, "run_unified_verification", AsyncMock(side_effect=slow_provider)), \
-         patch.object(resume.provider_keys, "use_org", AsyncMock()):
-        await resume.process_verify_task(task)
+    with patch.object(resume_pipeline.unified_verification_service, "run_unified_verification", AsyncMock(side_effect=slow_provider)), \
+         patch.object(resume_pipeline.provider_keys, "use_org", AsyncMock()):
+        await resume_pipeline.process_verify_task(task)
     assert await mock_db.verification_data.count_documents({}) == 0
     assert await mock_db.candidates.count_documents({}) == 0
 
@@ -106,7 +109,7 @@ async def test_interrupted_job_delete_is_finished_by_a_retry(client, mock_db, re
     for cid in ("c1", "c2"):
         await add_candidate(mock_db, job, cid, org_id=org_id, files_dir=resumes_dir)
 
-    real = job_routes.purge_unused_candidate
+    real = candidate_removal.purge_unused_candidate
     calls = []
 
     async def fail_once(*args, **kwargs):
@@ -115,7 +118,7 @@ async def test_interrupted_job_delete_is_finished_by_a_retry(client, mock_db, re
             raise RuntimeError("database went away")
         return await real(*args, **kwargs)
 
-    with patch.object(job_routes, "purge_unused_candidate", fail_once):
+    with patch.object(job_deletion, "purge_unused_candidate", fail_once):
         try:
             failed = (await client.delete(f"/api/jobs/{job}")).status_code
         except RuntimeError:
@@ -149,7 +152,7 @@ async def test_script_finishes_unfinished_job_deletions(client, mock_db):
     job = await create_owned_job(mock_db, org_id=org_id)
     await add_candidate(mock_db, job, "c1", org_id=org_id)
     # A deletion that stopped right after the job document went
-    await job_routes.start_job_cleanup(job, {"org_id": org_id, "job_title": "x"})
+    await job_deletion.start_job_cleanup(job, {"org_id": org_id, "job_title": "x"})
     await mock_db.jobs.delete_many({})
 
     lines = []
@@ -171,7 +174,7 @@ async def test_workspace_deletion_finishes_unfinished_job_deletions(client, mock
     await add_candidate(mock_db, gone, "c1", org_id=org_id, files_dir=resumes_dir)
     await add_candidate(mock_db, kept, "c2", org_id=org_id, files_dir=resumes_dir)
     # Stopped right after the job record went: c1's application and files are still there
-    await job_routes.start_job_cleanup(gone, {"org_id": org_id, "job_title": "x"})
+    await job_deletion.start_job_cleanup(gone, {"org_id": org_id, "job_title": "x"})
     await mock_db.jobs.delete_one({"_id": __import__("bson").ObjectId(gone)})
 
     r = await client.request("DELETE", "/api/org", json={"confirm": name})

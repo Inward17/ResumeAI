@@ -19,8 +19,6 @@ Applications created before it existed fall back to their timestamps, and the re
 says the data is partial.
 """
 import asyncio
-import csv
-import io
 import math
 import os
 import statistics
@@ -36,11 +34,11 @@ from fastapi.responses import Response
 from app.auth import AuthUser, get_current_user
 from app.database import db
 from app.org import access, job_filter, membership, reject_api_key
-from app.routes.job_routes import SHORTLISTED_STATUSES
-from app.routes.resume import normalize_status
+from app.services.candidate_status import SHORTLISTED_STATUSES, normalize_status
 from app.services import audit, blind
 from app.services.quota import usage_today
 from app.services.task_queue import UPLOADS_ONLY
+from app.utils.csv_export import to_csv
 
 router = APIRouter(prefix="/reports", tags=["reports"])
 
@@ -573,28 +571,6 @@ async def build_report(user, job_id: Optional[str], start: Optional[date], end: 
 
 
 # ── CSV ─────────────────────────────────────────────────────────────────
-
-def safe_cell(value) -> str:
-    """CSV cell text; text starting with = + - @ (or tab / CR) gets a leading quote so spreadsheets don't run it."""
-    if value is None:
-        return ""
-    if isinstance(value, datetime):
-        return value.isoformat()
-    if isinstance(value, bool):
-        return "yes" if value else "no"
-    if isinstance(value, (int, float)):
-        return str(value)
-    text = str(value)
-    return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text
-
-
-def to_csv(header: list, rows: list) -> str:
-    buf = io.StringIO()
-    writer = csv.writer(buf)
-    writer.writerow(header)
-    for row in rows:
-        writer.writerow([safe_cell(v) for v in row])
-    return buf.getvalue()
 
 
 def export_rows(report: dict, kind: str) -> tuple[list, list]:
