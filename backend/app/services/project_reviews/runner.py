@@ -141,6 +141,8 @@ async def run_review(candidate_id: str, job: dict, retry: bool = False, org_id: 
     except Exception:
         if await _claim_lost():
             return
+        if run:
+            raise
         logger.warning("Project review run failed for candidate %s", candidate_id, exc_info=True)
         await db.candidates.update_one(
             _candidate_filter(candidate_id, run_id, claim_id),
@@ -150,13 +152,22 @@ async def run_review(candidate_id: str, job: dict, retry: bool = False, org_id: 
 
 async def _fail_and_settle(task: dict, error_msg: str) -> None:
     """Finalize candidate state and refund reserved quota once when a queued review fails terminally."""
+    if await _claim_lost():
+        return
     task_id = task["task_id"]
     candidate_id = task.get("resolved_candidate_id")
     run_id = task.get("run_id")
+    claim_id = task.get("claim_id")
     org_id = task.get("org_id")
     if candidate_id:
+        flt = {**_candidate_filter(candidate_id, run_id), "project_review.status": "running"}
+        if claim_id:
+            flt["$or"] = [
+                {"project_review.claim_id": claim_id},
+                {"project_review.claim_id": {"$exists": False}},
+            ]
         await db.candidates.update_one(
-            {**_candidate_filter(candidate_id, run_id), "project_review.status": "running"},
+            flt,
             {"$set": {"project_review.status": "failed", "project_review.error": error_msg}},
         )
     if org_id:

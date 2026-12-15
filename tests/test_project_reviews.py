@@ -529,6 +529,43 @@ class TestEndpoints:
         assert state["status"] == "failed"
         assert (await mock_db.usage_quotas.find_one({"kind": "ai_call"}))["count"] == 0
 
+    async def test_in_job_failure_under_queue_finalizes_and_refunds_quota(
+        self, client, mock_db, owned_job_id, firecrawl
+    ):
+        from app.services import app_resume
+        from app.services.project_reviews import runner as prr
+        from app.services.resume_pipeline import process_resume_task
+        from app.services.task_queue import TaskQueue
+
+        await _setup(mock_db, owned_job_id)
+        assert (await client.post(_url(owned_job_id))).status_code == 202
+        assert (await mock_db.usage_quotas.find_one({"kind": "ai_call"}))["count"] == 2
+
+        q = TaskQueue()
+        with patch.object(app_resume, "in_job", side_effect=RuntimeError("in_job failed")):
+            q.start(process_resume_task, concurrency=1)
+            for _ in range(100):
+                t = await mock_db.tasks.find_one({"type": "project_review", "resolved_candidate_id": CID})
+                if t and t.get("status") == "failed":
+                    break
+                await asyncio.sleep(0.02)
+            await q.stop()
+
+        t = await mock_db.tasks.find_one({"type": "project_review", "resolved_candidate_id": CID})
+        assert t["status"] == "failed"
+        state = (await mock_db.candidates.find_one({"candidate_id": CID}))["project_review"]
+        assert state["status"] == "failed"
+        assert (await mock_db.usage_quotas.find_one({"kind": "ai_call"}))["count"] == 0
+
+        # _fail_and_settle must not overwrite a newer worker's claim_id
+        await mock_db.candidates.update_one(
+            {"candidate_id": CID},
+            {"$set": {"project_review.status": "running", "project_review.claim_id": "new-claim"}},
+        )
+        with patch.object(prr, "_claim_lost", new=AsyncMock(return_value=False)):
+            await prr._fail_and_settle({**t, "claim_id": "old-claim"}, "stale")
+        assert (await mock_db.candidates.find_one({"candidate_id": CID}))["project_review"]["status"] == "running"
+
     async def test_atomic_fencing_blocks_write_after_claim_change_between_check_and_write(
         self, client, mock_db, owned_job_id, firecrawl
     ):
