@@ -69,7 +69,6 @@ async def lifespan(app: FastAPI):
         yield
     if retention_task:
         retention_task.cancel()
-    await project_review_routes.stop_reviews()
     await task_queue.stop()
     # Close MongoDB connection on shutdown
     client.close()
