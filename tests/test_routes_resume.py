@@ -70,6 +70,32 @@ class TestUploadResumes:
         assert len(data["saved"]) == 1
         assert "candidate_id" in data["saved"][0]
 
+    async def test_files_are_saved_in_parallel_up_to_the_cap(self, client, owned_job_id, mock_db):
+        import asyncio
+        from app.routes import resume as resume_routes
+        from app.services import upload_store
+        running = peak = 0
+        stored = []
+
+        async def slow_save(name, content):
+            nonlocal running, peak
+            running += 1
+            peak = max(peak, running)
+            await asyncio.sleep(0.01)
+            stored.append((name, content))
+            running -= 1
+
+        files = [("files", (f"r{i}.txt", f"resume {i}".encode(), "text/plain")) for i in range(7)]
+        with patch.object(upload_store, "save", slow_save):
+            resp = await client.post(f"/api/v1/jobs/{owned_job_id}/upload", files=files)
+        assert resp.status_code == 200
+        saved = resp.json()["saved"]
+        assert sorted(n for n, _ in stored) == sorted(s["stored_as"] for s in saved)
+        # Each stored name keeps its own file's bytes
+        assert all(c == f"resume {n.split('_r')[-1].split('.')[0]}".encode() for n, c in stored)
+        assert 1 < peak <= resume_routes.UPLOAD_SAVE_CONCURRENCY
+        assert await mock_db.tasks.count_documents({"job_id": owned_job_id}) == 7
+
     async def test_upload_txt_file(self, client, owned_job_id):
         files = [("files", ("resume.txt", b"Plain text resume content", "text/plain"))]
         resp = await client.post(f"/api/v1/jobs/{owned_job_id}/upload", files=files)
