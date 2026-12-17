@@ -49,7 +49,7 @@ const SkillsInput = ({ id, label, hint, skills, onChange, optional }) => {
   };
   return (
     <Field label={label} htmlFor={id} hint={hint} optional={optional}>
-      <div className="flex min-h-9 flex-wrap items-center gap-1.5 rounded-lg border border-line-strong bg-surface px-2 py-1.5 shadow-sm focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20">
+      <div className="flex min-h-9 flex-wrap items-center gap-1.5 rounded-lg border border-line-field bg-surface px-2 py-1.5 shadow-sm focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20">
         {skills.map((skill) => (
           <span key={skill} className="inline-flex items-center gap-1 rounded-md bg-primary-soft py-0.5 pl-2 pr-1 text-xs font-medium text-primary-soft-fg">
             {skill}
