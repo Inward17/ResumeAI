@@ -12,10 +12,13 @@ import os
 
 # Code clone detection — local CodeBERT (768-dim)
 CODEBERT_MODEL: str = "microsoft/codebert-base"
+# Hugging Face commit the model is loaded at, so a changed upstream repo can't swap the weights or code
+CODEBERT_REVISION: str = "3b0952feddeffad0063f274080e3c23d75e7eb39"
 CODEBERT_EMBEDDING_DIM: int = 768
 
 # Semantic embedding — resume matching + README similarity (1024-dim)
 BGE_MODEL: str = "BAAI/bge-large-en-v1.5"
+BGE_REVISION: str = "d4aa6901d3a41ba39fb536a557fa166f842b0e09"
 BGE_EMBEDDING_DIM: int = 1024
 
 # Inference

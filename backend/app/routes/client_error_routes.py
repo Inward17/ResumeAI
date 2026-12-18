@@ -28,6 +28,8 @@ _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(\.[\w-]+)+")
 _NUMBER = re.compile(r"\d{6,}")
 _TOKEN_PATH = re.compile(r"/(schedule|join)/[^/\s]+")
 _ERROR_TYPE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,59}$")
+# Line breaks and other control characters: the logged message and path stay on one log line
+_CONTROL = re.compile(r"[\x00-\x1f\x7f\u2028\u2029]+")
 
 
 def scrub(text: Optional[str]) -> Optional[str]:
@@ -70,7 +72,8 @@ async def report_client_error(request: Request):
         raise HTTPException(422, "Invalid error report")
 
     error_type = report.error_type if report.error_type and _ERROR_TYPE.match(report.error_type) else "Error"
-    message, path = scrub(report.message)[:500], scrub(report.path or "")[:300]
+    message = _CONTROL.sub(" ", scrub(report.message))[:500]
+    path = _CONTROL.sub(" ", scrub(report.path or ""))[:300]
     stack = scrub(report.stack or report.component_stack or "")[:2000]
     telemetry.m.client_errors.add(1, {"kind": report.kind, "error.type": error_type})
     trace.get_current_span().add_event("client_error", {

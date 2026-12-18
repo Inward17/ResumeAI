@@ -143,6 +143,16 @@ class TestRequests:
         assert "secret-token-123" not in str(dict(server.attributes))
         assert_no_pii(otel)
 
+    async def test_error_report_cannot_add_log_lines(self, anon_client, caplog):
+        import logging
+        with caplog.at_level(logging.WARNING, logger="app.routes.client_error_routes"):
+            resp = await anon_client.post("/api/client-errors", json={
+                "kind": "error", "message": "boom\r\nCRITICAL forged line\u2028more", "path": "/x\ny"})
+        assert resp.status_code == 204
+        [record] = [r for r in caplog.records if r.name == "app.routes.client_error_routes"]
+        assert not any(c in record.getMessage() for c in "\r\n\u2028")
+        assert "boom CRITICAL forged line more" in record.getMessage()
+
     def test_outgoing_url_keeps_host_only(self, otel):
         otel.on()
         with telemetry.tracer.start_as_current_span("GET", kind=trace.SpanKind.CLIENT, attributes={
