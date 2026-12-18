@@ -115,13 +115,15 @@ async def score_skill(
             "evidence":   {section: similarity, ...}
         }
     """
-    from app.services.embedding_service import generate_embedding, cosine_similarity
+    from app.services.embedding_service import EmbeddingUnavailable, generate_embedding, cosine_similarity
 
     canonical = normalize_skill(skill)
     phrase = _skill_phrase(canonical)
 
     try:
         skill_emb = await asyncio.to_thread(generate_embedding, phrase)
+    except EmbeddingUnavailable:
+        raise  # an outage, not evidence the skill is missing: the caller abandons this scoring run
     except Exception as exc:
         logger.warning("evidence_scorer: failed to embed skill '%s': %s", skill, exc)
         return {
@@ -190,6 +192,11 @@ async def score_all_skills(
         *[score_skill(skill, section_embeddings, section_texts) for skill in required_skills],
         return_exceptions=True,
     )
+
+    from app.services.embedding_service import EmbeddingUnavailable
+    for result in results:
+        if isinstance(result, EmbeddingUnavailable):
+            raise result
 
     output = []
     for skill, result in zip(required_skills, results):

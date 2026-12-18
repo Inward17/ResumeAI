@@ -103,7 +103,9 @@ The API process needs the embedding model only to save a job (it embeds the job 
    docker build --build-arg ML=0 -t resumeai-api backend
    ```
 
-`ML=0` also skips the model download. The service must return 384-dimension vectors (all-MiniLM-L6-v2); any other size is refused, because it can't be compared with stored vectors. If the service is down, saving a job answers 503 and nothing is stored. Vectors from text-embeddings-inference and from the in-process model are very close but not bit-identical; when you switch an existing deployment, edit and save open jobs to re-embed them if scores look off.
+`ML=0` also skips the model download. The service must return 384-dimension vectors (all-MiniLM-L6-v2); any other size is refused, because it can't be compared with stored vectors. If the service is down, saving a job answers 503 and nothing is stored. The service must return exactly one vector per input (matched by `index`) with finite numbers; anything else is refused the same way. During resume scoring an outage doesn't mark skills as missing: the whole run falls back to the keyword matcher, as it does when the local model can't load.
+
+Vectors from text-embeddings-inference and from the in-process model are very close but not bit-identical. Before switching an existing deployment, embed a few stored job descriptions through the service and compare them with the stored `jd_embedding` (cosine similarity should be above 0.99); afterwards, edit and save open jobs to re-embed them.
 
 With `ML=0` and external embeddings, `WEB_CONCURRENCY` above 1 no longer loads a model copy per process ([DEPLOYMENT.md](DEPLOYMENT.md#several-web-processes-web_concurrency)).
 

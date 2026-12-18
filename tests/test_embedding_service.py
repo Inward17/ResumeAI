@@ -82,6 +82,55 @@ def test_remote_failures_raise_unavailable(remote, payload, status):
             es.generate_embedding("text")
 
 
+@pytest.mark.parametrize("data", [
+    [{"index": 0, "embedding": [1.0] * 384}, {"index": 0, "embedding": [2.0] * 384}],   # duplicate index
+    [{"index": 0, "embedding": [1.0] * 384}, {"index": 2, "embedding": [2.0] * 384}],   # index 1 missing
+    [{"index": 0, "embedding": [1.0] * 384}],                                           # one vector short
+    [{"embedding": [1.0] * 384}, {"embedding": [2.0] * 384}],                           # no indexes
+])
+def test_remote_index_must_match_each_input_once(remote, data):
+    with patch("httpx.post", return_value=_response({"data": data})):
+        with pytest.raises(es.EmbeddingUnavailable):
+            es.batch_generate_embeddings(["a", "b"])
+
+
+@pytest.mark.parametrize("bad", ["NaN", "Infinity", "-Infinity"])
+def test_remote_non_finite_values_are_refused(remote, bad):
+    body = '{"data": [{"index": 0, "embedding": [%s%s]}]}' % ("0.1, " * 383, bad)
+    resp = httpx.Response(200, content=body.encode(), headers={"content-type": "application/json"},
+                          request=httpx.Request("POST", URL))
+    with patch("httpx.post", return_value=resp):
+        with pytest.raises(es.EmbeddingUnavailable):
+            es.generate_embedding("text")
+
+
+async def test_partial_outage_falls_back_for_every_skill_not_just_the_failed_one():
+    """One skill's embedding failing must not record that skill as missing while others score."""
+    from app.services.skill_matching.pipeline import run_unified_skill_scoring
+    parsed = {"skills": ["Python", "Go"], "experience": ["Backend developer: Python and Go services."]}
+
+    failed = []
+
+    def embed(text):
+        if "using go in production" in text:  # only the "Go" skill phrase fails
+            failed.append(text)
+            raise es.EmbeddingUnavailable("timeout")
+        return [0.1] * es.DIMENSIONS
+
+    with patch("app.services.embedding_service.generate_embedding", side_effect=embed):
+        result = await run_unified_skill_scoring(required_skills=["Python", "Go"], preferred_skills=[], parsed=parsed)
+    assert failed
+    # No partial scores: the application falls back to the keyword matcher for all skills
+    assert result == {"skill_scores": [], "jd_match_score": None}
+
+
+async def test_section_embedding_outage_abandons_the_run():
+    from app.services.skill_matching.section_embedder import embed_sections
+    with patch("app.services.embedding_service.generate_embedding", side_effect=es.EmbeddingUnavailable("down")):
+        with pytest.raises(es.EmbeddingUnavailable):
+            await embed_sections({"skills": "Python", "experience": "Built APIs"})
+
+
 def test_remote_connection_error_raises_unavailable(remote):
     with patch("httpx.post", side_effect=httpx.ConnectError("refused")):
         with pytest.raises(es.EmbeddingUnavailable):

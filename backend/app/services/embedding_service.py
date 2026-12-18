@@ -8,6 +8,7 @@ http://embeddings/v1/embeddings) and the model is never loaded here, so API-only
 can be built without the ML packages (docs/DOCKER.md#api-only-image-without-ml-packages).
 Set the same URL on the API and the worker so every vector comes from one model.
 """
+import math
 import os
 import threading
 from typing import List, Optional
@@ -58,15 +59,22 @@ def _embed(texts: List[str]) -> List[List[float]]:
         r = httpx.post(EMBEDDING_SERVICE_URL, json={"input": texts, "model": EMBEDDING_SERVICE_MODEL},
                        headers=headers, timeout=EMBEDDING_SERVICE_TIMEOUT)
         r.raise_for_status()
-        data = sorted(r.json()["data"], key=lambda d: d.get("index", 0))
-        vectors = [[float(x) for x in d["embedding"]] for d in data]
+        data = r.json()["data"]
+        # Each input's vector exactly once, matched by index: a duplicate or missing index
+        # would otherwise attach a vector to the wrong text
+        by_index = {d["index"]: d["embedding"] for d in data}
+        if len(data) != len(texts) or sorted(by_index) != list(range(len(texts))):
+            raise EmbeddingUnavailable(f"Embedding service must return one vector per input (indexes 0-{len(texts) - 1})")
+        vectors = [[float(x) for x in by_index[i]] for i in range(len(texts))]
     except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
         # Never log the response body or the key; the type and status are enough
         status = getattr(getattr(e, "response", None), "status_code", None)
         raise EmbeddingUnavailable(f"Embedding service failed ({type(e).__name__}{f' {status}' if status else ''})") from e
-    if len(vectors) != len(texts) or any(len(v) != DIMENSIONS for v in vectors):
+    if any(len(v) != DIMENSIONS for v in vectors):
         # Another model's vectors can't be compared with the stored 384-dimension ones
-        raise EmbeddingUnavailable(f"Embedding service must return {len(texts)} vectors of {DIMENSIONS} dimensions")
+        raise EmbeddingUnavailable(f"Embedding service must return vectors of {DIMENSIONS} dimensions")
+    if not all(math.isfinite(x) for v in vectors for x in v):
+        raise EmbeddingUnavailable("Embedding service returned a non-finite value")
     return vectors
 
 
