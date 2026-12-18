@@ -96,7 +96,7 @@ async def _groq(http, key):
     from app.services.interview_questions_service import GROQ_MODEL
     if GROQ_MODEL not in {m.get("id") for m in r.json().get("data", [])}:
         return {"metrics": [], "status": "error",
-                "error": f"Model {GROQ_MODEL} is no longer available. Ask whoever runs ResumeAI to switch to a current Groq model."}
+                "error": f"Model {GROQ_MODEL} is no longer available. Ask whoever runs HireCert to switch to a current Groq model."}
     return {"metrics": [], "note": f"Key is valid and {GROQ_MODEL} is available. Groq reports rate limits per model on each request, not through an API."}
 
 

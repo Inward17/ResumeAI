@@ -115,6 +115,6 @@ class TestInviteEmailText:
         assert await org.send_invite_email("a@example.com", "Visit example.com\nnow", "http://localhost:3000/join/t",
                                            org_id="o1", user=user) is None
         args = mail.post.call_args.kwargs["json"]["arguments"]
-        assert args["subject"] == 'Invitation to join "Visit example com now" on ResumeAI'
+        assert args["subject"] == 'Invitation to join "Visit example com now" on HireCert'
         assert "Read example com (owner@example.com)" in args["body"]
         assert "&ldquo;Visit example com now&rdquo;" in args["body"]

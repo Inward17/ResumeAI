@@ -415,7 +415,7 @@ async def save_provider_key(pid: str, body: ProviderKeyIn, user: AuthUser = Depe
     await rate_limit(user.uid, "provider_keys")
     _provider(pid)
     if not provider_keys.enabled():
-        raise HTTPException(400, "Saving keys isn't turned on for this ResumeAI server. Ask whoever runs it to enable workspace keys.")
+        raise HTTPException(400, "Saving keys isn't turned on for this HireCert server. Ask whoever runs it to enable workspace keys.")
     row = await check(pid, key=body.key, refresh=True)
     if row["status"] != "ok":
         raise HTTPException(400, f"{row['name']} didn't accept this key: {row.get('error') or 'check failed'}. Nothing was saved.")
