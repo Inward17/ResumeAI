@@ -60,7 +60,7 @@ const Login = () => {
     return (
         <AuthShell
             title="Welcome back"
-            subtitle="Sign in to your ResumeAI workspace."
+            subtitle="Sign in to your HireCert workspace."
             footer={<>Don&apos;t have an account? <Link to="/register" state={location.state} className="font-medium text-primary-text hover:underline">Create one</Link></>}
         >
             {error && (

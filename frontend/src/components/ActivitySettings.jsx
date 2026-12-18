@@ -59,8 +59,8 @@ const CATEGORIES = [
 const SOURCE = { human: 'Person', ai: 'AI assistant', system: 'Automatic' };
 
 const actorText = (a) => {
-  if (a.type === 'ai') return 'ResumeAI (AI)';
-  if (a.type === 'system') return 'ResumeAI (automatic)';
+  if (a.type === 'ai') return 'HireCert (AI)';
+  if (a.type === 'system') return 'HireCert (automatic)';
   if (a.type === 'api_key') return `${a.via === 'mcp' ? 'AI assistant via ' : ''}API key ${a.key_prefix}… (${a.name || a.email || 'creator'})`;
   return a.name || a.email || a.uid;
 };
@@ -144,8 +144,8 @@ const ActivitySettings = () => {
               <option value="">Anyone</option>
               {members.map((m) => <option key={m.uid} value={m.uid}>{m.name || m.email}</option>)}
               <option value="api_key">API keys</option>
-              <option value="ai">ResumeAI (AI)</option>
-              <option value="system">ResumeAI (automatic)</option>
+              <option value="ai">HireCert (AI)</option>
+              <option value="system">HireCert (automatic)</option>
             </Select>
           </Field>
           <Field label="What" htmlFor="act-action">

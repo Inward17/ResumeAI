@@ -54,7 +54,7 @@ const ObservabilitySettings = ({ config }) => {
         </div>
       </div>
       <Card className="overflow-hidden">
-        <iframe key={embed} src={embed} title="ResumeAI service dashboard (Grafana)"
+        <iframe key={embed} src={embed} title="HireCert service dashboard (Grafana)"
           className="block h-[calc(100vh-15rem)] min-h-[36rem] w-full bg-surface" />
       </Card>
       <p className="text-xs text-ink-3">

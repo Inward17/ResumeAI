@@ -101,14 +101,14 @@ export const IntegrationsSettings = () => {
       <CalendarSettings />
       <h2 className="pt-4 text-sm font-semibold text-ink">Service keys</h2>
       <p className="text-sm text-ink-3">
-        ResumeAI runs on the server's keys. A workspace can use its own key for any provider instead; it applies to this
+        HireCert runs on the server's keys. A workspace can use its own key for any provider instead; it applies to this
         workspace only, and the daily AI limits still apply.
       </p>
       {!canManage && <p className="text-sm text-ink-3">Only owners and admins can add or remove keys.</p>}
       {canManage && !keysEnabled && (
         <p className="flex items-start gap-2 rounded-md border border-warning/30 bg-warning-soft p-3 text-sm text-warning">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-          <span>Workspace keys aren’t turned on for this ResumeAI server. Ask whoever runs it to enable them.</span>
+          <span>Workspace keys aren’t turned on for this HireCert server. Ask whoever runs it to enable them.</span>
         </p>
       )}
       <p className="sr-only" aria-live="polite" role="status">{announce}</p>
@@ -132,7 +132,7 @@ export const IntegrationsSettings = () => {
               <div className="space-y-3">
                 <ProviderDetails p={p} />
                 {p.id === 'composio' && (
-                  <p className="text-xs text-ink-3">The Gmail account that sends invites is set by whoever runs ResumeAI, not per workspace.</p>
+                  <p className="text-xs text-ink-3">The Gmail account that sends invites is set by whoever runs HireCert, not per workspace.</p>
                 )}
                 {ws && <p className="text-xs text-ink-3">Workspace key added by {ws.addedBy} · <RelativeDate value={ws.addedAt} /></p>}
                 {editing === p.id && (

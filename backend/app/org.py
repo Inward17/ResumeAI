@@ -283,9 +283,9 @@ async def send_invite_email(to: str, org_name: str, url: str, *, org_id: str, us
     org_name = plain_name(org_name) or "a workspace"
     name = plain_name(user.name)
     sender = f"{name} ({user.email})" if name and user.email else (name or user.email or "A teammate")
-    subject = f'Invitation to join "{org_name}" on ResumeAI'
+    subject = f'Invitation to join "{org_name}" on HireCert'
     return await send_email(to, subject, (
-        f"<p>{html.escape(sender)} invited you to join the workspace &ldquo;{html.escape(org_name)}&rdquo; on ResumeAI, "
+        f"<p>{html.escape(sender)} invited you to join the workspace &ldquo;{html.escape(org_name)}&rdquo; on HireCert, "
         f"where your team screens and verifies candidates together.</p>"
         f'<p><a href="{html.escape(url)}">Accept the invitation</a></p>'
         f"<p style=\"color:#756e63;font-size:12px\">Sign in with {html.escape(to)} to accept. The link expires in 14 days.</p>"
@@ -306,7 +306,7 @@ async def send_email(to: str, subject: str, body_html: str, *, org_id: str, user
         await use_quota(org_id, "email", user=user)
     except HTTPException as exc:
         if exc.status_code == 403:
-            return "Verify your email address to send emails from ResumeAI"
+            return "Verify your email address to send emails from HireCert"
         if exc.status_code == 429:
             return f"Your workspace has reached its limit of {quota_limit('email')} emails per day (resets at 00:00 UTC)"
         raise

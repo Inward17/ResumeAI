@@ -9,7 +9,7 @@ const TopNavbar = () => {
   const { user } = useAuth();
   return (
     <header className="sticky top-0 z-30 flex h-14 shrink-0 items-center justify-between border-b border-line bg-canvas/90 px-4 backdrop-blur md:hidden">
-      <Link to="/dashboard" aria-label="ResumeAI home"><BrandMark /></Link>
+      <Link to="/dashboard" aria-label="HireCert home"><BrandMark /></Link>
       <div className="flex items-center gap-1">
         <ThemeToggle />
         <Link to="/profile" className="rounded-full p-1" aria-label="Your account">
