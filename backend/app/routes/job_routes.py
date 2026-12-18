@@ -2,6 +2,7 @@
 Job Routes - CRUD operations for job postings
 """
 import asyncio
+import logging
 from datetime import datetime
 from typing import List, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException
@@ -13,6 +14,8 @@ from app.org import access, job_filter, reject_api_key, require_action
 from app.services import audit
 from app.services.candidate_status import SHORTLISTED_STATUSES
 from app.services.job_deletion import remove_job
+
+logger = logging.getLogger(__name__)
 
 JobStatus = Literal["Active", "Draft", "Closed"]
 
@@ -159,11 +162,19 @@ async def get_job(job_id: str, user: AuthUser = Depends(get_current_user)):
     return (await _with_candidate_counts([job_helper(job)]))[0]
 
 
+async def _jd_embedding(jd_text: str) -> list:
+    """The job description's embedding; 503 when the embedding model can't be reached."""
+    from app.services.embedding_service import EmbeddingUnavailable, generate_embedding
+    try:
+        return await asyncio.to_thread(generate_embedding, jd_text)
+    except EmbeddingUnavailable:
+        logger.warning("Job description embedding unavailable", exc_info=True)
+        raise HTTPException(503, "Skill matching is unavailable right now, so the job couldn't be saved. Try again shortly.")
+
+
 @router.post("", response_model=JobResponse)
 async def create_job(job: JobCreate, user: AuthUser = Depends(get_current_user)):
     """Create a new job posting"""
-    from app.services.embedding_service import generate_embedding
-
     acc = await access(user)
     require_action(acc, "job.create")
     job_data = _sync_status(job.model_dump())
@@ -179,7 +190,7 @@ async def create_job(job: JobCreate, user: AuthUser = Depends(get_current_user))
     jd_text = f"{job.job_title} {job.job_description} " + \
               f"required skills: {', '.join(job.required_skills)} " + \
               f"preferred skills: {', '.join(job.preferred_skills or [])}"
-    job_data["jd_embedding"] = await asyncio.to_thread(generate_embedding, jd_text)
+    job_data["jd_embedding"] = await _jd_embedding(jd_text)
     
     result = await db.jobs.insert_one(job_data)
     await audit.record(user, "job.created", acc["org_id"], target={"job_id": str(result.inserted_id)},
@@ -207,12 +218,11 @@ async def update_job(job_id: str, job: JobUpdate, existing_job: dict = Depends(r
     # (the frontend sends every field, so compare values rather than keys)
     if any(key in update_data and update_data[key] != existing_job.get(key)
            for key in ("job_title", "job_description", "required_skills", "preferred_skills")):
-        from app.services.embedding_service import generate_embedding
         merged = {**existing_job, **update_data}
         jd_text = f"{merged.get('job_title', '')} {merged.get('job_description', '')} " + \
                   f"required skills: {', '.join(merged.get('required_skills') or [])} " + \
                   f"preferred skills: {', '.join(merged.get('preferred_skills') or [])}"
-        update_data["jd_embedding"] = await asyncio.to_thread(generate_embedding, jd_text)
+        update_data["jd_embedding"] = await _jd_embedding(jd_text)
 
     if update_data:
         await db.jobs.update_one({"_id": obj_id}, {"$set": update_data})

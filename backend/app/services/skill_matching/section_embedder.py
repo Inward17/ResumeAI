@@ -152,7 +152,7 @@ async def embed_sections(
     Embedding failures for individual sections are logged but do not
     raise — the caller continues with whatever sections succeeded.
     """
-    from app.services.embedding_service import generate_embedding
+    from app.services.embedding_service import EmbeddingUnavailable, generate_embedding
 
     non_empty = {k: v for k, v in section_texts.items() if v and v.strip()}
     if not non_empty:
@@ -162,6 +162,8 @@ async def embed_sections(
         try:
             emb = await asyncio.to_thread(generate_embedding, text)
             return key, emb
+        except EmbeddingUnavailable:
+            raise  # scoring on some sections only would be wrong; the caller falls back for the whole run
         except Exception as exc:
             logger.warning("section_embedder: failed to embed '%s': %s", key, exc)
             return key, None
