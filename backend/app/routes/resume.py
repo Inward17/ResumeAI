@@ -53,7 +53,7 @@ router = APIRouter(prefix="/jobs", tags=["resume"])
 
 from app.services.candidate_removal import IN_FLIGHT, remove_candidate, tasks_of
 from app.services.candidate_status import CANDIDATE_STATUSES, normalize_status
-from app.services.resume_pipeline import _verify_task_id
+from app.services.resume_pipeline import RESUMES_DIR, _verify_task_id
 
 
 UPLOAD_SAVE_CONCURRENCY = 4  # files written to MongoDB at once per request (memory: up to 4 x MAX_UPLOAD_MB)
@@ -129,7 +129,19 @@ async def upload_resumes(
             "stored_as": unique_name,
             "candidate_id": candidate_id
         })
-    await asyncio.gather(*writes)
+    # Every save settles before anything is queued: if one fails, the files already stored
+    # are removed and the charged uploads given back, so nothing is left half-uploaded
+    results = await asyncio.gather(*writes, return_exceptions=True)
+    failed = [r for r in results if isinstance(r, BaseException)]
+    if failed:
+        logger.error("Upload of %d files failed to store %d", len(files), len(failed), exc_info=failed[0])
+        for t in tasks:
+            try:
+                await upload_store.delete(t["filename"], RESUMES_DIR)
+            except Exception:  # the TTL index removes it within the day anyway
+                logger.warning("Couldn't remove unqueued upload %s", t["filename"], exc_info=True)
+        await refund_quota(org_id, "resume_upload", len(files), feature="resume_parsing")
+        raise HTTPException(503, "Couldn't store the files, so nothing was uploaded. Try again shortly.")
 
     # Queue parsing + verification; workers pick these up immediately
     if tasks:

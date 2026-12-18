@@ -96,6 +96,30 @@ class TestUploadResumes:
         assert 1 < peak <= resume_routes.UPLOAD_SAVE_CONCURRENCY
         assert await mock_db.tasks.count_documents({"job_id": owned_job_id}) == 7
 
+    async def test_failed_save_removes_stored_files_and_refunds(self, client, owned_job_id, mock_db):
+        from app.services import upload_store
+        stored, deleted = [], []
+        calls = 0
+
+        async def flaky_save(name, content):
+            nonlocal calls
+            calls += 1
+            if calls == 3:
+                raise RuntimeError("database write failed")
+            stored.append(name)
+
+        async def record_delete(name, directory):
+            deleted.append(name)
+
+        files = [("files", (f"r{i}.txt", b"resume", "text/plain")) for i in range(5)]
+        with patch.object(upload_store, "save", flaky_save), patch.object(upload_store, "delete", record_delete):
+            resp = await client.post(f"/api/v1/jobs/{owned_job_id}/upload", files=files)
+        assert resp.status_code == 503
+        assert len(stored) == 4 and set(stored) <= set(deleted)  # every save settled, every stored file removed
+        assert await mock_db.tasks.count_documents({"job_id": owned_job_id}) == 0
+        quota = await mock_db.usage_quotas.find_one({"kind": "resume_upload"})
+        assert quota is None or quota["count"] == 0
+
     async def test_upload_txt_file(self, client, owned_job_id):
         files = [("files", ("resume.txt", b"Plain text resume content", "text/plain"))]
         resp = await client.post(f"/api/v1/jobs/{owned_job_id}/upload", files=files)
