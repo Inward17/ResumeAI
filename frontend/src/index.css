@@ -14,6 +14,8 @@
     --subtle: 239 235 227;
     --line: 229 223 212;
     --line-strong: 211 203 189;
+    /* Form control edges: 3:1 on canvas and surface (WCAG 1.4.11) */
+    --field-border: 140 131 116;
     --ink: 28 26 23;
     --ink-2: 74 69 61;
     --ink-3: 112 105 94;
@@ -47,6 +49,7 @@
     --subtle: 37 35 32;
     --line: 49 47 43;
     --line-strong: 70 67 61;
+    --field-border: 110 105 96;
     --ink: 237 233 225;
     --ink-2: 199 193 183;
     --ink-3: 152 146 135;
@@ -319,6 +322,11 @@
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: rgb(var(--line-strong)); border-radius: 9999px; border: 2px solid rgb(var(--canvas)); }
 ::-webkit-scrollbar-thumb:hover { background: rgb(var(--ink-3)); }
+
+/* iOS Safari zooms the page when a field under 16px gets focus. !important: beats text-sm/text-xs utilities */
+@media (max-width: 639px) {
+  input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]), select, textarea { font-size: 16px !important; }
+}
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
