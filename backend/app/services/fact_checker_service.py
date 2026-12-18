@@ -15,19 +15,16 @@ External GitHub API calls are only made as a fallback.
 """
 
 import json
-import os
 import re
 import logging
 from typing import Any, Dict, Optional, List
 
-import httpx
 
-from app import telemetry
 from app.database import db
 from app.services.coding_profiles import summary_line
 from app.services.portfolios import summary_line as portfolio_summary
 from app.services.project_reviews import summary_line as project_review_summary
-from app.utils.text_utils import UNTRUSTED_NOTE, as_data
+from app.utils.text_utils import as_data
 
 
 def _normalize(text: str) -> str:
@@ -59,13 +56,8 @@ def _fuzzy_match(query: str, target: str) -> bool:
     return False
 
 logger = logging.getLogger(__name__)
-from app.services.provider_keys import key_for
-from app.services.http_retry import with_retry
 
-# ── Groq config ─────────────────────────────────────────────────────
-# Groq retires models; override with GROQ_MODEL when this one goes
-GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
-GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
+from app.services.llm import groq_chat
 
 
 # ═════════════════════════════════════════════════════════════════════
@@ -96,56 +88,10 @@ Return ONLY a JSON object with these fields:
 Return ONLY the JSON, no markdown, no explanation."""
 
 
-class AIServiceUnavailable(Exception):
-    """Groq is unreachable or not configured, so the fact checker can't answer."""
-
-
-@telemetry.ai_call("groq", GROQ_MODEL)
-async def _call_groq(system: str, user: str, temperature: float = 0.3) -> Optional[str]:
-    """Make a single Groq chat completion call. Returns the assistant text; raises AIServiceUnavailable."""
-    api_key = key_for("groq")
-    if not api_key:
-        logger.error("[FactChecker] No GROQ_API_KEY configured")
-        raise AIServiceUnavailable("GROQ_API_KEY is not configured")
-
-    payload = {
-        "model": GROQ_MODEL,
-        "messages": [
-            {"role": "system", "content": f"{system}\n{UNTRUSTED_NOTE}"},
-            {"role": "user", "content": user},
-        ],
-        "temperature": temperature,
-        "max_tokens": 2000,
-    }
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-    }
-
-    try:
-        async with httpx.AsyncClient(timeout=30) as client:
-            resp = await with_retry(lambda: client.post(GROQ_URL, json=payload, headers=headers), attempts=2)
-        if resp.status_code != 200:
-            logger.error("[FactChecker] Groq HTTP %d: %s", resp.status_code, resp.text[:300])
-            raise AIServiceUnavailable(f"Groq returned HTTP {resp.status_code}")
-        data = resp.json()
-        telemetry.ai_usage("groq", data.get("usage"))
-        return (
-            data.get("choices", [{}])[0]
-            .get("message", {})
-            .get("content", "")
-        )
-    except AIServiceUnavailable:
-        raise
-    except Exception as e:
-        logger.error("[FactChecker] Groq call failed: %s", e)
-        raise AIServiceUnavailable(str(e)) from e
-
-
 async def _classify_intent(user_message: str, candidate_name: str) -> Dict[str, str]:
     """Route the interviewer's prompt to one of the 4 conditions."""
     user_prompt = f"Candidate name: {as_data(candidate_name)}\nInterviewer message: {user_message}"
-    raw = await _call_groq(ROUTER_SYSTEM_PROMPT, user_prompt)
+    raw = await groq_chat(ROUTER_SYSTEM_PROMPT, user_prompt)
     if not raw:
         return {"condition": "general_qa", "extracted_query": user_message}
 
@@ -281,7 +227,7 @@ Reviewed deployed projects: {project_review_summary(candidate.get("project_revie
 
 Interviewer's question: {query}"""
 
-    response = await _call_groq(system, user_msg, temperature=0.5)
+    response = await groq_chat(system, user_msg, temperature=0.5)
     return response or "I'm sorry, I couldn't process that request right now. Please try again."
 
 
@@ -382,7 +328,7 @@ Evidence:
 
 Provide a clear verdict: Does the evidence support this claim?"""
 
-    response = await _call_groq(system, user_msg, temperature=0.3)
+    response = await groq_chat(system, user_msg, temperature=0.3)
     return response or f"Evidence gathered:\n{evidence}"
 
 
@@ -498,7 +444,7 @@ Evidence:
 
 Provide a clear verdict: Does the evidence support this claim? If the repository is a fork, emphasize that."""
 
-    response = await _call_groq(system, user_msg, temperature=0.3)
+    response = await groq_chat(system, user_msg, temperature=0.3)
     return response or f"Evidence gathered:\n{evidence}"
 
 
@@ -618,7 +564,7 @@ Evidence:
 
 Provide a clear authenticity verdict."""
 
-    response = await _call_groq(system, user_msg, temperature=0.3)
+    response = await groq_chat(system, user_msg, temperature=0.3)
     return response or f"Authenticity Evidence:\n{evidence}"
 
 

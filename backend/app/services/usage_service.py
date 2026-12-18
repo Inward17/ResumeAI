@@ -21,7 +21,7 @@ from app.services.provider_keys import key_for, source
 
 TIMEOUT = 8
 CACHE_SECONDS = 60
-GEMINI_MODEL = "gemini-2.5-flash"
+from app.services.llm import GEMINI_MODEL, GROQ_MODEL
 _cache: dict = {}  # (provider, key fingerprint) -> (time, row)
 
 
@@ -93,7 +93,6 @@ async def _groq(http, key):
     r = await http.get("https://api.groq.com/openai/v1/models", headers={"Authorization": f"Bearer {key}"})
     r.raise_for_status()
     # A valid key isn't enough: Groq retires models, and then every AI call fails
-    from app.services.interview_questions_service import GROQ_MODEL
     if GROQ_MODEL not in {m.get("id") for m in r.json().get("data", [])}:
         return {"metrics": [], "status": "error",
                 "error": f"Model {GROQ_MODEL} is no longer available. Ask whoever runs ResumeAI to switch to a current Groq model."}

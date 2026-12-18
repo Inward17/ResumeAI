@@ -801,7 +801,7 @@ class TestPromptContext:
     async def test_fact_checker_includes_reviews(self):
         from app.services import fact_checker_service as fc
         assert "deployed products" in fc.ROUTER_SYSTEM_PROMPT
-        with patch.object(fc, "_call_groq", new=AsyncMock(return_value="ok")) as groq:
+        with patch.object(fc, "groq_chat", new=AsyncMock(return_value="ok")) as groq:
             await fc._handle_general_qa("What does ShopEase do?", {"parsed": {}, "project_review": self.STATE}, {}, "Ada")
         assert "An online store for gadgets." in groq.call_args.args[1]
 

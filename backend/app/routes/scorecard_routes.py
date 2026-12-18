@@ -17,7 +17,7 @@ from app.services.status_history import move_to_interview
 from app.services import audit, erasure
 from app.services import scorecards as sc
 from app.services.cover_letter_service import _parse_json
-from app.services.fact_checker_service import AIServiceUnavailable, _call_groq
+from app.services.llm import AIServiceUnavailable, groq_chat
 from app.services.quota import rate_limit, refund_quota, use_quota
 
 router = APIRouter(prefix="/jobs", tags=["scorecards"])
@@ -77,7 +77,7 @@ async def suggest_template(job: dict = Depends(require_job_action("job.edit")), 
     org_id = await ensure_org(user)
     await use_quota(org_id, "ai_call", feature="scorecards", user=user)
     try:
-        raw = await _call_groq(sc.SUGGEST_SYSTEM, sc.suggest_prompt(job), temperature=0.3)
+        raw = await groq_chat(sc.SUGGEST_SYSTEM, sc.suggest_prompt(job), temperature=0.3)
         draft = sc.TemplateIn.model_validate(_parse_json(raw))
     except AIServiceUnavailable:
         await refund_quota(org_id, "ai_call", feature="scorecards")
@@ -224,7 +224,7 @@ async def evidence_brief(job_id: str, candidate_id: str, job: dict = Depends(req
     await use_quota(org_id, "ai_call", feature="scorecards", user=user)
     prompt, labels = sc.brief_prompt(template, cards)
     try:
-        brief = sc.check_brief(_parse_json(await _call_groq(sc.BRIEF_SYSTEM, prompt, temperature=0.2)), labels)
+        brief = sc.check_brief(_parse_json(await groq_chat(sc.BRIEF_SYSTEM, prompt, temperature=0.2)), labels)
     except AIServiceUnavailable:
         await refund_quota(org_id, "ai_call", feature="scorecards")
         raise HTTPException(503, AI_DOWN.format(what="the evidence brief"))

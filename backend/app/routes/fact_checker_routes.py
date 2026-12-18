@@ -13,7 +13,8 @@ from app.services.quota import rate_limit, refund_quota, use_quota
 from pydantic import BaseModel, Field
 
 from app.services import blind
-from app.services.fact_checker_service import AIServiceUnavailable, fact_check
+from app.services.fact_checker_service import fact_check
+from app.services.llm import AIServiceUnavailable
 
 router = APIRouter(prefix="/fact-checker", tags=["fact-checker"])
 

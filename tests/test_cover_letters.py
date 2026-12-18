@@ -8,7 +8,7 @@ from unittest.mock import ANY, AsyncMock, patch
 import pytest
 
 from app.services import cover_letter_service as cl
-from app.services.fact_checker_service import AIServiceUnavailable
+from app.services.llm import AIServiceUnavailable
 from app.utils.file_utils import Extracted
 from tests.conftest import create_owned_job
 from app.services import resume_pipeline
@@ -45,7 +45,7 @@ GOOD_ANALYSIS = {
     "probe_points": ["Ask about the PhD", "Team lead experience"],
 }
 
-CL = "app.services.cover_letter_service._call_groq"
+CL = "app.services.cover_letter_service.groq_chat"
 PATH = "/api/v1/jobs/{job}/candidates/{cand}/cover-letter"
 
 
