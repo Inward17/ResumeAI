@@ -8,7 +8,6 @@ from typing import List, Dict, Optional
 from datetime import datetime
 from fastapi import APIRouter, Depends, File, UploadFile, HTTPException
 from app import telemetry
-from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from app.auth import AuthUser, get_current_user, require_job_action, require_job_owner
 from app.database import db
@@ -54,14 +53,18 @@ router = APIRouter(prefix="/jobs", tags=["resume"])
 
 from app.services.candidate_removal import IN_FLIGHT, remove_candidate, tasks_of
 from app.services.candidate_status import CANDIDATE_STATUSES, normalize_status
-from app.services.resume_pipeline import _verify_task_id
+from app.services.resume_pipeline import RESUMES_DIR, _verify_task_id
 
 
-@router.post("/{job_id}/upload", dependencies=[Depends(require_job_action("candidate.upload"))])
+UPLOAD_SAVE_CONCURRENCY = 4  # files written to MongoDB at once per request (memory: up to 4 x MAX_UPLOAD_MB)
+
+
+@router.post("/{job_id}/upload")
 async def upload_resumes(
     job_id: str,
     files: List[UploadFile] = File(...),
     user: AuthUser = Depends(get_current_user),
+    job: dict = Depends(require_job_action("candidate.upload")),
 ):
     """Upload resumes; each one is queued and processed by the task workers."""
     await rate_limit(user.uid, "upload")
@@ -85,20 +88,28 @@ async def upload_resumes(
         if not content_matches_type(ext, content):
             raise HTTPException(400, f"{file.filename} is not a valid .{ext} file")
 
-    org_id = await ensure_org(user)
+    # The permission check loaded the job from the caller's workspace (and refused one being
+    # deleted), so its org_id is the caller's: no second workspace lookup
+    org_id = job["org_id"]
     await use_quota(org_id, "resume_upload", len(files), feature="resume_parsing", user=user)
 
     saved = []
     tasks = []
+    slots = asyncio.Semaphore(UPLOAD_SAVE_CONCURRENCY)
+
+    async def store(file: UploadFile, unique_name: str):
+        # In the database only, so any instance can process it and deleting it there deletes it everywhere
+        async with slots:
+            await upload_store.save(unique_name, await file.read())
+
+    writes = []
     for file in files:
         # Generate unique candidate_id using UUID
         candidate_id = str(uuid.uuid4())
         safe_name = os.path.basename(file.filename)
         unique_name = f"{candidate_id}_{safe_name}"
-        # In the database only, so any instance can process it and deleting it there deletes it everywhere
-        content = await file.read()
-        await upload_store.save(unique_name, content)
-        
+        writes.append(store(file, unique_name))
+
         tasks.append({
             "task_id": candidate_id,
             "job_id": job_id,
@@ -118,7 +129,20 @@ async def upload_resumes(
             "stored_as": unique_name,
             "candidate_id": candidate_id
         })
-    
+    # Every save settles before anything is queued: if one fails, the files already stored
+    # are removed and the charged uploads given back, so nothing is left half-uploaded
+    results = await asyncio.gather(*writes, return_exceptions=True)
+    failed = [r for r in results if isinstance(r, BaseException)]
+    if failed:
+        logger.error("Upload of %d files failed to store %d", len(files), len(failed), exc_info=failed[0])
+        for t in tasks:
+            try:
+                await upload_store.delete(t["filename"], RESUMES_DIR)
+            except Exception:  # the TTL index removes it within the day anyway
+                logger.warning("Couldn't remove unqueued upload %s", t["filename"], exc_info=True)
+        await refund_quota(org_id, "resume_upload", len(files), feature="resume_parsing")
+        raise HTTPException(503, "Couldn't store the files, so nothing was uploaded. Try again shortly.")
+
     # Queue parsing + verification; workers pick these up immediately
     if tasks:
         await db.tasks.insert_many(tasks)
@@ -392,35 +416,41 @@ async def get_job_candidates(job_id: str, skip: int = 0, limit: int = 1000, afte
     """Candidate rows for a job (the list endpoint and the MCP server)."""
     limit = min(max(limit, 1), 5000)
     skip = 0 if after else max(skip, 0)
-    total = await db.applications.count_documents({"job_id": job_id})
     query = {"job_id": job_id, **(_after_filter(after) if after else {})}
-    applications = await db.applications.find(query, {"cover_letter.text": 0}).sort(
-        [("application_date", -1), ("_id", -1)]  # _id: stable order across pages for equal dates
-    ).skip(skip).limit(limit).to_list(length=limit)
-    candidate_ids = [app.get("candidate_id") for app in applications]
 
-    candidates_by_id = {
-        c["candidate_id"]: c
-        async for c in db.candidates.find(
+    async def job_and_policy():
+        job_doc = await db.jobs.find_one({"_id": ObjectId(job_id)}, {"required_skills": 1, "org_id": 1})
+        return job_doc, await retention.policy_for((job_doc or {}).get("org_id"))
+
+    # Independent reads run together: two database round-trip rounds instead of one per query
+    total, applications, (job_doc, policy), blind_ids = await asyncio.gather(
+        db.applications.count_documents({"job_id": job_id}),
+        db.applications.find(query, {"cover_letter.text": 0}).sort(
+            [("application_date", -1), ("_id", -1)]  # _id: stable order across pages for equal dates
+        ).skip(skip).limit(limit).to_list(length=limit),
+        job_and_policy(),
+        blind.blind_job_ids([job_id]),
+    )
+    candidate_ids = [app.get("candidate_id") for app in applications]
+    required_skills = (job_doc or {}).get("required_skills") or []
+
+    async def candidates():
+        return {c["candidate_id"]: c async for c in db.candidates.find(
             {"candidate_id": {"$in": candidate_ids}},
             {"candidate_id": 1, "parsed.personal_info": 1, "parsed.skills": 1, "parsed.education": 1,
              "parsed.experience": 1, "parsed.university": 1, "filename": 1, "github_username": 1,
              "linkedin_url": 1, "coding_profiles": 1, "portfolios": 1, "hidden_text": 1},
-        )
-    }
-    job_doc = await db.jobs.find_one({"_id": ObjectId(job_id)}, {"required_skills": 1, "org_id": 1})
-    required_skills = (job_doc or {}).get("required_skills") or []
-    policy = await retention.policy_for((job_doc or {}).get("org_id"))
+        )}
 
-    evaluations_by_id = {
-        e["candidate_id"]: e
-        async for e in db.evaluations.find(
+    async def evaluations():
+        return {e["candidate_id"]: e async for e in db.evaluations.find(
             {"job_id": job_id, "candidate_id": {"$in": candidate_ids}},
             {"candidate_id": 1, "total_score": 1, "submitted_at": 1},
-        )
-    }
+        )}
+
     # Every version's result per person; each row picks its application's resume version
-    verification_by_id = await _verification_by_candidate("verification_data", candidate_ids)
+    candidates_by_id, evaluations_by_id, verification_by_id = await asyncio.gather(
+        candidates(), evaluations(), _verification_by_candidate("verification_data", candidate_ids))
     result = []
     for app in applications:
         candidate_id = app.get("candidate_id")
@@ -490,7 +520,7 @@ async def get_job_candidates(job_id: str, skip: int = 0, limit: int = 1000, afte
         })
 
     # Blind screening: masked here, so every caller of this list (UI, MCP) gets the masked view
-    is_blind = job_id in await blind.blind_job_ids([job_id])
+    is_blind = job_id in blind_ids
     if is_blind:
         masks = await blind.maskers((job_id, row["candidate_id"]) for row in result)
         result = [masks[(job_id, row["candidate_id"])].row(row) if (job_id, row["candidate_id"]) in masks else row
