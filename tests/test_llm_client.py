@@ -1,7 +1,7 @@
 """All AI provider calls go through app.services.llm (one place for keys, retries, telemetry)."""
 import json
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 
@@ -45,3 +45,18 @@ async def test_unreadable_groq_answer_is_unavailable(monkeypatch, answer):
     with patch.object(llm.httpx, "AsyncClient", lambda **kw: real(transport=transport, **kw)):
         with pytest.raises(llm.AIServiceUnavailable):
             await llm.groq_chat("sys", "user")
+
+
+@pytest.mark.parametrize("gemini_text", [
+    '{"verdict": "COPIED", "reasoning": "x", "confidence": null}',   # valid JSON, bad confidence
+    '{"verdict": "COPIED", "confidence": [1]}',
+    'not json',
+])
+async def test_code_similarity_malformed_gemini_verdict_falls_back_to_groq(gemini_text):
+    from app.services.github_services_v2.llm import llm_provider
+    groq = AsyncMock(return_value='{"verdict": "ORIGINAL", "reasoning": "ok", "confidence": 0.8}')
+    with patch.object(llm_provider, "gemini_generate", AsyncMock(return_value=gemini_text)), \
+         patch.object(llm_provider, "groq_chat", groq):
+        result = await llm_provider._call_llm("compare")
+    groq.assert_awaited_once()
+    assert result == {"verdict": "ORIGINAL", "reasoning": "ok", "confidence": 0.8}

@@ -152,6 +152,6 @@ def _parse_json(text: str) -> Optional[Dict[str, Any]]:
                 "reasoning": str(parsed.get("reasoning", "")),
                 "confidence": float(parsed.get("confidence", 0.5)),
             }
-    except (json.JSONDecodeError, ValueError):
-        pass
+    except (ValueError, TypeError, AttributeError):  # bad JSON, or e.g. "confidence": null
+        pass  # a malformed verdict counts as a failed attempt, so the next provider is tried
     return None
