@@ -21,6 +21,7 @@ os.environ["MONGO_URL"] = "mongodb://127.0.0.1:1"
 os.environ["DB_NAME"] = "resumeai_test_unreachable"
 os.environ["MONGO_SERVER_SELECTION_TIMEOUT_MS"] = "500"
 os.environ["MONGO_CONNECT_TIMEOUT_MS"] = "500"
+os.environ.setdefault("FIREBASE_PROJECT_ID", "ci-test")
 
 
 # ---------------------------------------------------------------------------
