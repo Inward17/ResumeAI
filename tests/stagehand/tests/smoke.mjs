@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { z } from 'zod';
-import { withStagehand } from '../stagehand.config.mjs';
+import { dismissTourIfPresent, withStagehand } from '../stagehand.config.mjs';
 
 await withStagehand(async ({ sh, page, baseUrl }) => {
   console.log(`[smoke] Testing public pages at ${baseUrl}`);
@@ -40,10 +40,11 @@ await withStagehand(async ({ sh, page, baseUrl }) => {
   console.log('[smoke] Testing signed-in navigation, tour, reports, and settings');
   await page.goto(`${baseUrl}/dashboard`, { waitUntil: 'networkidle' });
 
-  const tour = await sh.observe('Look for a Skip or Next button in an onboarding product tour');
-  if (Array.isArray(tour) && tour.length > 0) {
-    await sh.act('Click Skip on the onboarding product tour');
-  }
+  const tourMatches = await dismissTourIfPresent(
+    sh,
+    'Look for a Skip or Next button in an onboarding product tour',
+  );
+  console.log(`[smoke] Product tour observe matches: ${tourMatches}`);
 
   await sh.act('Navigate to Reports using the sidebar navigation');
   await new Promise((r) => setTimeout(r, 500));
@@ -56,11 +57,11 @@ await withStagehand(async ({ sh, page, baseUrl }) => {
   await sh.act('Navigate to Settings using the sidebar navigation');
   await new Promise((r) => setTimeout(r, 500));
   const settings = await sh.extract(
-    'Extract the main heading and visible section tabs on the Settings page',
-    z.object({ heading: z.string(), tabCount: z.number() }),
+    'Extract the main heading and count the section navigation buttons (e.g. General, Team, AI, Integrations, API keys, Plan & usage, Data retention, Activity) on the Settings page',
+    z.object({ heading: z.string(), sectionCount: z.number() }),
   );
   assert.match(settings.data.heading, /setting/i);
-  assert.ok(settings.data.tabCount >= 1, 'Expected settings tabs to render');
+  assert.ok(settings.data.sectionCount >= 1, 'Expected settings sections to render');
 
   console.log('[smoke] All Stagehand smoke assertions passed.');
 });

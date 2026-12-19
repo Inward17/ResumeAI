@@ -1,8 +1,12 @@
 # Stagehand E2E Tests (Gemini + Local Browser)
 
-AI-resilient end-to-end tests using [`@browserbasehq/stagehand`](https://github.com/browserbase/stagehand) in `LOCAL` mode with **Gemini** (`google/gemini-2.5-flash`).
+AI-resilient end-to-end tests using [`@browserbasehq/stagehand`](https://github.com/browserbase/stagehand) in `LOCAL` mode with **Gemini** (`google/gemini-3.5-flash-lite`).
 
 > Keep `tests/stagehand/` separate from CI's deterministic `frontend/e2e/` Playwright tests and `pytest` backend tests.
+>
+> **Safety guards enforced in code:**
+> - `BASE_URL` must point to a loopback host (`localhost`, `127.0.0.1`, or `::1`); remote URLs are rejected before the browser launches.
+> - `test:pipeline` never falls back to an arbitrary job. It opens the explicit sample job (`SAMPLE_JOB_ID`, the `Try a sample pipeline` button, or `Backend Engineer (Python) · Sample`) and verifies the `"These candidates are fictional and already screened"` banner **before** calling Gemini `extract()`.
 
 ## 1. Setup
 
@@ -40,4 +44,4 @@ npm run test:smoke     # Public routes, NotFound, product tour, Reports, Setting
 npm run test:pipeline  # Sample pipeline, candidate list extract(), and dossier check
 ```
 
-Set `STAGEHAND_HEADLESS=false` in `.env` if you want to watch the browser live.
+Set `STAGEHAND_HEADLESS=false` in `.env` if you want to watch the browser live, or set `SAMPLE_JOB_ID` to target a specific seeded sample job (`is_sample: true`) directly.
