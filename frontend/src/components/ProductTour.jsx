@@ -201,7 +201,7 @@ const ProductTour = () => {
         )}
       >
         <div className="mb-2.5 flex items-center justify-between gap-2">
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-primary-soft px-2.5 py-0.5 text-[11px] font-semibold text-primary-soft-fg">
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-primary-soft px-2.5 py-0.5 text-xs font-semibold text-primary-soft-fg">
             <Sparkles className="h-3 w-3" aria-hidden="true" />
             Step {step + 1} of {STEPS.length}
           </span>

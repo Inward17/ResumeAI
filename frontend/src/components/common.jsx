@@ -95,7 +95,7 @@ IconButton.displayName = 'IconButton';
 /* ── Form fields ────────────────────────────────────────────────────── */
 
 export const inputClass = cn(
-  'h-9 w-full rounded-md border border-line-strong bg-surface px-3 text-sm text-ink outline-none transition',
+  'h-9 w-full rounded-md border border-line-field bg-surface px-3 text-sm text-ink outline-none transition',
   'placeholder:text-ink-3 focus:border-primary focus:ring-[3px] focus:ring-primary/15',
   'disabled:cursor-not-allowed disabled:bg-subtle disabled:text-ink-3',
 );
@@ -140,7 +140,7 @@ export const SearchInput = ({ value, onChange, placeholder, label, className }) 
     />
     {value && (
       <button type="button" onClick={() => onChange('')} aria-label="Clear search"
-        className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-ink-3 hover:text-ink">
+        className="absolute right-1 top-1/2 -translate-y-1/2 rounded p-1.5 text-ink-3 hover:text-ink">
         <X className="h-3.5 w-3.5" aria-hidden="true" />
       </button>
     )}
@@ -219,7 +219,7 @@ export const Tag = ({ children, tone = 'neutral', className }) => (
 );
 
 export const ComingSoon = ({ className }) => (
-  <span className={cn('inline-flex shrink-0 items-center whitespace-nowrap rounded-full bg-subtle px-2 py-0.5 text-[11px] font-medium text-ink-3', className)}>
+  <span className={cn('inline-flex shrink-0 items-center whitespace-nowrap rounded-full bg-subtle px-2 py-0.5 text-xs font-medium text-ink-3', className)}>
     Coming soon
   </span>
 );
@@ -273,7 +273,7 @@ export const ScoreRing = ({ value, label, sublabel, size = 64, stroke = 6, stron
         </span>
       </div>
       {label && <span className="text-xs font-medium text-ink-2">{label}</span>}
-      {sublabel && <span className="-mt-1 text-[11px] leading-tight text-ink-3">{sublabel}</span>}
+      {sublabel && <span className="-mt-1 text-xs leading-tight text-ink-3">{sublabel}</span>}
     </div>
   );
 };

@@ -69,7 +69,7 @@ const Sidebar = () => {
         </div>
 
         <nav className="flex-1 space-y-0.5 px-3 py-2" aria-label="Main navigation">
-          <p className="truncate px-3 pb-2 text-[11px] font-medium uppercase tracking-[0.08em] text-ink-3" title={orgName || undefined}>{orgName || 'Workspace'}</p>
+          <p className="truncate px-3 pb-2 text-xs font-medium uppercase tracking-[0.08em] text-ink-3" title={orgName || undefined}>{orgName || 'Workspace'}</p>
           {NAV_ITEMS.map(({ to, label, Icon, tourId }) => (
             <NavLink
               key={to}
@@ -119,7 +119,7 @@ const Sidebar = () => {
             to={to}
             data-tour={tourId}
             className={({ isActive }) => cn(
-              'flex h-14 flex-1 flex-col items-center justify-center gap-1 text-[11px] font-medium transition-colors',
+              'flex h-14 flex-1 flex-col items-center justify-center gap-1 text-xs font-medium transition-colors',
               isActive ? 'text-ink' : 'text-ink-3',
             )}
           >
