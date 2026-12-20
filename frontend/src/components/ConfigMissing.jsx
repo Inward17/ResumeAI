@@ -13,7 +13,7 @@ const ConfigMissing = () => (
         <div>
           <h1 className="text-lg font-semibold text-ink">Configuration missing</h1>
           <p className="mt-1 text-sm text-ink-3">
-            ResumeAI can&apos;t start because these settings are not set in <code className="rounded bg-subtle px-1">frontend/.env</code>:
+            HireCert can&apos;t start because these settings are not set in <code className="rounded bg-subtle px-1">frontend/.env</code>:
           </p>
           <ul className="mt-3 space-y-1">
             {missingFirebaseConfig.map((name) => (

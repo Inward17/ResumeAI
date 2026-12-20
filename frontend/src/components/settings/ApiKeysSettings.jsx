@@ -76,7 +76,7 @@ export const ApiKeysSettings = () => {
   return (
     <div className="space-y-6">
       <Card>
-        <CardHeader title="Workspace API keys" subtitle="Call the ResumeAI API from your own tools. A key acts as the person who created it, inside this workspace." />
+        <CardHeader title="Workspace API keys" subtitle="Call the HireCert API from your own tools. A key acts as the person who created it, inside this workspace." />
         <div className="space-y-4 p-5">
           <pre className="overflow-x-auto rounded-md bg-subtle px-3 py-2.5 text-xs leading-relaxed text-ink-2">
 {`curl ${API_BASE_URL}/api/jobs \\

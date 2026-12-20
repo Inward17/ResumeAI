@@ -345,7 +345,7 @@ const DecisionHistory = ({ jobId, candidateId, status, compact }) => {
                 <span className="text-ink-3">
                   {h.legacy ? 'Before decisions were tracked'
                     : h.source === 'unknown' ? `Before sources were tracked${h.by ? ` (account: ${h.by})` : ''}`
-                      : h.by ? `by ${h.by}` : h.source === 'system' ? 'by ResumeAI' : ''}
+                      : h.by ? `by ${h.by}` : h.source === 'system' ? 'by HireCert' : ''}
                   {h.at && <> · <RelativeDate value={h.at} /></>}
                 </span>
               </li>

@@ -65,7 +65,7 @@ const Dashboard = () => {
           <div className="border-b border-line px-6 py-8 text-center md:py-10">
             <h2 className="font-serif text-3xl text-ink md:text-4xl">Screen your first candidates</h2>
             <p className="mx-auto mt-2 max-w-md text-sm text-ink-3">
-              ResumeAI parses every resume, checks claims against GitHub, LinkedIn and the web, and ranks candidates against your job.
+              HireCert parses every resume, checks claims against GitHub, LinkedIn and the web, and ranks candidates against your job.
             </p>
             {createJob && (
               <div className="mt-5 flex flex-wrap justify-center gap-2">{createJob}<TrySampleButton /></div>

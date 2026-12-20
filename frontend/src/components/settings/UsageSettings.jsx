@@ -38,7 +38,7 @@ export const UsageSettings = () => {
         <div className="mb-3">
           <p className="text-xs font-medium uppercase tracking-[0.08em] text-ink-3">Current plan</p>
           <p className="font-serif text-3xl text-ink">{data.plan}</p>
-          <p className="text-sm text-ink-3">No seat caps from ResumeAI. Daily AI limits are on the AI tab; provider keys and their limits on Integrations.</p>
+          <p className="text-sm text-ink-3">No seat caps from HireCert. Daily AI limits are on the AI tab; provider keys and their limits on Integrations.</p>
         </div>
         <StatStrip items={[
           { label: 'Candidates this month', value: w.candidates_this_month, sub: `${w.candidates_total} in total` },

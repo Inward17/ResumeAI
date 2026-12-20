@@ -20,8 +20,8 @@ import heroLight from '../assets/landing/hero-light.webp';
 import heroLight640 from '../assets/landing/hero-light-640.webp';
 
 /*
- * Public landing page, branded HireCert ("certified hiring"). The signed-in app is
- * still called ResumeAI. Every claim below describes a feature that is on main;
+ * Public landing page for HireCert ("certified hiring"), the same name the signed-in
+ * app uses. Every claim below describes a feature that is on main;
  * the product mockups use fictional data. Colours come from the .hc-a / .hc-b
  * section tones in index.css, motion from landing/motion.js (off with reduced motion).
  */

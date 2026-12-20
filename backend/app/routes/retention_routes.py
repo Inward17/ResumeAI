@@ -95,7 +95,7 @@ async def export_candidate(job_id: str, candidate_id: str, job: dict = Depends(r
     data = {
         "exported_at": datetime.utcnow(),
         "candidate_id": candidate_id,
-        "note": "Everything ResumeAI stores about this candidate in this workspace. Numeric embeddings are left out.",
+        "note": "Everything HireCert stores about this candidate in this workspace. Numeric embeddings are left out.",
         "candidate": _clean(candidate, ("skills_embedding",)) if candidate else None,
         "verification": [_clean(v) async for v in db.verification_data.find(
             {"$or": [{"candidateId": candidate_id}, {"candidate_id": candidate_id}]})] if candidate else [],
