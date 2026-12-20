@@ -23,11 +23,34 @@ async function waitForVisible(locator, timeoutMs = 10000) {
   return false;
 }
 
+async function dismissTourDeterministic(page) {
+  const skipBtn = page.getByRole('button', { name: 'Skip' });
+  if ((await skipBtn.count()) > 0 && (await skipBtn.first().isVisible())) {
+    await skipBtn.first().click();
+    return true;
+  }
+  return false;
+}
+
+async function assertSampleBannerVisible(page) {
+  const sampleBanner = page.getByText(SAMPLE_BANNER_TEXT);
+  if (!(await waitForVisible(sampleBanner, 10000))) {
+    throw new Error(
+      'Refusing to send candidate rows or dossier context to Gemini: the open job is missing ' +
+        'the Sample job banner ("These candidates are fictional and already screened"). ' +
+        'Point BASE_URL at an isolated local workspace seeded with synthetic sample data.',
+    );
+  }
+}
+
 await withStagehand(async ({ sh, page, baseUrl }) => {
   console.log(`[pipeline] Testing isolated sample pipeline & candidate dossier at ${baseUrl}`);
 
   if (SAMPLE_JOB_ID) {
     await page.goto(`${baseUrl}/jobs/${encodeURIComponent(SAMPLE_JOB_ID)}`, { waitUntil: 'networkidle' });
+    // Dismiss any tour overlay deterministically and verify the sample banner BEFORE any Stagehand/Gemini call
+    await dismissTourDeterministic(page);
+    await assertSampleBannerVisible(page);
     const tourMatches = await dismissTourIfPresent(
       sh,
       'Look for a Skip button in an onboarding product tour',
@@ -57,16 +80,9 @@ await withStagehand(async ({ sh, page, baseUrl }) => {
       await sampleJobLink.first().click();
       await waitForUrlMatch(page, /\/jobs\/[^/]+$/);
     }
-  }
 
-  // Deterministic guard before any candidate rows or dossier text are sent to Gemini
-  const sampleBanner = page.getByText(SAMPLE_BANNER_TEXT);
-  if (!(await waitForVisible(sampleBanner, 10000))) {
-    throw new Error(
-      'Refusing to send candidate rows or dossier context to Gemini: the open job is missing ' +
-        'the Sample job banner ("These candidates are fictional and already screened"). ' +
-        'Point BASE_URL at an isolated local workspace seeded with synthetic sample data.',
-    );
+    // Deterministic guard before any candidate rows or dossier text are sent to Gemini
+    await assertSampleBannerVisible(page);
   }
 
   const pipeline = await sh.extract(
