@@ -102,6 +102,10 @@ More processes are not always better: past about one per spare core they compete
 - Each web process also starts `RESUME_WORKERS` resume-processing slots (8 when unset), so `WEB_CONCURRENCY=4` means up to 32 resumes processed at once on the same host. With more than one web process, set `RESUME_WORKERS=0` on the web container and run the queue in its own container ([DOCKER.md](DOCKER.md#api-and-worker-split-optional)).
 - Free hosting tiers with 512 MB of memory can't fit more than one process; keep the default there.
 
+### Database indexes: `STRICT_INDEXES`
+
+On startup the API and the worker create MongoDB indexes. Some are unique (one application per candidate per job, one verification per resume version, and so on). If existing duplicate documents stop a unique index from building, the app logs an error naming the index and keeps running without that guarantee. Set `STRICT_INDEXES=true` in production to refuse to start instead, then remove the duplicates and restart.
+
 ### Behind a reverse proxy: `FORWARDED_ALLOW_IPS`
 
 uvicorn runs with `--proxy-headers`: it replaces the client address and scheme with `X-Forwarded-For`/`X-Forwarded-Proto`, but only for connections from the addresses in `FORWARDED_ALLOW_IPS` (IPs or CIDR ranges, comma-separated). The image default is `127.0.0.1`.
