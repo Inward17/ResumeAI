@@ -40,7 +40,7 @@ def remote(monkeypatch):
 def test_local_model_used_when_no_url(monkeypatch):
     monkeypatch.setattr(es, "EMBEDDING_SERVICE_URL", "")
     model = _FakeModel()
-    with patch.object(es, "_get_model", return_value=model), patch("httpx.post") as post:
+    with patch.object(es, "_get_model", return_value=model), patch.object(es._http, "post") as post:
         out = es.batch_generate_embeddings(["  python ", "", "go"])
     post.assert_not_called()
     assert model.calls == [["python", "go"]]
@@ -53,7 +53,7 @@ def test_remote_service_used_and_model_never_loaded(remote, monkeypatch):
     payload = {"data": [{"index": 1, "embedding": [2.0] * es.DIMENSIONS},
                         {"index": 0, "embedding": [1.0] * es.DIMENSIONS}]}
     with patch.object(es, "_get_model", side_effect=AssertionError("local model loaded")), \
-         patch("httpx.post", return_value=_response(payload)) as post:
+         patch.object(es._http, "post", return_value=_response(payload)) as post:
         out = es.batch_generate_embeddings(["a", "b"])
     assert out == [[1.0] * es.DIMENSIONS, [2.0] * es.DIMENSIONS]
     args, kwargs = post.call_args
@@ -64,7 +64,7 @@ def test_remote_service_used_and_model_never_loaded(remote, monkeypatch):
 
 def test_single_text_and_empty_text_remote(remote):
     payload = {"data": [{"index": 0, "embedding": [0.5] * es.DIMENSIONS}]}
-    with patch("httpx.post", return_value=_response(payload)) as post:
+    with patch.object(es._http, "post", return_value=_response(payload)) as post:
         assert es.generate_embedding(" hello ") == [0.5] * es.DIMENSIONS
         assert es.generate_embedding("   ") == [0.0] * es.DIMENSIONS
     assert post.call_count == 1  # empty text never leaves the process
@@ -77,7 +77,7 @@ def test_single_text_and_empty_text_remote(remote):
     ({"nope": 1}, 200),                                                 # not the OpenAI shape
 ])
 def test_remote_failures_raise_unavailable(remote, payload, status):
-    with patch("httpx.post", return_value=_response(payload, status)):
+    with patch.object(es._http, "post", return_value=_response(payload, status)):
         with pytest.raises(es.EmbeddingUnavailable):
             es.generate_embedding("text")
 
@@ -87,19 +87,20 @@ def test_remote_failures_raise_unavailable(remote, payload, status):
     [{"index": 0, "embedding": [1.0] * 384}, {"index": 2, "embedding": [2.0] * 384}],   # index 1 missing
     [{"index": 0, "embedding": [1.0] * 384}],                                           # one vector short
     [{"embedding": [1.0] * 384}, {"embedding": [2.0] * 384}],                           # no indexes
+    [{"index": False, "embedding": [1.0] * 384}, {"index": True, "embedding": [2.0] * 384}],  # booleans
 ])
 def test_remote_index_must_match_each_input_once(remote, data):
-    with patch("httpx.post", return_value=_response({"data": data})):
+    with patch.object(es._http, "post", return_value=_response({"data": data})):
         with pytest.raises(es.EmbeddingUnavailable):
             es.batch_generate_embeddings(["a", "b"])
 
 
-@pytest.mark.parametrize("bad", ["NaN", "Infinity", "-Infinity"])
-def test_remote_non_finite_values_are_refused(remote, bad):
+@pytest.mark.parametrize("bad", ["NaN", "Infinity", "-Infinity", "true"])
+def test_remote_non_numeric_values_are_refused(remote, bad):
     body = '{"data": [{"index": 0, "embedding": [%s%s]}]}' % ("0.1, " * 383, bad)
     resp = httpx.Response(200, content=body.encode(), headers={"content-type": "application/json"},
                           request=httpx.Request("POST", URL))
-    with patch("httpx.post", return_value=resp):
+    with patch.object(es._http, "post", return_value=resp):
         with pytest.raises(es.EmbeddingUnavailable):
             es.generate_embedding("text")
 
@@ -132,7 +133,7 @@ async def test_section_embedding_outage_abandons_the_run():
 
 
 def test_remote_connection_error_raises_unavailable(remote):
-    with patch("httpx.post", side_effect=httpx.ConnectError("refused")):
+    with patch.object(es._http, "post", side_effect=httpx.ConnectError("refused")):
         with pytest.raises(es.EmbeddingUnavailable):
             es.generate_embedding("text")
 

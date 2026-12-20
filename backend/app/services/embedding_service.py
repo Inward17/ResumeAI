@@ -50,22 +50,32 @@ def _get_model():
     return _embedding_model
 
 
+# One pooled client: concurrent skill scoring reuses connections instead of a TLS handshake per call
+_http = httpx.Client()
+
+
+def _number(x) -> float:
+    if isinstance(x, bool):  # True/False would pass float() as 1.0/0.0
+        raise TypeError("boolean in embedding")
+    return float(x)
+
+
 def _embed(texts: List[str]) -> List[List[float]]:
     """Embeddings for non-empty texts, from the remote service when configured, else locally."""
     if not EMBEDDING_SERVICE_URL:
         return [emb.tolist() for emb in _get_model().embed(texts)]
     headers = {"Authorization": f"Bearer {EMBEDDING_SERVICE_KEY}"} if EMBEDDING_SERVICE_KEY else {}
     try:
-        r = httpx.post(EMBEDDING_SERVICE_URL, json={"input": texts, "model": EMBEDDING_SERVICE_MODEL},
+        r = _http.post(EMBEDDING_SERVICE_URL, json={"input": texts, "model": EMBEDDING_SERVICE_MODEL},
                        headers=headers, timeout=EMBEDDING_SERVICE_TIMEOUT)
         r.raise_for_status()
         data = r.json()["data"]
         # Each input's vector exactly once, matched by index: a duplicate or missing index
         # would otherwise attach a vector to the wrong text
-        by_index = {d["index"]: d["embedding"] for d in data}
+        by_index = {d["index"]: d["embedding"] for d in data if type(d["index"]) is int}  # not bool
         if len(data) != len(texts) or sorted(by_index) != list(range(len(texts))):
             raise EmbeddingUnavailable(f"Embedding service must return one vector per input (indexes 0-{len(texts) - 1})")
-        vectors = [[float(x) for x in by_index[i]] for i in range(len(texts))]
+        vectors = [[_number(x) for x in by_index[i]] for i in range(len(texts))]
     except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
         # Never log the response body or the key; the type and status are enough
         status = getattr(getattr(e, "response", None), "status_code", None)
