@@ -72,10 +72,10 @@ class TestAuthDisabledGuard:
 def test_prefetch_list_matches_the_models_the_app_loads():
     from scripts import prefetch_models
     from app.services.embedding_service import EMBEDDING_MODEL
-    from app.services.github_services_v2.config import BGE_MODEL, CODEBERT_MODEL
+    from app.services.github_services_v2.config import BGE_MODEL, BGE_REVISION, CODEBERT_MODEL, CODEBERT_REVISION
 
     assert prefetch_models.FASTEMBED_MODEL == EMBEDDING_MODEL
-    assert set(prefetch_models.TRANSFORMERS_MODELS) == {CODEBERT_MODEL, BGE_MODEL}
+    assert set(prefetch_models.TRANSFORMERS_MODELS) == {(CODEBERT_MODEL, CODEBERT_REVISION), (BGE_MODEL, BGE_REVISION)}
 
 
 def test_hugging_face_deploy_copies_proxy_and_key_settings():

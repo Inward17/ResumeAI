@@ -39,7 +39,7 @@ def provider_http(calls):
         if "bad-" in auth:
             return httpx.Response(401, json={})
         if "groq.com" in request.url.host:
-            from app.services.interview_questions_service import GROQ_MODEL
+            from app.services.llm import GROQ_MODEL
             return httpx.Response(200, json={"data": [{"id": GROQ_MODEL}]})
         if "github.com" in request.url.host:
             res = {"core": {"used": 1, "limit": 5000, "reset": 0}, "search": {}}
@@ -168,7 +168,7 @@ class TestKeyResolution:
         assert calls[0].headers["authorization"] == f"Bearer {WS_KEY}"
 
     async def test_fact_checker_groq_call_carries_workspace_key(self, mock_db):
-        from app.services import provider_keys, fact_checker_service as fc
+        from app.services import llm, provider_keys
         await mock_db.provider_keys.insert_one({"org_id": "o1", "provider": "groq",
                                                 "ciphertext": provider_keys.encrypt(WS_KEY, "o1"), "last4": "abcd"})
         seen = []
@@ -181,8 +181,8 @@ class TestKeyResolution:
 
         async def run():
             await provider_keys.use_org("o1")
-            with patch.object(fc.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw)):
-                return await fc._call_groq("system", "user")
+            with patch.object(llm.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw)):
+                return await llm.groq_chat("system", "user")
 
         import asyncio
         assert await asyncio.create_task(run()) == "ok"

@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 from difflib import SequenceMatcher
 
 from app.database import db
-from app.services.fact_checker_service import AIServiceUnavailable, _call_groq
+from app.services.llm import AIServiceUnavailable, groq_chat
 from app.services.task_queue import IN_PROGRESS_STATUSES, UPLOADS_ONLY, claimed
 from app.utils.file_utils import UnreadableDocument, extract_document_bounded
 from app.utils.text_utils import as_data
@@ -100,7 +100,7 @@ async def classify_with_ai(text: str) -> str:
     system = ('Decide whether this document is a resume/CV or a cover letter. '
               'Return ONLY JSON: {"type": "resume"} or {"type": "cover_letter"}.')
     try:
-        data = _parse_json(await _call_groq(system, as_data(text[:4000]), temperature=0))
+        data = _parse_json(await groq_chat(system, as_data(text[:4000]), temperature=0))
     except (AIServiceUnavailable, ValueError):
         return "resume"
     return "cover_letter" if isinstance(data, dict) and data.get("type") == "cover_letter" else "resume"
@@ -434,7 +434,7 @@ async def analyze_letter(letter_text: str, job: dict, parsed_resume: dict) -> tu
         f"COVER LETTER\n{as_data(letter_text[:8000])}"
     )
     try:
-        raw = await _call_groq(ANALYSIS_SYSTEM, user, temperature=0.2)
+        raw = await groq_chat(ANALYSIS_SYSTEM, user, temperature=0.2)
     except AIServiceUnavailable:
         return None, AI_DOWN
     try:

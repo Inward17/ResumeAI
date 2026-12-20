@@ -192,7 +192,7 @@ async def require_allowed_email(user: AuthUser) -> None:
         return
     raise HTTPException(
         status_code=status.HTTP_403_FORBIDDEN,
-        detail="This account isn't allowed to use this ResumeAI workspace. Sign in with a verified, approved "
+        detail="This account isn't allowed to use this HireCert workspace. Sign in with a verified, approved "
                "email address, or ask a workspace admin to invite you.",
     )
 

@@ -102,7 +102,7 @@ class TestAIServiceDown:
         assert "AI service is down" in resp.json()["detail"]
 
     async def test_fact_checker_reports_outage(self, client, job_id, mock_db):
-        from app.services.fact_checker_service import AIServiceUnavailable
+        from app.services.llm import AIServiceUnavailable
         await _apply(mock_db, job_id)
         with patch("app.routes.fact_checker_routes.fact_check", side_effect=AIServiceUnavailable("HTTP 404")):
             resp = await client.post("/api/fact-checker/c1", json={"message": "Is this verified?"})
@@ -110,10 +110,10 @@ class TestAIServiceDown:
         assert "AI service is down" in resp.json()["detail"]
 
     async def test_groq_failure_raises_instead_of_answering(self):
-        from app.services import fact_checker_service as fc
+        from app.services import llm
         with patch.dict("os.environ", {"GROQ_API_KEY": ""}):
-            with pytest.raises(fc.AIServiceUnavailable):
-                await fc._call_groq("system", "user")
+            with pytest.raises(llm.AIServiceUnavailable):
+                await llm.groq_chat("system", "user")
 
     async def test_usage_flags_retired_groq_model(self):
         from unittest.mock import MagicMock

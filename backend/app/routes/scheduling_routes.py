@@ -360,7 +360,7 @@ async def _book(iv: dict, start: datetime, user: Optional[AuthUser], tz: Optiona
     if iv.get("candidate_email"):
         attendees.append({"email": iv["candidate_email"], "name": iv.get("candidate_name")})
     summary = f"Interview: {iv['candidate_name']} for {iv['job_title']}"
-    description = f"{iv['org_name']} interview for {iv['job_title']}, scheduled with ResumeAI."
+    description = f"{iv['org_name']} interview for {iv['job_title']}, scheduled with HireCert."
     event = await scheduling.create_event(conn, summary, description, start, end, attendees,
                                           iv["location_type"], iv.get("location_text", ""))
     update = {"status": "scheduled", "start": naive(start), "end": naive(end), "provider": conn["provider"],

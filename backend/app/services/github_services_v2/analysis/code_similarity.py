@@ -31,6 +31,7 @@ import numpy as np
 
 from ..config import (
     CODEBERT_MODEL,
+    CODEBERT_REVISION,
     CODEBERT_EMBEDDING_DIM,
     CODE_CHUNK_MIN_SIZE,
     CODE_CHUNK_SIZE,
@@ -89,8 +90,8 @@ async def _ensure_codebert():
             from transformers import AutoModel, AutoTokenizer
 
             torch.set_num_threads(NUM_THREADS)
-            _codebert_tokenizer = AutoTokenizer.from_pretrained(CODEBERT_MODEL)
-            _codebert_model = AutoModel.from_pretrained(CODEBERT_MODEL)
+            _codebert_tokenizer = AutoTokenizer.from_pretrained(CODEBERT_MODEL, revision=CODEBERT_REVISION)
+            _codebert_model = AutoModel.from_pretrained(CODEBERT_MODEL, revision=CODEBERT_REVISION)
             _codebert_model.to(DEVICE)
             _codebert_model.eval()
             logger.info("CodeBERT model loaded: %s", CODEBERT_MODEL)

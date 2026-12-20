@@ -7,19 +7,15 @@ never change role match or credibility.
 """
 import json
 import logging
-import os
 from typing import List, Optional
 
 import httpx
 
 from app.utils.text_utils import UNTRUSTED_NOTE, as_data
-from app import telemetry
-from app.services.provider_keys import key_for
+from app.services.llm import AIServiceUnavailable, gemini_generate
 
 logger = logging.getLogger(__name__)
 
-GEMINI_MODEL = os.getenv("PROJECT_REVIEW_MODEL", "gemini-2.5-flash")
-GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent"
 VERDICTS = ("yes", "partly", "no")
 OWNERSHIP = ("supports", "conflicts", "unclear")
 RATINGS = ("working", "polish", "technical_depth", "originality")
@@ -147,49 +143,27 @@ def validate(data) -> dict:
 
 # ── Gemini ─────────────────────────────────────────────────────────
 
-@telemetry.ai_call("gemini", GEMINI_MODEL)
 async def review_project(project: dict, pages: List[dict], screenshot_b64: Optional[str], candidate: dict,
                          job: dict, client: Optional[httpx.AsyncClient] = None) -> dict:
     """Validated review. Raises AIUnavailable when Gemini is down, missing or answers off-rubric."""
-    key = key_for("gemini")
-    if not key:
-        raise AIUnavailable("GEMINI_API_KEY not set")
     skills = ", ".join([*(job.get("required_skills") or []), *(job.get("preferred_skills") or [])][:20]) or "not listed"
     prompt = PROMPT.format(note=UNTRUSTED_NOTE, job_title=job.get("job_title") or "not given", skills=skills,
                            context=build_context(project, pages, candidate))
     parts = [{"text": prompt}]
     if screenshot_b64:
         parts.append({"inline_data": {"mime_type": "image/jpeg", "data": screenshot_b64}})
-    payload = {"contents": [{"role": "user", "parts": parts}],
-               "generationConfig": {"temperature": 0.2, "responseMimeType": "application/json"}}
-    own = client is None
-    client = client or httpx.AsyncClient()
-    try:
-        last = "no answer"
-        for _ in range(2):
-            try:
-                # Key in a header, never in the URL
-                resp = await client.post(GEMINI_URL.format(GEMINI_MODEL), json=payload,
-                                         headers={"x-goog-api-key": key}, timeout=httpx.Timeout(90.0, connect=10.0))
-            except httpx.HTTPError as e:
-                last = type(e).__name__
-                continue
-            if resp.status_code != 200:
-                last = f"HTTP {resp.status_code}"
-                if resp.status_code in (429, 500, 502, 503, 504):
-                    continue
-                break
-            try:
-                body = resp.json()
-                text = body["candidates"][0]["content"]["parts"][0]["text"]
-                return validate(json.loads(text))
-            except (KeyError, IndexError, TypeError, ValueError) as e:
-                last = f"invalid answer ({type(e).__name__})"
-        logger.warning("Project review AI call failed: %s", last)
-        raise AIUnavailable(last)
-    finally:
-        if own:
-            await client.aclose()
+    last = "no answer"
+    for _ in range(2):  # an off-rubric answer gets one more try
+        try:
+            text = await gemini_generate(parts, 0.2, timeout=90.0, client=client)
+        except AIServiceUnavailable as e:
+            raise AIUnavailable(str(e)) from e
+        try:
+            return validate(json.loads(text))
+        except (KeyError, IndexError, TypeError, ValueError) as e:
+            last = f"invalid answer ({type(e).__name__})"
+    logger.warning("Project review AI call failed: %s", last)
+    raise AIUnavailable(last)
 
 
 # ── Summaries for the dossier, interview questions and fact checker ─

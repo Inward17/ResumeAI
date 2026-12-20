@@ -196,7 +196,7 @@ const CalendarSettings = () => {
 
       <ConfirmDialog open={!!removing} onOpenChange={(o) => !o && setRemoving(null)}
         title={`Disconnect ${removing?.name}?`}
-        description="Interviews already booked stay on the calendar, but you can't book or move interviews from ResumeAI until you connect again."
+        description="Interviews already booked stay on the calendar, but you can't book or move interviews from HireCert until you connect again."
         confirmLabel="Disconnect"
         onConfirm={async () => {
           try { await disconnect(removing.id); toast({ title: `${removing.name} disconnected` }); await load(); } catch (e) { toast({ title: 'Could not disconnect', description: e.message, variant: 'destructive' }); }

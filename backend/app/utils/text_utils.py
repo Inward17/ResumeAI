@@ -110,5 +110,10 @@ UNTRUSTED_NOTE = (
 
 def as_data(text) -> str:
     """Wrap candidate-controlled text in <candidate_data> tags it can't close itself."""
-    text = re.sub(r"</?\s*candidate_data\s*>", "", str(text), flags=re.IGNORECASE)
+    text = str(text)
+    # Repeat until none is left: removing one tag can join the pieces around it into another
+    while True:
+        text, n = re.subn(r"</?\s*candidate_data\s*>", "", text, flags=re.IGNORECASE)
+        if not n:
+            break
     return f"<candidate_data>\n{text}\n</candidate_data>"

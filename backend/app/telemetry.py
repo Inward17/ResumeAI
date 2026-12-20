@@ -397,11 +397,13 @@ def ai_call(provider: str, model: str = None):
 
 
 def ai_usage(provider: str, usage) -> None:
-    """Token counts from an OpenAI-style ``usage`` object (Groq), on the current span and as a metric."""
+    """Token counts from an OpenAI-style ``usage`` object (Groq) or Gemini's ``usageMetadata``,
+    on the current span and as a metric."""
     if not isinstance(usage, dict):
         return
     current = trace.get_current_span()
-    for key, kind in (("prompt_tokens", "input"), ("completion_tokens", "output")):
+    for key, kind in (("prompt_tokens", "input"), ("completion_tokens", "output"),
+                      ("promptTokenCount", "input"), ("candidatesTokenCount", "output")):
         value = usage.get(key)
         if isinstance(value, int):
             current.set_attribute(f"gen_ai.usage.{kind}_tokens", value)

@@ -18,13 +18,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 from typing import Any, Dict, Optional
 
-from app import telemetry
 from app.utils.text_utils import as_data
-from app.services.provider_keys import key_for
-from app.services.http_retry import with_retry
+from app.services.llm import AIServiceUnavailable, gemini_generate, groq_chat
 from ..config import (
     CODE_SIMILARITY_SUSPICIOUS,
     CODE_SIMILARITY_COPIED,
@@ -121,103 +118,20 @@ async def escalate_to_llm(
 
 async def _call_llm(user_message: str) -> Optional[Dict[str, Any]]:
     """Try Gemini first, then Groq.  Return parsed JSON dict or None."""
-
-    # ── Try Gemini ──
-    gemini_key = key_for("gemini")
-    if gemini_key:
-        result = await _call_gemini(gemini_key, user_message)
+    calls = (lambda: gemini_generate([{"text": _SYSTEM_PROMPT + "\n\n" + user_message}], LLM_TEMPERATURE,
+                                     timeout=LLM_TIMEOUT_SECONDS),
+             lambda: groq_chat(_SYSTEM_PROMPT, user_message, LLM_TEMPERATURE, json_mode=True,
+                               timeout=LLM_TIMEOUT_SECONDS))
+    for call in calls:
+        try:
+            result = _parse_json(await call())
+        except AIServiceUnavailable as exc:
+            logger.info("LLM provider skipped: %s", exc)
+            continue
         if result is not None:
             return result
-
-    # ── Fallback: Groq ──
-    groq_key = key_for("groq")
-    if groq_key:
-        result = await _call_groq(groq_key, user_message)
-        if result is not None:
-            return result
-
     logger.warning("No LLM provider available — escalation skipped")
     return None
-
-
-@telemetry.ai_call("gemini", "gemini-2.5-flash")
-async def _call_gemini(api_key: str, user_message: str) -> Optional[Dict[str, Any]]:
-    """Call Gemini via REST (httpx)."""
-    import httpx
-
-    url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
-    payload = {
-        "contents": [
-            {"role": "user", "parts": [{"text": _SYSTEM_PROMPT + "\n\n" + user_message}]}
-        ],
-        "generationConfig": {
-            "temperature": LLM_TEMPERATURE,
-            "responseMimeType": "application/json",
-        },
-    }
-
-    try:
-        async with httpx.AsyncClient(timeout=LLM_TIMEOUT_SECONDS) as client:
-            resp = await with_retry(lambda: client.post(
-                url,
-                json=payload,
-                # Key in a header, never in the URL (SECURITY.md)
-                headers={"x-goog-api-key": api_key},
-            ), attempts=2)
-        if resp.status_code != 200:
-            logger.warning("Gemini HTTP %d", resp.status_code)
-            return None
-
-        data = resp.json()
-        text = (
-            data.get("candidates", [{}])[0]
-            .get("content", {})
-            .get("parts", [{}])[0]
-            .get("text", "")
-        )
-        return _parse_json(text)
-    except Exception as exc:
-        logger.warning("Gemini call failed: %s", exc)
-        return None
-
-
-@telemetry.ai_call("groq", os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"))
-async def _call_groq(api_key: str, user_message: str) -> Optional[Dict[str, Any]]:
-    """Call Groq via REST (httpx)."""
-    import httpx
-
-    url = "https://api.groq.com/openai/v1/chat/completions"
-    payload = {
-        "model": os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"),
-        "messages": [
-            {"role": "system", "content": _SYSTEM_PROMPT},
-            {"role": "user", "content": user_message},
-        ],
-        "temperature": LLM_TEMPERATURE,
-        "response_format": {"type": "json_object"},
-    }
-
-    try:
-        async with httpx.AsyncClient(timeout=LLM_TIMEOUT_SECONDS) as client:
-            resp = await with_retry(lambda: client.post(
-                url,
-                json=payload,
-                headers={
-                    "Authorization": f"Bearer {api_key}",
-                    "Content-Type": "application/json",
-                },
-            ), attempts=2)
-        if resp.status_code != 200:
-            logger.warning("Groq HTTP %d", resp.status_code)
-            return None
-
-        data = resp.json()
-        telemetry.ai_usage("groq", data.get("usage"))
-        text = data.get("choices", [{}])[0].get("message", {}).get("content", "")
-        return _parse_json(text)
-    except Exception as exc:
-        logger.warning("Groq call failed: %s", exc)
-        return None
 
 
 def _parse_json(text: str) -> Optional[Dict[str, Any]]:
@@ -238,6 +152,6 @@ def _parse_json(text: str) -> Optional[Dict[str, Any]]:
                 "reasoning": str(parsed.get("reasoning", "")),
                 "confidence": float(parsed.get("confidence", 0.5)),
             }
-    except (json.JSONDecodeError, ValueError):
-        pass
+    except (ValueError, TypeError, AttributeError):  # bad JSON, or e.g. "confidence": null
+        pass  # a malformed verdict counts as a failed attempt, so the next provider is tried
     return None
