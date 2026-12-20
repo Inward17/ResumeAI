@@ -13,7 +13,7 @@ from pydantic import BaseModel
 from app.auth import AuthUser, get_current_user, refuse_sample, require_job_action, require_job_owner
 from app.database import db
 from app.org import RESTRICTED_ROLES, ensure_org, role_label
-from app.routes.evaluation_routes import move_to_interview
+from app.services.status_history import move_to_interview
 from app.services import audit, erasure
 from app.services import scorecards as sc
 from app.services.cover_letter_service import _parse_json

@@ -30,7 +30,7 @@ from pymongo import ReturnDocument
 from app.auth import AuthUser, get_current_user, require_job_action
 from app.database import db
 from app.org import APP_URL, RESTRICTED_ROLES, access, job_filter, oid, reject_api_key, require_action, send_email
-from app.routes.evaluation_routes import EARLY_STATUSES
+from app.services.status_history import EARLY_STATUSES
 from app.services import app_resume, blind, erasure, integrations, provider_keys, scheduling
 from app.services.integrations import ProviderError
 from app.services.quota import rate_limit

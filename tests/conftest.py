@@ -107,7 +107,7 @@ def _extract_in_process():
 @pytest.fixture(autouse=True)
 def _isolate_resume_storage(tmp_path):
     """Uploaded files go to a temp dir instead of the repo's resumes/ folder."""
-    with patch("app.routes.resume.RESUMES_DIR", str(tmp_path)):
+    with patch("app.services.resume_pipeline.RESUMES_DIR", str(tmp_path)):
         yield
 
 
@@ -117,8 +117,10 @@ def _fresh_caches():
 
     Rate limits live in the (fresh, per-test) mock database.
     """
+    from app.routes import reports
     from app.services import usage_service
     usage_service._cache.clear()
+    reports._cache.clear()
     yield
 
 

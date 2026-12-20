@@ -32,7 +32,7 @@ export const AuthShell = ({ title, subtitle, children, footer }) => (
             </li>
           ))}
         </ul>
-        <p className="mt-10 text-[11px] text-white/50">
+        <p className="mt-10 text-xs text-white/50">
           Photo by <a href={PHOTO_CREDIT} target="_blank" rel="noreferrer" className="underline-offset-2 hover:underline">Caroline Badran on Unsplash</a>
         </p>
       </div>

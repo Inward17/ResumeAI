@@ -1,5 +1,5 @@
 """
-Regression tests for the critical/high bugs in docs/BUGS_FOUND_2026-10-28.md.
+Regression tests for the critical/high bugs in docs/archive/BUGS_FOUND_2026-10-28.md.
 Each test is named after its bug ID.
 """
 from datetime import datetime
@@ -64,7 +64,7 @@ class TestBE01WebSearchCounts:
 
 class TestBE02WebSearchEntities:
     def test_searches_institutions_and_companies_not_whole_lines(self):
-        from app.routes.resume import _verification_entities
+        from app.services.resume_pipeline import _verification_entities
         universities, companies = _verification_entities({
             "education": ["B.Tech in Computer Science, IIT Delhi, 2021",
                           "M.Sc Cognitive Science, Pune University (2023)"],
@@ -74,18 +74,19 @@ class TestBE02WebSearchEntities:
         assert companies == ["Google"]
 
     def test_prefers_parser_entity_lists(self):
-        from app.routes.resume import _verification_entities
+        from app.services.resume_pipeline import _verification_entities
         assert _verification_entities({"university": ["MIT"], "company": ["Acme", "Acme"],
                                        "education": ["ignored"]}) == (["MIT"], ["Acme"])
 
     async def test_verification_receives_clean_names(self, mock_db, sample_parsed_resume):
         from app.routes import resume
+        from app.services import resume_pipeline
         await mock_db.candidates.insert_one({"candidate_id": "c1", "parsed": sample_parsed_resume})
         await mock_db.tasks.insert_one({"task_id": "c1", "status": "parsed"})
         run = AsyncMock(return_value=None)
-        with patch.object(resume.unified_verification_service, "run_unified_verification", run), \
-             patch.object(resume, "_create_application", AsyncMock()):
-            await resume._run_unified_verification("c1", "job-1")
+        with patch.object(resume_pipeline.unified_verification_service, "run_unified_verification", run), \
+             patch.object(resume_pipeline, "_create_application", AsyncMock()):
+            await resume_pipeline._run_unified_verification("c1", "job-1")
         profile = run.call_args.kwargs["profile_data"]
         assert profile["educations"] == [{"schoolName": "IIT Delhi"}]
         assert profile["experiences"] == [{"companyName": "Google"}]

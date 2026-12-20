@@ -20,7 +20,7 @@ module.exports = {
         canvas: token('canvas'),        // page background
         surface: token('surface'),      // cards, panels, inputs
         subtle: token('subtle'),        // table headers, hover fills, wells
-        line: { DEFAULT: token('line'), strong: token('line-strong') },
+        line: { DEFAULT: token('line'), strong: token('line-strong'), field: token('field-border') },
         ink: { DEFAULT: token('ink'), 2: token('ink-2'), 3: token('ink-3') },
         primary: {
           DEFAULT: token('primary'),

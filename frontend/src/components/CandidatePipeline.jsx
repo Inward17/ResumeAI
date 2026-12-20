@@ -391,7 +391,7 @@ const CandidatePipeline = () => {
                   {/* Desktop table */}
                   <div className="hidden animate-fade-in overflow-x-auto md:block">
                   <table className="w-full min-w-[680px] text-sm">
-                    <thead className="border-b border-line text-left text-[11px] uppercase tracking-[0.08em] text-ink-3">
+                    <thead className="border-b border-line text-left text-xs uppercase tracking-[0.08em] text-ink-3">
                       <tr>
                         <th scope="col" className="w-12 py-2.5 pl-5 pr-1 font-medium">#</th>
                         <SortHeader id="name" label="Candidate" sort={sort} setSort={setSort} />

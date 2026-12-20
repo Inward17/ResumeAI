@@ -13,7 +13,7 @@ import { build } from 'vite';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dist = path.join(root, 'dist');
 const ssrOut = path.join(root, 'node_modules', '.prerender');
-// Public address of the site, for canonical and og:url (self-hosters can override)
+// Public address of the site, for canonical and og:url (self-hosters can override via SITE_URL)
 const SITE = (process.env.SITE_URL || 'https://inward17.github.io/ResumeAI/').replace(/\/?$/, '/');
 
 const PAGES = [
@@ -60,7 +60,10 @@ const { render } = await import(pathToFileURL(path.join(ssrOut, 'entry-server.mj
 
 const shell = await readFile(path.join(dist, 'index.html'), 'utf8');
 if (!shell.includes('<div id="root"></div>')) throw new Error('dist/index.html has no empty #root');
-await writeFile(path.join(dist, '404.html'), shell);
+// Cloudflare Pages disables automatic SPA fallback to index.html when a top-level 404.html exists.
+if (process.env.CF_PAGES !== '1' && process.env.SKIP_404_HTML !== '1') {
+  await writeFile(path.join(dist, '404.html'), shell);
+}
 
 for (const page of PAGES) {
   let html = shell

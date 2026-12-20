@@ -262,13 +262,13 @@ async def _queued_task(mock_db, tmp_path, name, content):
 
 class TestPipeline:
     async def test_hidden_text_not_parsed_and_recorded(self, mock_db, tmp_path, sample_parsed_resume):
-        from app.routes.resume import process_resume_task
+        from app.services.resume_pipeline import process_resume_task
         task = await _queued_task(mock_db, tmp_path, "t1_resume.pdf", STUFFED)
         parse = AsyncMock(return_value=sample_parsed_resume)
-        with patch("app.routes.resume.parse_resume", new=parse), \
+        with patch("app.services.resume_pipeline.parse_resume", new=parse), \
              patch("app.services.cover_letter_service.classify", new=AsyncMock(return_value="resume")), \
              patch("app.services.embedding_service.generate_embedding", return_value=[0.0] * 384), \
-             patch("app.routes.resume._run_unified_verification", new=AsyncMock()):
+             patch("app.services.resume_pipeline._run_unified_verification", new=AsyncMock()):
             await process_resume_task(task)
         parsed_text = parse.await_args.args[0]
         assert "Python developer" in parsed_text and "Kubernetes" not in parsed_text
@@ -276,24 +276,25 @@ class TestPipeline:
         assert cand["hidden_text"]["chars"] > 30 and "Kubernetes" in cand["hidden_text"]["excerpt"]
 
     async def test_clean_resume_has_no_flag(self, mock_db, tmp_path, sample_parsed_resume):
-        from app.routes.resume import process_resume_task
+        from app.services.resume_pipeline import process_resume_task
         task = await _queued_task(mock_db, tmp_path, "t1_resume.pdf", make_pdf(line(700, b"Jane Doe resume")))
-        with patch("app.routes.resume.parse_resume", new=AsyncMock(return_value=sample_parsed_resume)), \
+        with patch("app.services.resume_pipeline.parse_resume", new=AsyncMock(return_value=sample_parsed_resume)), \
              patch("app.services.cover_letter_service.classify", new=AsyncMock(return_value="resume")), \
              patch("app.services.embedding_service.generate_embedding", return_value=[0.0] * 384), \
-             patch("app.routes.resume._run_unified_verification", new=AsyncMock()):
+             patch("app.services.resume_pipeline._run_unified_verification", new=AsyncMock()):
             await process_resume_task(task)
         assert (await mock_db.candidates.find_one({"candidate_id": "t1"}))["hidden_text"] is None
 
     async def test_failed_hidden_text_check_keeps_candidate_unscored(self, client, mock_db, tmp_path, sample_parsed_resume):
-        from app.routes.resume import UNCHECKED_SCORE_NOTE, _create_application, process_resume_task
+        from app.services.resume_pipeline import UNCHECKED_SCORE_NOTE
+        from app.services.resume_pipeline import _create_application, process_resume_task
         job_id = await create_owned_job(mock_db)
         task = await _queued_task(mock_db, tmp_path, "t1_resume.pdf", STUFFED)
         with patch("app.utils.file_utils._scan_pdf", side_effect=RuntimeError("pdfium broke")), \
-             patch("app.routes.resume.parse_resume", new=AsyncMock(return_value=sample_parsed_resume)), \
+             patch("app.services.resume_pipeline.parse_resume", new=AsyncMock(return_value=sample_parsed_resume)), \
              patch("app.services.cover_letter_service.classify", new=AsyncMock(return_value="resume")), \
              patch("app.services.embedding_service.generate_embedding", return_value=[0.0] * 384), \
-             patch("app.routes.resume._run_unified_verification", new=AsyncMock()):
+             patch("app.services.resume_pipeline._run_unified_verification", new=AsyncMock()):
             await process_resume_task(task)
         cand = await mock_db.candidates.find_one({"candidate_id": "t1"})
         assert cand["hidden_text_unchecked"] is True and cand["parsed"]  # kept for people to read
@@ -301,8 +302,8 @@ class TestPipeline:
         # Verification found sources, but nothing from this text is scored
         verification = {"verificationStatus": {"github": "verified"}, "githubData": {"score": 80},
                         "matchScore": {"overallCredibility": 77, "experienceMatch": 60}}
-        with patch("app.routes.resume.run_unified_skill_scoring", new=AsyncMock()) as scoring, \
-             patch("app.routes.resume.compute_skill_matches") as fallback:
+        with patch("app.services.resume_pipeline.run_unified_skill_scoring", new=AsyncMock()) as scoring, \
+             patch("app.services.resume_pipeline.compute_skill_matches") as fallback:
             await _create_application("t1", job_id, verification_data=verification)
         scoring.assert_not_called()
         fallback.assert_not_called()
@@ -315,10 +316,10 @@ class TestPipeline:
         assert row["score_note"] == UNCHECKED_SCORE_NOTE
 
     async def test_scanned_pdf_fails_with_clear_message(self, mock_db, tmp_path):
-        from app.routes.resume import process_resume_task
+        from app.services.resume_pipeline import process_resume_task
         scan = make_pdf(b"q 612 0 0 792 0 0 cm BI /W 1 /H 1 /BPC 8 /CS /G ID \x80 EI Q")
         task = await _queued_task(mock_db, tmp_path, "t1_scan.pdf", scan)
-        with patch("app.routes.resume.parse_resume", new=AsyncMock()) as parse:
+        with patch("app.services.resume_pipeline.parse_resume", new=AsyncMock()) as parse:
             await process_resume_task(task)
         doc = await mock_db.tasks.find_one({"task_id": "t1"})
         assert doc["status"] == "failed" and doc["error"] == SCANNED_PDF_MESSAGE
@@ -338,7 +339,7 @@ class TestPipeline:
 class TestPlainErrors:
     def test_parse_errors_name_no_exception_type(self):
         import asyncio
-        from app.routes.resume import _parse_error_message
+        from app.services.resume_pipeline import _parse_error_message
         for exc in (RuntimeError("https://internal.example/?key=1"), ValueError("x"), asyncio.TimeoutError()):
             msg = _parse_error_message(exc)
             assert "Error" not in msg and "internal" not in msg and "upload it again" in msg

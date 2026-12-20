@@ -10,6 +10,7 @@ import pytest
 
 from tests.conftest import TEST_USER_UID, create_owned_job
 from tests.test_rbac import _sign_in_as, _user, _workspace
+from app.services import resume_pipeline
 
 
 @pytest.fixture(autouse=True)
@@ -291,12 +292,13 @@ class TestShortlistMode:
 
     async def test_below_threshold_is_not_checked_yet(self, client, mock_db, owned_job_id):
         from app.routes import resume
+        from app.services import resume_pipeline
         await _org_with_mode(client, mock_db, "shortlist")
         await _candidate(mock_db, owned_job_id)
         run = AsyncMock()
-        with patch.object(resume, "run_unified_skill_scoring", _scoring(4.0)), \
-             patch.object(resume.unified_verification_service, "run_unified_verification", run):
-            await resume._run_unified_verification("cand-1", owned_job_id)
+        with patch.object(resume_pipeline, "run_unified_skill_scoring", _scoring(4.0)), \
+             patch.object(resume_pipeline.unified_verification_service, "run_unified_verification", run):
+            await resume_pipeline._run_unified_verification("cand-1", owned_job_id)
         run.assert_not_awaited()
         row = (await client.get(f"/api/v1/jobs/{owned_job_id}/candidates")).json()["candidates"][0]
         assert row["verification_state"] == "not_checked" and row["verification_score"] is None
@@ -307,9 +309,9 @@ class TestShortlistMode:
         await _org_with_mode(client, mock_db, "shortlist")
         await _candidate(mock_db, owned_job_id)
         run = AsyncMock()
-        with patch.object(resume, "run_unified_skill_scoring", _scoring(9.0, found=False)), \
-             patch.object(resume.unified_verification_service, "run_unified_verification", run):
-            await resume._run_unified_verification("cand-1", owned_job_id)
+        with patch.object(resume_pipeline, "run_unified_skill_scoring", _scoring(9.0, found=False)), \
+             patch.object(resume_pipeline.unified_verification_service, "run_unified_verification", run):
+            await resume_pipeline._run_unified_verification("cand-1", owned_job_id)
         run.assert_not_awaited()
         app = await mock_db.applications.find_one({"candidate_id": "cand-1"})
         assert app["score_details"]["missing_required_skills"] == ["Python"]
@@ -321,8 +323,8 @@ class TestShortlistMode:
         await _candidate(mock_db, owned_job_id)
         await mock_db.candidates.update_one({}, {"$set": {"hidden_text_unchecked": True}})
         run = AsyncMock()
-        with patch.object(resume, "run_unified_skill_scoring", _scoring(9.0)),              patch.object(resume.unified_verification_service, "run_unified_verification", run):
-            await resume._run_unified_verification("cand-1", owned_job_id)
+        with patch.object(resume_pipeline, "run_unified_skill_scoring", _scoring(9.0)),              patch.object(resume_pipeline.unified_verification_service, "run_unified_verification", run):
+            await resume_pipeline._run_unified_verification("cand-1", owned_job_id)
         run.assert_not_awaited()
         app = await mock_db.applications.find_one({"candidate_id": "cand-1"})
         assert app["score_details"]["score_source"] == "unchecked" and app["score_details"]["overall_score"] is None
@@ -332,9 +334,9 @@ class TestShortlistMode:
         await _org_with_mode(client, mock_db, "shortlist")
         await _candidate(mock_db, owned_job_id)
         run = AsyncMock(return_value=None)
-        with patch.object(resume, "run_unified_skill_scoring", _scoring(8.0)), \
-             patch.object(resume.unified_verification_service, "run_unified_verification", run):
-            await resume._run_unified_verification("cand-1", owned_job_id)
+        with patch.object(resume_pipeline, "run_unified_skill_scoring", _scoring(8.0)), \
+             patch.object(resume_pipeline.unified_verification_service, "run_unified_verification", run):
+            await resume_pipeline._run_unified_verification("cand-1", owned_job_id)
         run.assert_awaited_once()
 
     async def test_mode_all_keeps_current_behaviour(self, client, mock_db, owned_job_id):
@@ -342,9 +344,9 @@ class TestShortlistMode:
         await client.get("/api/org")
         await _candidate(mock_db, owned_job_id)
         run = AsyncMock(return_value=None)
-        with patch.object(resume, "run_unified_skill_scoring", _scoring(1.0)), \
-             patch.object(resume.unified_verification_service, "run_unified_verification", run):
-            await resume._run_unified_verification("cand-1", owned_job_id)
+        with patch.object(resume_pipeline, "run_unified_skill_scoring", _scoring(1.0)), \
+             patch.object(resume_pipeline.unified_verification_service, "run_unified_verification", run):
+            await resume_pipeline._run_unified_verification("cand-1", owned_job_id)
         run.assert_awaited_once()
 
 
@@ -408,9 +410,9 @@ class TestVerifyEndpoint:
         model.matchScore.overallCredibility = 72.0
         model.to_mongo_dict.return_value = {"matchScore": {"overallCredibility": 72.0, "sourcesUsed": ["github"]},
                                             "verificationStatus": {"github": "verified", "sources": {"github": "ok"}}}
-        with patch.object(resume.unified_verification_service, "run_unified_verification", AsyncMock(return_value=model)), \
-             patch.object(resume, "run_unified_skill_scoring", _scoring(8.0)):
-            await resume.process_resume_task(task)
+        with patch.object(resume_pipeline.unified_verification_service, "run_unified_verification", AsyncMock(return_value=model)), \
+             patch.object(resume_pipeline, "run_unified_skill_scoring", _scoring(8.0)):
+            await resume_pipeline.process_resume_task(task)
         assert (await mock_db.tasks.find_one({"task_id": "verify:cand-1"}))["status"] == "done"
         row = (await client.get(f"/api/v1/jobs/{owned_job_id}/candidates")).json()["candidates"][0]
         assert row["verification_score"] == 72.0 and row["verification_state"] == "verified"
@@ -426,8 +428,8 @@ class TestVerifyEndpoint:
         task = await mock_db.tasks.find_one({"task_id": "verify:cand-1"})
         await mock_db.applications.delete_many({})
         run = AsyncMock(return_value=None)
-        with patch.object(resume.unified_verification_service, "run_unified_verification", run):
-            await resume.process_verify_task(task)
+        with patch.object(resume_pipeline.unified_verification_service, "run_unified_verification", run):
+            await resume_pipeline.process_verify_task(task)
         assert await mock_db.applications.count_documents({}) == 0
         run.assert_not_awaited()  # nothing sent out for an application that is gone
 
@@ -449,9 +451,9 @@ class TestVerifyEndpoint:
             return None
 
         async def handler(t):
-            await resume.process_resume_task(t)
+            await resume_pipeline.process_resume_task(t)
         queue._handler, queue._slots = handler, asyncio.Semaphore(0)
-        with patch.object(resume.unified_verification_service, "run_unified_verification", new=removed_meanwhile):
+        with patch.object(resume_pipeline.unified_verification_service, "run_unified_verification", new=removed_meanwhile):
             await queue._run(task)
         assert await mock_db.verification_data.count_documents({}) == 0
         assert await mock_db.applications.count_documents({}) == 0 and await mock_db.tasks.count_documents({}) == 0
@@ -466,8 +468,8 @@ class TestVerifyEndpoint:
         assert (await client.delete(f"/api/jobs/{owned_job_id}")).status_code == 200
         assert await mock_db.tasks.count_documents({}) == 0
         run, keys = AsyncMock(return_value=None), AsyncMock()
-        with patch.object(resume.unified_verification_service, "run_unified_verification", run),              patch.object(resume.provider_keys, "use_org", keys):
-            await resume.process_resume_task(task)
+        with patch.object(resume_pipeline.unified_verification_service, "run_unified_verification", run),              patch.object(resume_pipeline.provider_keys, "use_org", keys):
+            await resume_pipeline.process_resume_task(task)
         run.assert_not_awaited()
         keys.assert_not_awaited()
 
@@ -480,8 +482,8 @@ class TestVerifyEndpoint:
         assert (await client.post(_url(owned_job_id))).status_code == 409
         run = AsyncMock(return_value=None)
         task = {"task_id": "verify:cand-1", "type": "verify", "job_id": owned_job_id, "resolved_candidate_id": "cand-1"}
-        with patch.object(resume.unified_verification_service, "run_unified_verification", run):
-            await resume.process_resume_task(task)
+        with patch.object(resume_pipeline.unified_verification_service, "run_unified_verification", run):
+            await resume_pipeline.process_resume_task(task)
         run.assert_not_awaited()
 
     async def test_missing_workspace_never_falls_back_to_server_keys(self, client, mock_db, owned_job_id):
@@ -494,8 +496,8 @@ class TestVerifyEndpoint:
         job = await mock_db.jobs.find_one({"_id": ObjectId(owned_job_id)})
         await mock_db.orgs.delete_one({"_id": ObjectId(job["org_id"])})
         run, keys = AsyncMock(return_value=None), AsyncMock()
-        with patch.object(resume.unified_verification_service, "run_unified_verification", run),              patch.object(resume.provider_keys, "use_org", keys):
-            await resume.process_resume_task(task)
+        with patch.object(resume_pipeline.unified_verification_service, "run_unified_verification", run),              patch.object(resume_pipeline.provider_keys, "use_org", keys):
+            await resume_pipeline.process_resume_task(task)
         run.assert_not_awaited()
         keys.assert_not_awaited()
         done = await mock_db.tasks.find_one({"task_id": "verify:cand-1"})
@@ -516,8 +518,8 @@ class TestVerifyEndpoint:
         await mock_db.candidates.update_one({"candidate_id": "cand-1"}, {"$set": {
             "github_username": "someone-else", "uploaded_at": datetime.utcnow()}})
         run = AsyncMock()
-        with patch.object(resume, "run_unified_skill_scoring", _scoring(4.0)),              patch.object(resume.unified_verification_service, "run_unified_verification", run):
-            await resume._run_unified_verification("cand-1", owned_job_id)
+        with patch.object(resume_pipeline, "run_unified_skill_scoring", _scoring(4.0)),              patch.object(resume_pipeline.unified_verification_service, "run_unified_verification", run):
+            await resume_pipeline._run_unified_verification("cand-1", owned_job_id)
         run.assert_not_awaited()
         row = (await client.get(f"/api/v1/jobs/{owned_job_id}/candidates")).json()["candidates"][0]
         assert row["verification_state"] == "not_checked" and row["verification_score"] is None
@@ -525,6 +527,6 @@ class TestVerifyEndpoint:
         version = (await mock_db.applications.find_one({"candidate_id": "cand-1"}))["resume"]["version"]
         await mock_db.verification_data.update_one({}, {"$set": {"updatedAt": datetime.utcnow() + timedelta(seconds=1),
                                                                  "resumeVersion": version}})
-        await resume._create_application("cand-1", owned_job_id, not_checked=True)
+        await resume_pipeline._create_application("cand-1", owned_job_id, not_checked=True)
         row = (await client.get(f"/api/v1/jobs/{owned_job_id}/candidates")).json()["candidates"][0]
         assert row["verification_score"] == 91.0

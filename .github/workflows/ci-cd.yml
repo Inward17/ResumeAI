@@ -1,5 +1,7 @@
-# CI on every pull request and push; CD on pushes to main:
+# CI on every pull request and push to main. CD only when a GitHub Release is
+# published (or on Run workflow from main, for an urgent redeploy):
 #   frontend → GitHub Pages, backend → Hugging Face Docker Space.
+# How to cut a release: docs/RELEASING.md.
 # Setup (repository variables and secrets) is described in docs/DEPLOYMENT.md.
 name: CI/CD
 
@@ -7,6 +9,8 @@ on:
   pull_request:
   push:
     branches: [main]
+  release:
+    types: [published]
   workflow_dispatch:
 
 concurrency:
@@ -79,7 +83,7 @@ jobs:
           # Also prerenders /, /privacy and /terms and writes dist/404.html, the app shell
           # GitHub Pages serves for deep links like /jobs/<id> (scripts/prerender.mjs)
           yarn build
-      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: frontend/dist
 
@@ -133,7 +137,7 @@ jobs:
 
   deploy-frontend:
     name: Deploy frontend to GitHub Pages
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
     needs: [backend-tests, frontend-build, frontend-e2e]
     runs-on: ubuntu-latest
     permissions:
@@ -148,7 +152,7 @@ jobs:
 
   deploy-backend:
     name: Deploy backend to Hugging Face
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.HF_SPACE != ''
+    if: (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) && vars.HF_SPACE != ''
     needs: [backend-tests]
     runs-on: ubuntu-latest
     steps:

@@ -4,7 +4,7 @@ Purge candidates that are in no job's pipeline.
 Before job deletion purged them, deleting a job removed its applications but kept the
 candidate records, resume files and verification data of people who were in no other job.
 Nothing in the app can open, remove or expire those records, so this finds them and purges
-them with the same purge as removing a candidate (app.routes.resume.purge_unused_candidate).
+them with the same purge as removing a candidate (app.services.candidate_removal.purge_unused_candidate).
 A candidate with any application, or a resume still being screened, is left alone.
 Job deletions that stopped part-way (left in ``job_cleanups``) are finished first.
 
@@ -27,7 +27,7 @@ async def purge_orphans(db, org_id: str | None = None, apply: bool = False, log=
     if unfinished:
         log(f"{len(unfinished)} job deletion(s) not finished: {', '.join(unfinished)}")
         if apply:
-            from app.routes.job_routes import finish_job_cleanup
+            from app.services.job_deletion import finish_job_cleanup
             for job_id in unfinished:
                 await finish_job_cleanup(job_id)
     per_org = Counter()
@@ -39,7 +39,7 @@ async def purge_orphans(db, org_id: str | None = None, apply: bool = False, log=
         found.append(cid)
         per_org[cand.get("org_id") or "(no workspace)"] += 1
         if apply:
-            from app.routes.resume import purge_unused_candidate
+            from app.services.candidate_removal import purge_unused_candidate
             # Re-checked inside: skipped if an application or screening appeared since
             purged += (await purge_unused_candidate(cid, cand.get("org_id"), False))[0]
     for org, n in sorted(per_org.items()):

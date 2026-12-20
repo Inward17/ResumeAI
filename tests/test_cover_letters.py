@@ -11,6 +11,7 @@ from app.services import cover_letter_service as cl
 from app.services.llm import AIServiceUnavailable
 from app.utils.file_utils import Extracted
 from tests.conftest import create_owned_job
+from app.services import resume_pipeline
 
 LETTER = """Jane Doe
 jane@example.com
@@ -287,12 +288,13 @@ class TestBulkUpload:
 
     async def test_letter_pairs_by_filename_and_never_creates_a_candidate(self, mock_db, tmp_path, owned_job_id):
         from app.routes import resume
+        from app.services import resume_pipeline
         await _apply(mock_db, owned_job_id, "c1", name="Someone Else")
         await self._task(mock_db, tmp_path, owned_job_id, "r1", "Jane_Doe_Resume.txt", RESUME, status="done", cid="c1")
         letter = LETTER.replace("Jane Doe", "J. D.")  # signature can't be matched
         task = await self._task(mock_db, tmp_path, owned_job_id, "l1", "Jane_Doe_Cover_Letter.txt", letter)
-        with patch(CL, groq_returns(GOOD_ANALYSIS)), patch.object(resume, "_parse_and_verify", AsyncMock()) as parse:
-            await resume.process_resume_task(task)
+        with patch(CL, groq_returns(GOOD_ANALYSIS)), patch.object(resume_pipeline, "_parse_and_verify", AsyncMock()) as parse:
+            await resume_pipeline.process_resume_task(task)
         parse.assert_not_called()
         assert await mock_db.candidates.count_documents({}) == 1
         app = await mock_db.applications.find_one({"candidate_id": "c1"})
@@ -310,12 +312,12 @@ class TestBulkUpload:
             await _apply(mock_db, job_id, "c1")
             await mock_db.tasks.update_one({"task_id": task_id}, {"$set": {"status": "done", "resolved_candidate_id": "c1"}})
 
-        with patch(CL, groq_returns(GOOD_ANALYSIS)), patch.object(resume, "_parse_and_verify", fake_parse):
-            await resume.process_resume_task(letter_task)
+        with patch(CL, groq_returns(GOOD_ANALYSIS)), patch.object(resume_pipeline, "_parse_and_verify", fake_parse):
+            await resume_pipeline.process_resume_task(letter_task)
             # The resume is still queued, so the letter waits instead of being reported unpaired
             assert (await mock_db.tasks.find_one({"task_id": "l1"}))["status"] == cl.PENDING
             await mock_db.tasks.update_one({"task_id": "r1"}, {"$set": {"status": "processing"}})
-            await resume.process_resume_task(resume_task)
+            await resume_pipeline.process_resume_task(resume_task)
         assert (await mock_db.tasks.find_one({"task_id": "l1"}))["status"] == cl.ATTACHED
         assert (await mock_db.applications.find_one({"candidate_id": "c1"}))["cover_letter"]["source"] == "auto_detected"
 
@@ -323,7 +325,7 @@ class TestBulkUpload:
         from app.routes import resume
         task = await self._task(mock_db, tmp_path, owned_job_id, "l1", "cover_letter.txt", LETTER)
         with patch(CL, groq_returns(GOOD_ANALYSIS)):
-            await resume.process_resume_task(task)
+            await resume_pipeline.process_resume_task(task)
         done = await mock_db.tasks.find_one({"task_id": "l1"})
         assert done["status"] == cl.UNPAIRED and done["error"] == cl.UNPAIRED_MESSAGE
         assert await mock_db.candidates.count_documents({}) == 0
@@ -336,7 +338,7 @@ class TestBulkUpload:
         await self._task(mock_db, tmp_path, owned_job_id, "r1", "Jane_Doe_Resume.txt", RESUME, status="done", cid="c1")
         task = await self._task(mock_db, tmp_path, owned_job_id, "l1", "Jane_Doe_Cover_Letter.txt", LETTER)
         with patch(CL, groq_returns(GOOD_ANALYSIS)):
-            await resume.process_resume_task(task)
+            await resume_pipeline.process_resume_task(task)
         assert (await mock_db.applications.find_one({"candidate_id": "c1"}))["cover_letter"]["text"] == "mine"
         assert (await mock_db.tasks.find_one({"task_id": "l1"}))["status"] == cl.UNPAIRED
 
@@ -351,8 +353,8 @@ class TestBulkUpload:
             await mock_db.tasks.update_one({"task_id": task_id}, {"$set": {"status": "done", "resolved_candidate_id": "c1"}})
 
         with patch("app.utils.file_utils.extract_document", lambda f, c: Extracted([LETTER, RESUME])), \
-             patch(CL, groq_returns(GOOD_ANALYSIS)), patch.object(resume, "_parse_and_verify", fake_parse):
-            await resume.process_resume_task(task)
+             patch(CL, groq_returns(GOOD_ANALYSIS)), patch.object(resume_pipeline, "_parse_and_verify", fake_parse):
+            await resume_pipeline.process_resume_task(task)
         assert seen["text"] == RESUME
         letter = (await mock_db.applications.find_one({"candidate_id": "c1"}))["cover_letter"]
         assert letter["text"] == LETTER.strip() and letter["source"] == "auto_detected"
@@ -360,10 +362,10 @@ class TestBulkUpload:
     async def test_resume_path_unchanged_for_plain_resumes(self, mock_db, tmp_path, owned_job_id):
         from app.routes import resume
         task = await self._task(mock_db, tmp_path, owned_job_id, "r1", "cv.txt", RESUME)
-        with patch.object(resume, "_parse_and_verify", AsyncMock()) as parse:
-            await resume.process_resume_task(task)
+        with patch.object(resume_pipeline, "_parse_and_verify", AsyncMock()) as parse:
+            await resume_pipeline.process_resume_task(task)
         parse.assert_awaited_once_with(task["filename"], "r1", owned_job_id, None,
-                                       path=os.path.join(resume.RESUMES_DIR, task["filename"]),
+                                       path=os.path.join(resume_pipeline.RESUMES_DIR, task["filename"]),
                                        extracted=ANY)
         # The file is read once; the parse step reuses that text
         assert "Jane Doe" in parse.await_args.kwargs["extracted"].text
@@ -374,9 +376,9 @@ class TestBulkUpload:
         from app.services import cover_letter_service
         task = await self._task(mock_db, tmp_path, owned_job_id, "r1", "cv.txt", RESUME)
         task["resolved_candidate_id"] = "c1"
-        with patch.object(resume, "_parse_and_verify", AsyncMock()) as parse, \
+        with patch.object(resume_pipeline, "_parse_and_verify", AsyncMock()) as parse, \
              patch.object(cover_letter_service, "prepare_upload", AsyncMock()) as prepare:
-            await resume.process_resume_task(task)
+            await resume_pipeline.process_resume_task(task)
         prepare.assert_not_called()
         parse.assert_awaited_once_with(task["filename"], "r1", owned_job_id, None, "c1")
 

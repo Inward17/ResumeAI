@@ -26,7 +26,7 @@ for _stream in (sys.stdout, sys.stderr):
 
 from app import telemetry
 from app.database import client, ensure_indexes, ping_database
-from app.routes.resume import process_resume_task
+from app.services.resume_pipeline import process_resume_task
 from app.services.task_queue import RESUME_WORKERS, task_queue
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")

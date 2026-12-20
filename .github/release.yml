@@ -1,0 +1,20 @@
+# Groups merged pull requests in auto-generated release notes by label.
+# Used by "Generate release notes" on a new GitHub Release (docs/RELEASING.md).
+changelog:
+  exclude:
+    labels: [skip-changelog]
+  categories:
+    - title: Breaking changes
+      labels: [breaking]
+    - title: Security
+      labels: [security]
+    - title: Features
+      labels: [enhancement]
+    - title: Fixes
+      labels: [bug, data-integrity]
+    - title: Documentation
+      labels: [documentation]
+    - title: Dependencies
+      labels: [dependencies]
+    - title: Other changes
+      labels: ["*"]

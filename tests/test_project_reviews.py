@@ -353,7 +353,7 @@ def _url(job_id, cid=CID):
 
 @pytest.fixture
 def no_run():
-    with patch("app.routes.project_review_routes.run_review", new=AsyncMock()) as m:
+    with patch("app.services.project_reviews.runner.run_review", new=AsyncMock()) as m:
         yield m
 
 
@@ -396,7 +396,8 @@ class TestEndpoints:
         assert r.status_code == 409
         await mock_db.candidates.update_one({"candidate_id": CID}, {"$set": {"project_review.status": "done"}})
         assert (await client.post(_url(owned_job_id))).status_code == 429
-        assert no_run.call_count == 1
+        queued = await mock_db.tasks.find_one({"type": "project_review", "resolved_candidate_id": CID})
+        assert queued and queued["status"] == "queued" and queued["job_id"] == owned_job_id
 
     async def test_each_project_counts_against_ai_quota(self, client, mock_db, owned_job_id, firecrawl, no_run, monkeypatch):
         # Two projects selected, one AI call left for today: refused before anything runs
@@ -405,7 +406,7 @@ class TestEndpoints:
         r = await client.post(_url(owned_job_id))
         assert r.status_code == 429 and "Daily limit" in r.json()["detail"]
         assert "project_review" not in await mock_db.candidates.find_one({"candidate_id": CID})
-        assert no_run.call_count == 0
+        assert await mock_db.tasks.count_documents({"type": "project_review"}) == 0
 
     async def test_refused_runs_do_not_use_ai_quota(self, client, mock_db, owned_job_id, firecrawl, no_run):
         async def used():
@@ -427,26 +428,226 @@ class TestEndpoints:
         assert (await client.get(_url(owned_job_id))).json()["review"]["status"] == "failed"
         assert (await client.post(_url(owned_job_id))).status_code == 202
 
-    async def test_shutdown_marks_run_interrupted_and_it_can_restart(self, client, mock_db, owned_job_id, firecrawl):
-        # A redeploy stops this instance's runs: they are marked interrupted at once and
-        # can be started again without waiting for STALE or the cooldown
-        from app.routes import project_review_routes as prr
+    async def test_worker_shutdown_requeues_and_resume_completes(self, client, mock_db, owned_job_id, firecrawl):
+        # A redeploy stops this worker's in-flight task and re-queues it so another worker
+        # picks it up; upload queries (UPLOADS_ONLY) ignore project_review tasks.
+        from app.services.project_reviews import runner as prr
+        from app.services.resume_pipeline import process_resume_task
+        from app.services.task_queue import TaskQueue, UPLOADS_ONLY
+
         await _setup(mock_db, owned_job_id)
+        assert (await client.post(_url(owned_job_id))).status_code == 202
+        assert await mock_db.tasks.count_documents(UPLOADS_ONLY) == 0
+
         started = asyncio.Event()
 
         async def hang(*a, **k):
             started.set()
             await asyncio.sleep(3600)
+
+        q = TaskQueue()
         with patch.object(prr, "_review_one", hang):
-            assert (await client.post(_url(owned_job_id))).status_code == 202
+            q.start(process_resume_task, concurrency=1)
             await asyncio.wait_for(started.wait(), 5)
-            await prr.stop_reviews()
-        shown = (await client.get(_url(owned_job_id))).json()["review"]
-        assert shown["status"] == "failed" and "server restart" in shown["error"]
-        with patch.object(prr, "run_review", new=AsyncMock()):
-            assert (await client.post(_url(owned_job_id))).status_code == 202
+            await q.stop()
+
+        requeued = await mock_db.tasks.find_one({"type": "project_review", "resolved_candidate_id": CID})
+        assert requeued["status"] == "queued" and requeued["attempts"] == 0
         state = (await mock_db.candidates.find_one({"candidate_id": CID}))["project_review"]
-        assert state["status"] == "running" and not state.get("interrupted")
+        assert state["status"] == "running"
+
+        with patch.object(prr, "run_review", new=AsyncMock()) as run:
+            await process_resume_task(requeued)
+        run.assert_awaited_once()
+        finished = await mock_db.tasks.find_one({"task_id": requeued["task_id"]})
+        assert finished["status"] == "done"
+
+    async def test_queued_over_15_min_stays_running_and_cannot_be_replaced(self, client, mock_db, owned_job_id, firecrawl):
+        await _setup(mock_db, owned_job_id)
+        assert (await client.post(_url(owned_job_id))).status_code == 202
+        old = datetime.utcnow() - timedelta(minutes=20)
+        await mock_db.candidates.update_one({"candidate_id": CID}, {"$set": {"project_review.started_at": old}})
+        assert (await client.get(_url(owned_job_id) + "/status")).json()["status"] == "running"
+        assert (await client.get(_url(owned_job_id))).json()["review"]["status"] == "running"
+        assert (await client.post(_url(owned_job_id))).status_code == 409
+        task = await mock_db.tasks.find_one({"type": "project_review", "resolved_candidate_id": CID})
+        assert task["status"] == "queued"
+
+    async def test_fenced_worker_cannot_overwrite_reclaimed_review(self, client, mock_db, owned_job_id, firecrawl):
+        from app.services.project_reviews import runner as prr
+        from app.services.task_queue import _current_claim
+
+        await _setup(mock_db, owned_job_id)
+        assert (await client.post(_url(owned_job_id))).status_code == 202
+        task_id = f"project-review:{CID}"
+        await mock_db.tasks.update_one(
+            {"task_id": task_id},
+            {"$set": {"status": "processing", "worker_id": "new-worker", "claim_id": "new-claim"}},
+        )
+        token = _current_claim.set((task_id, {"worker_id": "old-worker", "claim_id": "old-claim"}, datetime.utcnow()))
+        try:
+            await prr.run_review(CID, await mock_db.jobs.find_one({}), org_id="org-1")
+        finally:
+            _current_claim.reset(token)
+        state = (await mock_db.candidates.find_one({"candidate_id": CID}))["project_review"]
+        assert state["status"] == "running"
+        assert state["projects"][0]["state"] == "queued"
+
+    async def test_queue_failure_finalizes_candidate_and_refunds_quota_via_task_queue(
+        self, client, mock_db, owned_job_id, firecrawl
+    ):
+        from pymongo.errors import PyMongoError
+        from app.services.project_reviews import runner as prr
+        from app.services.resume_pipeline import process_resume_task
+        from app.services.task_queue import TaskQueue
+
+        await _setup(mock_db, owned_job_id)
+        assert (await client.post(_url(owned_job_id))).status_code == 202
+        assert (await mock_db.usage_quotas.find_one({"kind": "ai_call"}))["count"] == 2
+
+        q = TaskQueue()
+        col_cls = type(prr.db.jobs)
+        orig_find_one = col_cls.find_one
+
+        async def fail_jobs_find_one(self, *args, **kwargs):
+            if self.name == "jobs":
+                raise PyMongoError("db down")
+            return await orig_find_one(self, *args, **kwargs)
+
+        with patch.object(col_cls, "find_one", fail_jobs_find_one):
+            q.start(process_resume_task, concurrency=1)
+            for _ in range(100):
+                t = await mock_db.tasks.find_one({"type": "project_review", "resolved_candidate_id": CID})
+                if t and t.get("status") == "failed":
+                    break
+                await asyncio.sleep(0.02)
+            await q.stop()
+
+        t = await mock_db.tasks.find_one({"type": "project_review", "resolved_candidate_id": CID})
+        assert t["status"] == "failed"
+        state = (await mock_db.candidates.find_one({"candidate_id": CID}))["project_review"]
+        assert state["status"] == "failed"
+        assert (await mock_db.usage_quotas.find_one({"kind": "ai_call"}))["count"] == 0
+
+    async def test_in_job_failure_under_queue_finalizes_and_refunds_quota(
+        self, client, mock_db, owned_job_id, firecrawl
+    ):
+        from app.services import app_resume
+        from app.services.project_reviews import runner as prr
+        from app.services.resume_pipeline import process_resume_task
+        from app.services.task_queue import TaskQueue
+
+        await _setup(mock_db, owned_job_id)
+        assert (await client.post(_url(owned_job_id))).status_code == 202
+        assert (await mock_db.usage_quotas.find_one({"kind": "ai_call"}))["count"] == 2
+
+        q = TaskQueue()
+        with patch.object(app_resume, "in_job", side_effect=RuntimeError("in_job failed")):
+            q.start(process_resume_task, concurrency=1)
+            for _ in range(100):
+                t = await mock_db.tasks.find_one({"type": "project_review", "resolved_candidate_id": CID})
+                if t and t.get("status") == "failed":
+                    break
+                await asyncio.sleep(0.02)
+            await q.stop()
+
+        t = await mock_db.tasks.find_one({"type": "project_review", "resolved_candidate_id": CID})
+        assert t["status"] == "failed"
+        state = (await mock_db.candidates.find_one({"candidate_id": CID}))["project_review"]
+        assert state["status"] == "failed"
+        assert (await mock_db.usage_quotas.find_one({"kind": "ai_call"}))["count"] == 0
+
+        # _fail_and_settle must not overwrite a newer worker's claim_id
+        await mock_db.candidates.update_one(
+            {"candidate_id": CID},
+            {"$set": {"project_review.status": "running", "project_review.claim_id": "new-claim"}},
+        )
+        with patch.object(prr, "_claim_lost", new=AsyncMock(return_value=False)):
+            await prr._fail_and_settle({**t, "claim_id": "old-claim"}, "stale")
+        assert (await mock_db.candidates.find_one({"candidate_id": CID}))["project_review"]["status"] == "running"
+
+    async def test_atomic_fencing_blocks_write_after_claim_change_between_check_and_write(
+        self, client, mock_db, owned_job_id, firecrawl
+    ):
+        from app.services.project_reviews import runner as prr
+
+        await _setup(mock_db, owned_job_id, {
+            "status": "running", "run_id": "new-run", "claim_id": "new-claim",
+            "projects": [{**PROJECT, "state": "queued"}],
+        })
+        # Even if _claim_lost() returned False just before the DB write, an atomic filter
+        # on run_id/claim_id prevents the stale worker from modifying the newer run.
+        with patch.object(prr, "_claim_lost", new=AsyncMock(return_value=False)):
+            await prr._set(CID, 0, run_id="old-run", claim_id="old-claim", state="done")
+            await prr.run_review(CID, await mock_db.jobs.find_one({}), run_id="old-run", claim_id="old-claim")
+        state = (await mock_db.candidates.find_one({"candidate_id": CID}))["project_review"]
+        assert state["status"] == "running" and state["projects"][0]["state"] == "queued"
+
+    async def test_duplicate_key_on_retry_restores_candidate_state(self, client, mock_db, owned_job_id, firecrawl):
+        await mock_db.tasks.create_index("task_id", unique=True)
+        await _setup(mock_db, owned_job_id, {
+            "status": "done", "run_id": "prev-run",
+            "projects": [{**PROJECT, "state": "done", "site_status": "live", "review_status": "ai_unavailable"}],
+        })
+        await mock_db.tasks.insert_one({
+            "task_id": f"project-review:{CID}", "type": "project_review",
+            "resolved_candidate_id": CID, "status": "processing", "heartbeat_at": datetime.utcnow(),
+        })
+        r = await client.post(_url(owned_job_id) + "?retry=true")
+        assert r.status_code == 409
+        state = (await mock_db.candidates.find_one({"candidate_id": CID}))["project_review"]
+        assert state["status"] == "done" and state["run_id"] == "prev-run"
+        assert (await mock_db.usage_quotas.find_one({"kind": "ai_call"}))["count"] == 0
+
+    async def test_quota_refund_is_idempotent_across_recovered_runs(
+        self, client, mock_db, owned_job_id, firecrawl, monkeypatch
+    ):
+        from app.services.project_reviews import runner as prr
+        from app.services.resume_pipeline import process_resume_task
+        from app.services.task_queue import _current_claim
+
+        monkeypatch.setenv("GEMINI_API_KEY", "gm-test-placeholder")
+        await _setup(mock_db, owned_job_id)
+        assert (await client.post(_url(owned_job_id))).status_code == 202
+        task = await mock_db.tasks.find_one({"type": "project_review", "resolved_candidate_id": CID})
+        org_id = task["org_id"]
+        await mock_db.tasks.update_one(
+            {"task_id": task["task_id"]},
+            {"$set": {"status": "processing", "worker_id": "w1", "claim_id": "c1"}},
+        )
+        task = await mock_db.tasks.find_one({"task_id": task["task_id"]})
+
+        fc, gem = _firecrawl_handler(), _gemini([503] * 8)
+        real_visit, real_review = visit.visit, review.review_project
+
+        async def visit_stub(url, client):
+            return await real_visit(url, fc)
+
+        async def review_stub(*args):
+            return await real_review(*args[:5], gem)
+
+        tok1 = _current_claim.set((task["task_id"], {"worker_id": "w1", "claim_id": "c1"}, datetime.utcnow()))
+        try:
+            with patch.object(prr.visit, "visit", new=visit_stub), patch.object(prr.review, "review_project", new=review_stub):
+                await process_resume_task(task)
+        finally:
+            _current_claim.reset(tok1)
+        assert (await mock_db.usage_quotas.find_one({"kind": "ai_call"}))["count"] == 0
+
+        # Simulate another call spending 1 quota unit, then a recovered worker re-running the same task
+        await mock_db.usage_quotas.update_one({"org_id": org_id, "kind": "ai_call"}, {"$inc": {"count": 1}})
+        await mock_db.tasks.update_one(
+            {"task_id": task["task_id"]},
+            {"$set": {"status": "processing", "worker_id": "w2", "claim_id": "c2"}},
+        )
+        task2 = await mock_db.tasks.find_one({"task_id": task["task_id"]})
+        tok2 = _current_claim.set((task2["task_id"], {"worker_id": "w2", "claim_id": "c2"}, datetime.utcnow()))
+        try:
+            with patch.object(prr.visit, "visit", new=visit_stub), patch.object(prr.review, "review_project", new=review_stub):
+                await process_resume_task(task2)
+        finally:
+            _current_claim.reset(tok2)
+        assert (await mock_db.usage_quotas.find_one({"kind": "ai_call"}))["count"] == 1
 
     async def test_job_relevance_only_on_the_job_it_was_reviewed_for(self, client, mock_db, owned_job_id, firecrawl):
         done = {"status": "done", "job_id": "another-job", "requested_at": datetime.utcnow(),
@@ -496,7 +697,7 @@ class TestEndpoints:
 
 class TestBackgroundRun:
     async def _run(self, mock_db, owned_job_id, client, gemini_answers, monkeypatch, questions=None):
-        from app.routes import project_review_routes as routes
+        from app.services.project_reviews import runner as routes
         monkeypatch.setenv("GEMINI_API_KEY", "gm-test-placeholder")
         await _setup(mock_db, owned_job_id)
         if questions:
@@ -514,9 +715,10 @@ class TestBackgroundRun:
 
         async def review_stub(*args):
             return await real_review(*args[:5], gem)
-        job = await mock_db.jobs.find_one({})
+        from app.services.resume_pipeline import process_resume_task
+        queued = await mock_db.tasks.find_one({"type": "project_review", "resolved_candidate_id": CID})
         with patch.object(routes.visit, "visit", new=visit_stub), patch.object(routes.review, "review_project", new=review_stub):
-            await routes.run_review(CID, job)
+            await process_resume_task(queued)
         return before_app
 
     async def test_progress_results_and_no_score_change(self, client, mock_db, owned_job_id, firecrawl, monkeypatch):
@@ -540,15 +742,16 @@ class TestBackgroundRun:
         assert "interview_questions" not in await mock_db.applications.find_one({"candidate_id": CID})
 
     async def test_ai_down_then_retry(self, client, mock_db, owned_job_id, firecrawl, monkeypatch):
-        from app.routes import project_review_routes as routes
+        from app.services.project_reviews import runner as routes
         await self._run(mock_db, owned_job_id, client, [503, 503, 503, 503], monkeypatch)
         state = (await mock_db.candidates.find_one({"candidate_id": CID}))["project_review"]
         assert {p["review_status"] for p in state["projects"]} == {"ai_unavailable"}
         assert state["projects"][0]["review_note"] == routes.AI_DOWN and state["projects"][0]["pages"]
         # Retry skips the cooldown and Firecrawl: only the AI runs again
-        with patch.object(routes, "run_review", new=AsyncMock()) as run:
-            assert (await client.post(_url(owned_job_id) + "?retry=true")).status_code == 202
-        assert run.call_args.kwargs["retry"] is True
+        from app.services.resume_pipeline import process_resume_task
+        assert (await client.post(_url(owned_job_id) + "?retry=true")).status_code == 202
+        queued = await mock_db.tasks.find_one({"type": "project_review", "resolved_candidate_id": CID})
+        assert queued["retry"] is True
         gem, real_review = _gemini([GOOD, GOOD]), review.review_project
 
         async def review_stub(*args):
@@ -557,17 +760,18 @@ class TestBackgroundRun:
         async def no_visit(*a):
             raise AssertionError("retry must not visit")
         with patch.object(routes.visit, "visit", new=no_visit), patch.object(routes.review, "review_project", new=review_stub):
-            await routes.run_review(CID, await mock_db.jobs.find_one({}), retry=True)
+            await process_resume_task(queued)
         state = (await mock_db.candidates.find_one({"candidate_id": CID}))["project_review"]
         assert {p["review_status"] for p in state["projects"]} == {"done"} and state["status"] == "done"
 
     async def test_projects_without_an_ai_review_are_refunded(self, client, mock_db, owned_job_id, firecrawl, monkeypatch):
-        from app.routes import project_review_routes as routes
+        from app.services.project_reviews import runner as routes
+        from app.services.resume_pipeline import process_resume_task
         monkeypatch.setenv("GEMINI_API_KEY", "gm-test-placeholder")
         await _setup(mock_db, owned_job_id)
-        with patch.object(routes, "run_review", new=AsyncMock()) as run:
-            assert (await client.post(_url(owned_job_id))).status_code == 202
-        org_id = run.call_args.kwargs["org_id"]
+        assert (await client.post(_url(owned_job_id))).status_code == 202
+        queued = await mock_db.tasks.find_one({"type": "project_review", "resolved_candidate_id": CID})
+        assert queued and queued["org_id"]
         charged = (await mock_db.usage_quotas.find_one({"kind": "ai_call"}))["count"]
         assert charged >= 1
         fc, gem = _firecrawl_handler(), _gemini([503] * 8)
@@ -579,7 +783,7 @@ class TestBackgroundRun:
         async def review_stub(*args):
             return await real_review(*args[:5], gem)
         with patch.object(routes.visit, "visit", new=visit_stub), patch.object(routes.review, "review_project", new=review_stub):
-            await routes.run_review(CID, await mock_db.jobs.find_one({}), org_id=org_id)
+            await process_resume_task(queued)
         assert (await mock_db.usage_quotas.find_one({"kind": "ai_call"}))["count"] == 0
 
 
