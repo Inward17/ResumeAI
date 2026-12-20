@@ -68,11 +68,11 @@ async def _ensure_bge_model():
             global _bge_model, _bge_tokenizer
             import torch
             from transformers import AutoModel, AutoTokenizer
-            from ..config import BGE_MODEL, DEVICE, NUM_THREADS
+            from ..config import BGE_MODEL, BGE_REVISION, DEVICE, NUM_THREADS
 
             torch.set_num_threads(NUM_THREADS)
-            _bge_tokenizer = AutoTokenizer.from_pretrained(BGE_MODEL)
-            _bge_model = AutoModel.from_pretrained(BGE_MODEL)
+            _bge_tokenizer = AutoTokenizer.from_pretrained(BGE_MODEL, revision=BGE_REVISION)
+            _bge_model = AutoModel.from_pretrained(BGE_MODEL, revision=BGE_REVISION)
             _bge_model.to(DEVICE)
             _bge_model.eval()
             logger.info("BGE model loaded: %s", BGE_MODEL)
