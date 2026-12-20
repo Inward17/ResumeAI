@@ -60,3 +60,42 @@ async def test_code_similarity_malformed_gemini_verdict_falls_back_to_groq(gemin
         result = await llm_provider._call_llm("compare")
     groq.assert_awaited_once()
     assert result == {"verdict": "ORIGINAL", "reasoning": "ok", "confidence": 0.8}
+
+
+@pytest.mark.parametrize("content", ["", "   ", None])
+async def test_empty_groq_answer_is_unavailable(monkeypatch, content):
+    monkeypatch.setenv("GROQ_API_KEY", "gq-test-placeholder")
+    real = httpx.AsyncClient
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"choices": [{"message": {"content": content}}]}))
+    with patch.object(llm.httpx, "AsyncClient", lambda **kw: real(transport=transport, **kw)):
+        with pytest.raises(llm.AIServiceUnavailable):
+            await llm.groq_chat("sys", "user")
+
+
+async def test_gemini_retries_with_backoff_and_counts_usage(monkeypatch):
+    from app.services import http_retry
+    monkeypatch.setenv("GEMINI_API_KEY", "gm-test-placeholder")
+    replies = iter([httpx.Response(503),
+                    httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": "{}"}]}}],
+                                              "usageMetadata": {"promptTokenCount": 7, "candidatesTokenCount": 3}})])
+    slept, usage = [], []
+
+    async def fake_sleep(seconds):
+        slept.append(seconds)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request: next(replies))) as client:
+        with patch.object(http_retry, "_sleep", fake_sleep), \
+             patch.object(llm.telemetry, "ai_usage", lambda provider, u: usage.append((provider, u))):
+            assert await llm.gemini_generate([{"text": "hi"}], client=client) == "{}"
+    assert len(slept) == 1 and slept[0] > 0
+    assert usage == [("gemini", {"promptTokenCount": 7, "candidatesTokenCount": 3})]
+
+
+async def test_empty_gemini_answer_is_unavailable(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "gm-test-placeholder")
+    transport = httpx.MockTransport(lambda request: httpx.Response(
+        200, json={"candidates": [{"content": {"parts": [{"text": ""}]}}]}))
+    async with httpx.AsyncClient(transport=transport) as client:
+        with pytest.raises(llm.AIServiceUnavailable):
+            await llm.gemini_generate([{"text": "hi"}], client=client)

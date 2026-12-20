@@ -64,14 +64,17 @@ async def groq_chat(system: str, user: str, temperature: float = 0.3, *, json_mo
     except (KeyError, IndexError, TypeError, AttributeError, ValueError) as e:
         logger.error("Groq returned an unreadable answer: %s", type(e).__name__)
         raise AIServiceUnavailable(f"invalid answer ({type(e).__name__})") from e
-    return content or ""
+    if not isinstance(content, str) or not content.strip():
+        logger.error("Groq returned an empty answer")
+        raise AIServiceUnavailable("empty answer")
+    return content
 
 
 @telemetry.ai_call("gemini", GEMINI_MODEL)
 async def gemini_generate(parts: list, temperature: float = 0.2, *, json_mode: bool = True,
                           timeout: float = 60, client: Optional[httpx.AsyncClient] = None) -> str:
-    """One Gemini generateContent call (``parts`` may include inline images); tried twice on
-    a network error, 429 or 5xx."""
+    """One Gemini generateContent call (``parts`` may include inline images); tried twice, with
+    backoff, on a network error, 429 or 5xx."""
     key = key_for("gemini")
     if not key:
         raise AIServiceUnavailable("GEMINI_API_KEY is not configured")
@@ -80,26 +83,27 @@ async def gemini_generate(parts: list, temperature: float = 0.2, *, json_mode: b
                                     **({"responseMimeType": "application/json"} if json_mode else {})}}
     own = client is None
     client = client or httpx.AsyncClient()
-    last = "no answer"
     try:
-        for _ in range(2):
-            try:
-                resp = await client.post(GEMINI_URL.format(GEMINI_MODEL), json=payload,
-                                         headers={"x-goog-api-key": key},
-                                         timeout=httpx.Timeout(timeout, connect=10.0))
-            except httpx.HTTPError as e:
-                last = type(e).__name__
-                continue
+        try:
+            resp = await with_retry(lambda: client.post(GEMINI_URL.format(GEMINI_MODEL), json=payload,
+                                                        headers={"x-goog-api-key": key},
+                                                        timeout=httpx.Timeout(timeout, connect=10.0)), attempts=2)
+        except httpx.HTTPError as e:
+            last = type(e).__name__
+        else:
             if resp.status_code != 200:
                 last = f"HTTP {resp.status_code}"
-                if resp.status_code in (429, 500, 502, 503, 504):
-                    continue
-                break
-            try:
-                return resp.json()["candidates"][0]["content"]["parts"][0]["text"]
-            except (KeyError, IndexError, TypeError, ValueError) as e:
-                last = f"invalid answer ({type(e).__name__})"
-                break
+            else:
+                try:
+                    data = resp.json()
+                    telemetry.ai_usage("gemini", data.get("usageMetadata"))
+                    text = data["candidates"][0]["content"]["parts"][0]["text"]
+                except (KeyError, IndexError, TypeError, ValueError, AttributeError) as e:
+                    last = f"invalid answer ({type(e).__name__})"
+                else:
+                    if isinstance(text, str) and text.strip():
+                        return text
+                    last = "empty answer"
     finally:
         if own:
             await client.aclose()
