@@ -120,6 +120,27 @@ class TestUploadResumes:
         quota = await mock_db.usage_quotas.find_one({"kind": "resume_upload"})
         assert quota is None or quota["count"] == 0
 
+    async def test_failed_queueing_removes_stored_files_and_refunds(self, client, owned_job_id, mock_db):
+        from app.services import upload_store
+        deleted = []
+
+        async def record_delete(name, directory):
+            deleted.append(name)
+
+        async def failing_insert(collection, docs, *args, **kwargs):
+            await collection.insert_one(dict(docs[0]))  # one got in before the failure
+            raise RuntimeError("database write failed")
+
+        files = [("files", (f"r{i}.txt", b"resume", "text/plain")) for i in range(3)]
+        with patch.object(upload_store, "delete", record_delete), \
+                patch.object(type(mock_db.tasks), "insert_many", failing_insert):
+            resp = await client.post(f"/api/v1/jobs/{owned_job_id}/upload", files=files)
+        assert resp.status_code == 503
+        assert len(deleted) == 3
+        assert await mock_db.tasks.count_documents({"job_id": owned_job_id}) == 0
+        quota = await mock_db.usage_quotas.find_one({"kind": "resume_upload"})
+        assert quota is None or quota["count"] == 0
+
     async def test_upload_txt_file(self, client, owned_job_id):
         files = [("files", ("resume.txt", b"Plain text resume content", "text/plain"))]
         resp = await client.post(f"/api/v1/jobs/{owned_job_id}/upload", files=files)

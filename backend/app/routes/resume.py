@@ -129,23 +129,36 @@ async def upload_resumes(
             "stored_as": unique_name,
             "candidate_id": candidate_id
         })
-    # Every save settles before anything is queued: if one fails, the files already stored
-    # are removed and the charged uploads given back, so nothing is left half-uploaded
-    results = await asyncio.gather(*writes, return_exceptions=True)
-    failed = [r for r in results if isinstance(r, BaseException)]
-    if failed:
-        logger.error("Upload of %d files failed to store %d", len(files), len(failed), exc_info=failed[0])
+    async def discard_batch(message: str):
+        """Nothing was uploaded: remove the files already stored and give the charged uploads back."""
         for t in tasks:
             try:
                 await upload_store.delete(t["filename"], RESUMES_DIR)
             except Exception:  # the TTL index removes it within the day anyway
                 logger.warning("Couldn't remove unqueued upload %s", t["filename"], exc_info=True)
         await refund_quota(org_id, "resume_upload", len(files), feature="resume_parsing")
-        raise HTTPException(503, "Couldn't store the files, so nothing was uploaded. Try again shortly.")
+        raise HTTPException(503, message)
+
+    # Every save settles before anything is queued: if one fails, the files already stored
+    # are removed and the charged uploads given back, so nothing is left half-uploaded
+    results = await asyncio.gather(*writes, return_exceptions=True)
+    failed = [r for r in results if isinstance(r, BaseException)]
+    if failed:
+        logger.error("Upload of %d files failed to store %d", len(files), len(failed), exc_info=failed[0])
+        await discard_batch("Couldn't store the files, so nothing was uploaded. Try again shortly.")
 
     # Queue parsing + verification; workers pick these up immediately
     if tasks:
-        await db.tasks.insert_many(tasks)
+        try:
+            await db.tasks.insert_many(tasks)
+        except Exception:
+            # insert_many may have queued some before failing: take those back too
+            logger.error("Queueing %d uploaded files failed", len(tasks), exc_info=True)
+            try:
+                await db.tasks.delete_many({"task_id": {"$in": [t["task_id"] for t in tasks]}, "status": "queued"})
+            except Exception:
+                logger.warning("Couldn't remove partly queued upload tasks", exc_info=True)
+            await discard_batch("Couldn't queue the files, so nothing was uploaded. Try again shortly.")
         task_queue.notify()
         await audit.record(user, "candidate.uploaded", org_id, target={"job_id": job_id},
                            details={"task_ids": [t["task_id"] for t in tasks]})
