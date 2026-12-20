@@ -3,19 +3,10 @@ Interview Questions Service — Generate AI-powered interview questions using Gr
 Questions are tailored to the job description and candidate's verified profile.
 """
 import json
-import os
-import httpx
 
+from app.services.llm import AIServiceUnavailable, groq_chat
 from app.services.project_reviews import interview_context as project_review_context
 from app.utils.text_utils import UNTRUSTED_NOTE, as_data
-from app import telemetry
-from app.services.provider_keys import key_for
-from app.services.http_retry import with_retry
-
-
-# Groq retires models; override with GROQ_MODEL when this one goes
-GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
-GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 
 
 def _build_prompt(job: dict, candidate: dict, verification: dict | None, cover_letter: dict | None = None) -> str:
@@ -127,7 +118,6 @@ Return ONLY a valid JSON array with exactly this structure:
 Return ONLY the JSON array, no markdown, no explanation."""
 
 
-@telemetry.ai_call("groq", GROQ_MODEL)
 async def generate_interview_questions(
     job: dict,
     candidate: dict,
@@ -136,45 +126,15 @@ async def generate_interview_questions(
 ) -> list[dict] | None:
     """Call Groq API to generate interview questions. Returns list of dicts or None on failure."""
 
-    api_key = key_for("groq")
-    if not api_key:
-        print("[InterviewQ] No GROQ_API_KEY configured")
+    prompt = _build_prompt(job, candidate, verification, cover_letter)
+    try:
+        text = await groq_chat("You are a JSON-only response bot. Return valid JSON arrays only.", prompt,
+                               temperature=0.7, json_mode=True)
+    except AIServiceUnavailable as e:
+        print(f"[InterviewQ] Groq unavailable: {e}")
         return None
 
-    prompt = _build_prompt(job, candidate, verification, cover_letter)
-
-    payload = {
-        "model": GROQ_MODEL,
-        "messages": [
-            {"role": "system", "content": "You are a JSON-only response bot. Return valid JSON arrays only."},
-            {"role": "user", "content": prompt},
-        ],
-        "temperature": 0.7,
-        "max_tokens": 2000,
-        "response_format": {"type": "json_object"},
-    }
-
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-    }
-
     try:
-        async with httpx.AsyncClient(timeout=30) as client:
-            resp = await with_retry(lambda: client.post(GROQ_URL, json=payload, headers=headers), attempts=2)
-
-        if resp.status_code != 200:
-            print(f"[InterviewQ] Groq HTTP {resp.status_code}: {resp.text[:300]}")
-            return None
-
-        data = resp.json()
-        telemetry.ai_usage("groq", data.get("usage"))
-        text = (
-            data.get("choices", [{}])[0]
-            .get("message", {})
-            .get("content", "")
-        )
-
         # Parse JSON — handle both raw array and wrapped object
         cleaned = text.strip()
         if cleaned.startswith("```"):

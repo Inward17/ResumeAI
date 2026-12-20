@@ -3,10 +3,10 @@ import json
 from unittest.mock import AsyncMock, patch
 
 from app.services import scorecards as sc
-from app.services.fact_checker_service import AIServiceUnavailable
+from app.services.llm import AIServiceUnavailable
 from tests.conftest import create_owned_job
 
-GROQ = "app.routes.scorecard_routes._call_groq"
+GROQ = "app.routes.scorecard_routes.groq_chat"
 EVIDENCE = "Walked through sharding a 2 TB table and the rollback plan."
 
 

@@ -2,7 +2,7 @@
 import json
 from unittest.mock import AsyncMock, patch
 
-from app.services.fact_checker_service import AIServiceUnavailable
+from app.services.llm import AIServiceUnavailable
 
 URL = "/api/jobs/generate-description"
 ANSWER = json.dumps({
@@ -14,7 +14,7 @@ ANSWER = json.dumps({
 
 
 def _groq(answer=ANSWER):
-    return patch("app.routes.jd_routes._call_groq", new=AsyncMock(return_value=answer))
+    return patch("app.routes.jd_routes.groq_chat", new=AsyncMock(return_value=answer))
 
 
 async def test_success_shape_and_dedupe(client):
@@ -57,7 +57,7 @@ async def test_too_long_inputs_are_422(client):
 
 
 async def test_ai_down_is_503(client):
-    with patch("app.routes.jd_routes._call_groq", new=AsyncMock(side_effect=AIServiceUnavailable("down"))):
+    with patch("app.routes.jd_routes.groq_chat", new=AsyncMock(side_effect=AIServiceUnavailable("down"))):
         resp = await client.post(URL, json={"job_title": "QA"})
     assert resp.status_code == 503 and "AI service is down" in resp.json()["detail"]
 

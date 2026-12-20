@@ -44,7 +44,7 @@ class TestUnverifiedEmail:
 
     async def test_jd_generation_rejected(self, client, mock_db):
         _sign_in_as(_unverified())
-        with patch("app.routes.jd_routes._call_groq", new=AsyncMock()) as groq:
+        with patch("app.routes.jd_routes.groq_chat", new=AsyncMock()) as groq:
             resp = await client.post("/api/jobs/generate-description", json={"job_title": "Data Analyst"})
         assert resp.status_code == 403 and resp.json()["detail"] == DETAIL
         groq.assert_not_called()
