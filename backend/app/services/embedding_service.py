@@ -1,13 +1,33 @@
 """
-Local Embedding Service using FastEmbed
-Model: all-MiniLM-L6-v2 (22M params, 384-dimensional embeddings)
-Free, fast, runs locally without API calls
+Embeddings for skill matching: all-MiniLM-L6-v2 (384 dimensions).
+
+By default the model runs in this process with FastEmbed (downloaded on first use, or baked
+into the Docker image). Set EMBEDDING_SERVICE_URL to an OpenAI-compatible embeddings endpoint
+(for example Hugging Face text-embeddings-inference serving the same model at
+http://embeddings/v1/embeddings) and the model is never loaded here, so API-only containers
+can be built without the ML packages (docs/DOCKER.md#api-only-image-without-ml-packages).
+Set the same URL on the API and the worker so every vector comes from one model.
 """
+import math
+import os
 import threading
 from typing import List, Optional
 from math import sqrt
 
+import httpx
+
 EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
+DIMENSIONS = 384
+
+EMBEDDING_SERVICE_URL = os.getenv("EMBEDDING_SERVICE_URL", "").strip()
+EMBEDDING_SERVICE_KEY = os.getenv("EMBEDDING_SERVICE_KEY", "").strip()
+EMBEDDING_SERVICE_MODEL = os.getenv("EMBEDDING_SERVICE_MODEL", EMBEDDING_MODEL).strip()
+EMBEDDING_SERVICE_TIMEOUT = float(os.getenv("EMBEDDING_SERVICE_TIMEOUT", "30"))
+
+
+class EmbeddingUnavailable(RuntimeError):
+    """The embedding model can't be reached or loaded."""
+
 
 # Lazy-loaded singleton for efficiency
 _embedding_model = None
@@ -21,9 +41,51 @@ def _get_model():
         # Embeddings run in worker threads; load the model only once
         with _model_lock:
             if _embedding_model is None:
-                from fastembed import TextEmbedding
+                try:
+                    from fastembed import TextEmbedding
+                except ImportError as e:
+                    raise EmbeddingUnavailable(
+                        "No embedding model: set EMBEDDING_SERVICE_URL or install the ML packages") from e
                 _embedding_model = TextEmbedding(model_name=EMBEDDING_MODEL)
     return _embedding_model
+
+
+# One pooled client: concurrent skill scoring reuses connections instead of a TLS handshake per call
+_http = httpx.Client()
+
+
+def _number(x) -> float:
+    if isinstance(x, bool):  # True/False would pass float() as 1.0/0.0
+        raise TypeError("boolean in embedding")
+    return float(x)
+
+
+def _embed(texts: List[str]) -> List[List[float]]:
+    """Embeddings for non-empty texts, from the remote service when configured, else locally."""
+    if not EMBEDDING_SERVICE_URL:
+        return [emb.tolist() for emb in _get_model().embed(texts)]
+    headers = {"Authorization": f"Bearer {EMBEDDING_SERVICE_KEY}"} if EMBEDDING_SERVICE_KEY else {}
+    try:
+        r = _http.post(EMBEDDING_SERVICE_URL, json={"input": texts, "model": EMBEDDING_SERVICE_MODEL},
+                       headers=headers, timeout=EMBEDDING_SERVICE_TIMEOUT)
+        r.raise_for_status()
+        data = r.json()["data"]
+        # Each input's vector exactly once, matched by index: a duplicate or missing index
+        # would otherwise attach a vector to the wrong text
+        by_index = {d["index"]: d["embedding"] for d in data if type(d["index"]) is int}  # not bool
+        if len(data) != len(texts) or sorted(by_index) != list(range(len(texts))):
+            raise EmbeddingUnavailable(f"Embedding service must return one vector per input (indexes 0-{len(texts) - 1})")
+        vectors = [[_number(x) for x in by_index[i]] for i in range(len(texts))]
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
+        # Never log the response body or the key; the type and status are enough
+        status = getattr(getattr(e, "response", None), "status_code", None)
+        raise EmbeddingUnavailable(f"Embedding service failed ({type(e).__name__}{f' {status}' if status else ''})") from e
+    if any(len(v) != DIMENSIONS for v in vectors):
+        # Another model's vectors can't be compared with the stored 384-dimension ones
+        raise EmbeddingUnavailable(f"Embedding service must return vectors of {DIMENSIONS} dimensions")
+    if not all(math.isfinite(x) for v in vectors for x in v):
+        raise EmbeddingUnavailable("Embedding service returned a non-finite value")
+    return vectors
 
 
 def generate_embedding(text: str) -> List[float]:
@@ -37,11 +99,9 @@ def generate_embedding(text: str) -> List[float]:
         List of 384 floats representing the text embedding
     """
     if not text or not text.strip():
-        return [0.0] * 384
+        return [0.0] * DIMENSIONS
     
-    model = _get_model()
-    embeddings = list(model.embed([text.strip()]))
-    return embeddings[0].tolist()
+    return _embed([text.strip()])[0]
 
 
 def batch_generate_embeddings(texts: List[str]) -> List[List[float]]:
@@ -66,14 +126,12 @@ def batch_generate_embeddings(texts: List[str]) -> List[List[float]]:
             valid_indices.append(i)
     
     if not valid_texts:
-        return [[0.0] * 384 for _ in texts]
+        return [[0.0] * DIMENSIONS for _ in texts]
     
-    model = _get_model()
-    embeddings_gen = model.embed(valid_texts)
-    valid_embeddings = [emb.tolist() for emb in embeddings_gen]
+    valid_embeddings = _embed(valid_texts)
     
     # Reconstruct full list with zeros for empty texts
-    result = [[0.0] * 384 for _ in texts]
+    result = [[0.0] * DIMENSIONS for _ in texts]
     for idx, emb in zip(valid_indices, valid_embeddings):
         result[idx] = emb
     

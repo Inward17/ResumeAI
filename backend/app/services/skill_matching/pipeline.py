@@ -39,6 +39,7 @@ from typing import Any, Dict, List, Optional
 
 from .section_embedder import embed_sections, extract_section_texts
 from .evidence_scorer import score_all_skills
+from app.services.embedding_service import EmbeddingUnavailable
 
 logger = logging.getLogger(__name__)
 
@@ -136,6 +137,12 @@ async def run_unified_skill_scoring(
             "skill_scores":   skill_scores,
             "jd_match_score": jd_match_score,
         }
+
+    except EmbeddingUnavailable as exc:
+        # Every skill falls back to the keyword matcher together (resume_pipeline), so an
+        # embedding outage is never recorded as a candidate missing a skill
+        logger.warning("skill_matching: embeddings unavailable, using the keyword matcher: %s", exc)
+        return _empty
 
     except Exception as exc:
         logger.error(
