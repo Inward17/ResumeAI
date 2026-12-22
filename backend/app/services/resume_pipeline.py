@@ -27,7 +27,7 @@ from app.services import cover_letter_service
 from app.services import provider_keys, upload_store
 from app.services import erasure
 from app.services.status_history import history_entry
-from app.services import audit
+from app.services import audit, scoring
 from app.services import app_resume
 from urllib.parse import urlparse
 from app.utils.institutions import institution_from_education
@@ -726,7 +726,7 @@ UNCHECKED_SCORE_NOTE = ("Not scored: the check for hidden text in this file coul
 @telemetry.traced("resume.score")
 async def _create_application(candidate_id: str, job_id: str, verification_data: dict = None, *,
                               not_checked: bool = False, existing_only: bool = False,
-                              resume: dict | None = None) -> dict | None:
+                              resume: dict | None = None, rescore: bool = False) -> dict | None:
     """Create application record linking candidate to job with scores; returns its score_details.
 
     Raises JobDeleted, and leaves no application behind, when the job no longer exists.
@@ -737,6 +737,8 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
     resume: the upload being added (app.services.app_resume), stored on the application. Without
     it the application is rescored on the resume it already keeps (the candidate record's for
     applications saved before applications kept one).
+    rescore: only move an existing application to the job's current weights; returns None when it
+    is already on them, so an upload or Verify finishing meanwhile keeps its newer result.
 
     Args:
         candidate_id: The candidate's unique ID
@@ -785,7 +787,14 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
         github_verification_score = github_data.get("score", 0) or github_data.get("score100", 0)
         github_v2_data = github_data.get("github_v2_data") or {}
 
-    match_score = (verification.get("matchScore") or {}) if verification else {}
+    # ── Step 3: Load job requirements ─────────────────────────────────
+    job_doc = await db.jobs.find_one({"_id": ObjectId(job_id)})
+    if not job_doc:
+        raise JobDeleted(job_id)
+    # The job's own weights, so everyone in it is scored by the same rules
+    weights = scoring.weights_of(job_doc.get("scoring"))
+
+    match_score = scoring.weigh_match_score(verification, weights["credibility"])
     overall_credibility = match_score.get("overallCredibility", 0)
     score_source = "verified" if match_score else ("not_checked" if not_checked and not verification else "unverified")
     
@@ -797,11 +806,7 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
         f"source={'verified' if match_score else 'unverified'}"
     )
 
-    # ── Step 3: Load candidate resume + job requirements ──────────────
     parsed_resume = candidate_doc.get("parsed", {})
-    job_doc = await db.jobs.find_one({"_id": ObjectId(job_id)})
-    if not job_doc:
-        raise JobDeleted(job_id)
     required_skills = job_doc.get("required_skills", [])
     preferred_skills = job_doc.get("preferred_skills", [])
 
@@ -812,6 +817,7 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
         preferred_skills=preferred_skills,
         parsed=parsed_resume,
         github_v2_data=github_v2_data,
+        weights={section: percent / 100 for section, percent in weights["role_match"].items()},
     )
     skill_scores = scoring_result["skill_scores"]
     jd_match_score = scoring_result["jd_match_score"]
@@ -819,7 +825,10 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
     # FALLBACK: if the embedding pipeline couldn't score (None) or scored 0, use the
     # fuzzy keyword matcher. A job with no skills keeps None: "not available", never 0
     all_skills = required_skills + preferred_skills
-    if not jd_match_score and all_skills and not unchecked:
+    # With its own weights a 0 stands: the matcher ignores weights, so it would count
+    # evidence (such as the skills list) this workspace chose not to count
+    no_score = jd_match_score is None or (jd_match_score == 0 and weights["role_match"] == scoring.DEFAULTS["role_match"])
+    if no_score and all_skills and not unchecked:
         fallback_results = compute_skill_matches(all_skills, parsed_resume)
         if fallback_results:
             skill_scores = fallback_results
@@ -842,6 +851,7 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
         "missing_required_skills": missing_required,
         # Sources the credibility was computed from
         "sources_used": match_score.get("sourcesUsed") or [],
+        "weights": weights,
     }
     if unchecked:
         # The hidden-text check failed, so the parsed text may include text a reader can't see:
@@ -852,7 +862,10 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
     # One atomic upsert, safe to retry: scores refresh, but the recruiter's
     # status and notes on an existing application are left alone
     result = await db.applications.update_one(
-        {"candidate_id": candidate_id, "job_id": job_id},
+        {"candidate_id": candidate_id, "job_id": job_id,
+         # A re-score must not put details back on an application being anonymised
+         **({"anonymized_at": None, "anonymize_pending": None} if existing_only else {}),
+         **({"score_details.weights": scoring.not_on(weights)} if rescore else {})},
         {
             "$set": {"score_details": score_details, "updated_at": now,
                      **({"resume": resume} if resume is not None else {})},
@@ -865,15 +878,20 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
         return None
     # The job may have been deleted while scoring ran, after its applications were
     # cleared: don't leave one pointing at it (it would 404 for good)
-    if not await db.jobs.find_one({"_id": ObjectId(job_id)}, {"_id": 1}):
+    job_now = await db.jobs.find_one({"_id": ObjectId(job_id)}, {"scoring": 1})
+    if not job_now:
         await db.applications.delete_one({"candidate_id": candidate_id, "job_id": job_id})
         raise JobDeleted(job_id)
+    if scoring.weights_of(job_now.get("scoring")) != weights:
+        # The job moved to other weights while this ran, and its re-score may already have passed this one
+        return await _create_application(candidate_id, job_id, verification, existing_only=True, not_checked=not_checked)
     # Verification and scoring are the AI's work, not a person's. Status words and counts only:
     # discrepancies quote the resume, and audit events never hold candidate text.
     vstatus = (verification or {}).get("verificationStatus") or {}
     await audit.record("ai", "candidate.scored", job_doc.get("org_id"),
                        target={"job_id": job_id, "candidate_id": candidate_id},
                        details={"new_application": bool(result.upserted_id), "score_source": score_details["score_source"],
+                                **({"rescored": True} if rescore else {}),
                                 "verification": {
                                     **{k: v for k, v in vstatus.items() if k in _VERIFICATION_STATUS_KEYS and isinstance(v, str)},
                                     "sources": {k: v for k, v in (vstatus.get("sources") or {}).items()

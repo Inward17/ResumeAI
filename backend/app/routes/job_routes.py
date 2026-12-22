@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from app.auth import AuthUser, get_current_user, require_job_action, visible_job
 from app.database import db
 from app.org import access, job_filter, reject_api_key, require_action
-from app.services import audit
+from app.services import audit, scoring
 from app.services.candidate_status import SHORTLISTED_STATUSES
 from app.services.job_deletion import remove_job
 
@@ -181,6 +181,8 @@ async def create_job(job: JobCreate, user: AuthUser = Depends(get_current_user))
     job_data["owner_uid"] = user.uid
     job_data["org_id"] = acc["org_id"]
     job_data["team_uids"] = []
+    # Kept when the workspace's weights change later, so everyone in the job is scored alike
+    job_data["scoring"] = await scoring.for_org(acc["org_id"])
     job_data["posted_at"] = datetime.utcnow()
     job_data["total_candidates"] = 0
     job_data["screened"] = 0

@@ -27,6 +27,9 @@ Evidence weights reflect evidential reliability:
     skills      → 0.10   (self-declared — weakest, most gameable)
 
 A skill backed only by the skills list scores at most SKILLS_ONLY_CAP.
+
+These are the defaults: a workspace can set its own weights (app.services.scoring).
+A section with weight 0 is left out entirely.
 """
 
 from __future__ import annotations
@@ -98,6 +101,7 @@ async def score_skill(
     skill: str,
     section_embeddings: Dict[str, List[float]],
     section_texts: Optional[Dict[str, str]] = None,
+    weights: Optional[Dict[str, float]] = None,
 ) -> Dict[str, Any]:
     """
     Compute the evidence-weighted score (0–10) for a single *skill*.
@@ -105,6 +109,7 @@ async def score_skill(
     Args:
         skill:              Raw skill name from the job description.
         section_embeddings: Pre-computed embeddings keyed by section name.
+        weights:            Section weights to use instead of SECTION_WEIGHTS.
 
     Returns:
         {
@@ -117,6 +122,7 @@ async def score_skill(
     """
     from app.services.embedding_service import EmbeddingUnavailable, generate_embedding, cosine_similarity
 
+    weights = weights or SECTION_WEIGHTS
     canonical = normalize_skill(skill)
     phrase = _skill_phrase(canonical)
 
@@ -154,15 +160,15 @@ async def score_skill(
     terms = list(dict.fromkeys([skill.strip(), canonical]))
     section_evidence = {
         sec: 1.0 if _mentions((section_texts or {}).get(sec, ""), terms) else _evidence(sim)
-        for sec, sim in section_sims.items()
+        for sec, sim in section_sims.items() if weights.get(sec)
     }
 
-    weighted_sum = sum(SECTION_WEIGHTS.get(sec, 0.0) * ev for sec, ev in section_evidence.items())
-    max_bonus = max(section_evidence.values()) * MAX_BONUS_WEIGHT
+    weighted_sum = sum(weights[sec] * ev for sec, ev in section_evidence.items())
+    max_bonus = max(section_evidence.values(), default=0.0) * MAX_BONUS_WEIGHT
 
     # ── Normalise to 0–10 over the sections this resume has ─────────────────
     # (no GitHub or projects section must not cap the score)
-    score_max = sum(SECTION_WEIGHTS.get(sec, 0.0) for sec in section_evidence) + MAX_BONUS_WEIGHT
+    score_max = sum(weights[sec] for sec in section_evidence) + MAX_BONUS_WEIGHT
     score = round(min((weighted_sum + max_bonus) / score_max, 1.0) * 10, 2)
     if section_evidence.get("skills") == 1.0 and all(
         ev < _OTHER_EVIDENCE for sec, ev in section_evidence.items() if sec != "skills"
@@ -183,13 +189,14 @@ async def score_all_skills(
     required_skills: List[str],
     section_embeddings: Dict[str, List[float]],
     section_texts: Optional[Dict[str, str]] = None,
+    weights: Optional[Dict[str, float]] = None,
 ) -> List[Dict[str, Any]]:
     """
     Score all required skills concurrently against pre-computed section
     embeddings.  Returns a list in the same order as *required_skills*.
     """
     results = await asyncio.gather(
-        *[score_skill(skill, section_embeddings, section_texts) for skill in required_skills],
+        *[score_skill(skill, section_embeddings, section_texts, weights) for skill in required_skills],
         return_exceptions=True,
     )
 

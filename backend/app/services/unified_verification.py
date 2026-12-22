@@ -17,6 +17,7 @@ from app.services.github_services_v2 import verify_github, GitHubVerificationRes
 from app.services.coding_profiles import fetch_all as fetch_coding_profiles, check_profiles
 from app.services.portfolios import fetch_all as fetch_portfolios, check_portfolios
 from app.services.http_retry import source_status
+from app.services import scoring
 from app.models.verification_data_model import (
     VerificationDataModel,
     GitHubDataModel,
@@ -40,7 +41,7 @@ from app.models.verification_data_model import (
 logger = logging.getLogger(__name__)
 
 # Most the web check ("organisation found") can contribute, on 0-100
-WEB_CHECK_MAX = 50
+WEB_CHECK_MAX = scoring.WEB_CHECK_MAX
 
 # Fuzzy score (0-100) at which a resume entry counts as present on LinkedIn
 LINKEDIN_MATCH_THRESHOLD = 80
@@ -605,37 +606,16 @@ class UnifiedVerificationService:
         if github_data and github_data.success:
             skills_match = github_data.score100 if github_data.score100 else github_data.score
         
-        # Overall credibility is weighted average
-        # GitHub (50%) + LinkedIn presence (20%) + Web verification (30%)
-        overall = 0
-        weights = 0
-        used: List[str] = []
-        
-        github_score = github_data.score100 if (github_data and github_data.score100) else (github_data.score if github_data else 0)
-        if github_data and github_data.success:
-            overall += github_score * 0.5
-            weights += 0.5
-            used.append("github")
-        
-        # LinkedIn scores by agreement with the resume, not mere existence
-        if linkedin_match is not None:
-            overall += linkedin_match * 0.2
-            weights += 0.2
-            used.append("linkedin")
-        
-        if web_scores:
-            # The web check only shows the organisations exist, not that the
-            # candidate worked or studied there, so it can't carry the score alone
-            avg_web = min(sum(web_scores) / len(web_scores), WEB_CHECK_MAX)
-            overall += avg_web * 0.3
-            weights += 0.3
-            used.append("webCheck")
-
-        # Sources that failed or were unavailable are left out and the weights re-normalised
-        if not used:
+        # Weighted average with the default weights; a job with its own weights
+        # gets its credibility from these stored scores (app.services.scoring)
+        github_score = (github_data.score100 or github_data.score) if github_data and github_data.success else None
+        overall_credibility, used = scoring.credibility(
+            # LinkedIn scores by agreement with the resume, not mere existence
+            {"github": github_score, "linkedin": linkedin_match, "webCheck": scoring.web_score(web_scores)},
+            scoring.DEFAULTS["credibility"])
+        if overall_credibility is None:
             return None
-        overall_credibility = round(overall / weights, 2)
-        
+
         return MatchScoreModel(
             experienceMatch=experience_match,
             skillsMatch=skills_match,
