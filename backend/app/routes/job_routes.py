@@ -19,6 +19,8 @@ logger = logging.getLogger(__name__)
 
 JobStatus = Literal["Active", "Draft", "Closed"]
 
+MAX_SALARY = 10**12  # MongoDB stores at most 8-byte integers
+
 router = APIRouter(prefix="/jobs", tags=["jobs"])
 
 
@@ -35,8 +37,8 @@ class JobCreate(BaseModel):
     # "Draft" jobs used to be saved as active (is_active was the only field)
     status: Optional[JobStatus] = None
     department: Optional[str] = None
-    salary_min: Optional[int] = Field(default=None, ge=0)
-    salary_max: Optional[int] = Field(default=None, ge=0)
+    salary_min: Optional[int] = Field(default=None, ge=0, le=MAX_SALARY)
+    salary_max: Optional[int] = Field(default=None, ge=0, le=MAX_SALARY)
 
 
 class JobUpdate(BaseModel):
@@ -50,8 +52,8 @@ class JobUpdate(BaseModel):
     is_active: Optional[bool] = None
     status: Optional[JobStatus] = None
     department: Optional[str] = None
-    salary_min: Optional[int] = Field(default=None, ge=0)
-    salary_max: Optional[int] = Field(default=None, ge=0)
+    salary_min: Optional[int] = Field(default=None, ge=0, le=MAX_SALARY)
+    salary_max: Optional[int] = Field(default=None, ge=0, le=MAX_SALARY)
 
 
 class TeamUpdate(BaseModel):
@@ -92,8 +94,8 @@ def job_helper(job: dict) -> dict:
         "id": str(job["_id"]),
         "job_title": job.get("job_title", ""),
         "job_description": job.get("job_description", ""),
-        "required_skills": job.get("required_skills", []),
-        "preferred_skills": job.get("preferred_skills", []),
+        "required_skills": job.get("required_skills") or [],
+        "preferred_skills": job.get("preferred_skills") or [],
         "experience_level": job.get("experience_level"),
         "employment_type": job.get("employment_type"),
         "location": job.get("location"),
@@ -178,6 +180,7 @@ async def create_job(job: JobCreate, user: AuthUser = Depends(get_current_user))
     acc = await access(user)
     require_action(acc, "job.create")
     job_data = _sync_status(job.model_dump())
+    job_data["preferred_skills"] = job.preferred_skills or []  # null means none
     job_data["owner_uid"] = user.uid
     job_data["org_id"] = acc["org_id"]
     job_data["team_uids"] = []

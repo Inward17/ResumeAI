@@ -52,7 +52,7 @@ def _zone(tz: str) -> str:
     try:
         ZoneInfo(tz)
         return tz
-    except (ZoneInfoNotFoundError, ValueError):
+    except (ZoneInfoNotFoundError, ValueError, OSError):  # OSError: a folder ("America") or an overlong name
         raise ValueError("Unknown timezone")
 
 

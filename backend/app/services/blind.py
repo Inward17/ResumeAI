@@ -111,7 +111,7 @@ class Masker:
         """Degree level and field only: school names and years removed."""
         from app.utils.institutions import institution_from_education
         parts = []
-        for part in re.split(r"\s*[,|]\s*", self.text(line)):
+        for part in re.split(r"[,|]", " ".join(self.text(line).split())):
             part = _YEAR.sub("", part)
             part = re.sub(r"\(\s*[-–—to\s]*\)", "", part).strip(" -–—:()")
             if part and HIDDEN not in part and not institution_from_education(part):

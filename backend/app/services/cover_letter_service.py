@@ -48,16 +48,18 @@ def content_matches_extension(ext: str, content: bytes) -> bool:
 
 # ── Classification ─────────────────────────────────────────────────────────
 
-_SALUTATION = re.compile(r"^\s*(dear\b|to whom it may concern|hello\b|greetings\b)", re.I | re.M)
+# Leading space is matched within one line only: "^\s*" also runs over the blank lines that follow,
+# which takes quadratic time on a document with thousands of them, on the event loop
+_SALUTATION = re.compile(r"^[^\S\n]*(dear\b|to whom it may concern|hello\b|greetings\b)", re.I | re.M)
 _CLOSING = re.compile(
-    r"^\s*(sincerely|yours sincerely|yours faithfully|yours truly|best regards|kind regards|warm regards|"
+    r"^[^\S\n]*(sincerely|yours sincerely|yours faithfully|yours truly|best regards|kind regards|warm regards|"
     r"regards|respectfully|best wishes|thank you for your (time|consideration))\b", re.I | re.M)
 _LETTER_PHRASES = re.compile(
     r"\b(i am writing|i'm writing|to apply for|my application for|the (position|role) of|i am excited|"
     r"i look forward to|i would welcome)\b", re.I)
 _SECTION = re.compile(
-    r"^\s*(education|experience|work experience|professional experience|employment( history)?|skills|"
-    r"technical skills|projects|certifications|achievements|summary|objective|publications|internships?)\s*:?\s*$",
+    r"^[^\S\n]*(education|experience|work experience|professional experience|employment( history)?|skills|"
+    r"technical skills|projects|certifications|achievements|summary|objective|publications|internships?)[^\S\n]*(?::[^\S\n]*)?$",
     re.I | re.M)
 
 

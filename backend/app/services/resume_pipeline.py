@@ -10,6 +10,7 @@ import re
 import traceback
 import asyncio
 from bson import ObjectId
+from rapidfuzz import fuzz, process
 from typing import List, Dict, Any
 from datetime import datetime
 from app import telemetry
@@ -21,6 +22,7 @@ from app.services import portfolios as portfolio_checks
 from app.services.project_reviews import from_resume as project_links_from_resume
 from app.utils.file_utils import (MAX_DOCUMENT_PAGES, UnreadableDocument, extract_document_bounded, hidden_text_flag)
 from app.org import verification_settings
+from app.services.skill_matching.normalizer import SKILL_ALIASES, normalize_skill
 from app.services.skill_matching.pipeline import run_unified_skill_scoring
 from app.services.task_queue import claim_taken, claimed
 from app.services import cover_letter_service
@@ -38,6 +40,35 @@ logger = logging.getLogger(__name__)
 TEXT_EXTRACT_TIMEOUT_SECONDS = int(os.getenv("TEXT_EXTRACT_TIMEOUT_SECONDS", "60"))
 
 
+def _names_skill(skill: str, text: str) -> bool:
+    """``skill`` as whole words in lowercase ``text``. "+" and "#" are part of a name: "c" isn't in "c++".
+
+    A version ("html5") or, from three letters, a plural ("apis") may follow; ".net" may end a word ("asp.net").
+    """
+    before = r"(?<![\w+#])" if skill[0].isalnum() else ""
+    after = r"(?:\d+|s)?" if len(skill) > 2 else r"\d*"
+    return bool(re.search(rf"{before}{re.escape(skill)}{after}(?![\w+#])", text))
+
+
+def _skill_aliases(skill: str) -> set:
+    """Other names for the same skill ("reactjs", "react.js" for "react")."""
+    canonical = normalize_skill(skill)
+    return {canonical, *(alias for alias, name in SKILL_ALIASES.items() if name == canonical)} - {skill}
+
+
+def _near_skill(skill: str, text: str) -> bool:
+    """A near spelling of ``skill`` in lowercase ``text`` ("postgres" for "postgresql").
+
+    Whole words are compared, never parts of one. Names under 5 letters must match exactly:
+    one letter apart is another skill ("rust", "trust").
+    """
+    if len(skill) < 5:
+        return False
+    words, size = re.findall(r"[\w+#.-]+", text), len(skill.split())
+    phrases = {" ".join(words[i:i + n]) for n in {max(1, size - 1), size, size + 1} for i in range(len(words) - n + 1)}
+    return process.extractOne(skill, phrases, scorer=fuzz.ratio, score_cutoff=85) is not None
+
+
 def compute_skill_matches(
     required_skills: List[str],
     parsed: Dict[str, Any],
@@ -49,20 +80,16 @@ def compute_skill_matches(
 
     Score table:
       10 — exact match in skills section
-       8 — fuzzy match (≥85%) in skills section (handles "ReactJS" vs "React")
+       8 — alias or near spelling in skills section (handles "ReactJS" vs "React")
        7 — exact match in experience text
        6 — exact match in project descriptions / names
-       4 — fuzzy match (≥75%) anywhere in the resume
+       4 — near spelling anywhere in the resume
        0 — not found
+
+    Skills match whole words only: "Java" is not in "JavaScript", nor "R" in "React".
 
     This function is pure and stateless — no DB or network access.
     """
-    try:
-        from rapidfuzz import fuzz
-    except ImportError:
-        # Graceful degradation: binary scoring if rapidfuzz unavailable
-        fuzz = None
-
     # ── Build searchable text from each resume section ───────────────────
     raw_skills = parsed.get("skills", "") or ""
     if isinstance(raw_skills, list):
@@ -93,34 +120,37 @@ def compute_skill_matches(
 
     results = []
     for skill in required_skills:
-        skill_lower = skill.lower()
+        skill_lower = skill.lower().strip()
+        if not skill_lower:
+            results.append({"skill": skill, "score": 0, "found": False, "match_location": "not_found"})
+            continue
 
         # ── Priority 1: exact in skills section ──────────────────────────
-        if skill_lower in skills_text:
+        if _names_skill(skill_lower, skills_text):
             results.append({"skill": skill, "score": 10, "found": True,
                             "match_location": "skills_section"})
             continue
 
-        # ── Priority 2: fuzzy in skills section ──────────────────────────
-        if fuzz and fuzz.partial_ratio(skill_lower, skills_text) >= 85:
+        # ── Priority 2: alias or near spelling in skills section ─────────
+        if any(_names_skill(a, skills_text) for a in _skill_aliases(skill_lower)) or _near_skill(skill_lower, skills_text):
             results.append({"skill": skill, "score": 8, "found": True,
                             "match_location": "skills_section_fuzzy"})
             continue
 
         # ── Priority 3: exact in experience ──────────────────────────────
-        if skill_lower in exp_text:
+        if _names_skill(skill_lower, exp_text):
             results.append({"skill": skill, "score": 7, "found": True,
                             "match_location": "experience"})
             continue
 
         # ── Priority 4: exact in projects ─────────────────────────────────
-        if skill_lower in proj_text:
+        if _names_skill(skill_lower, proj_text):
             results.append({"skill": skill, "score": 6, "found": True,
                             "match_location": "projects"})
             continue
 
         # ── Priority 5: fuzzy anywhere ────────────────────────────────────
-        if fuzz and fuzz.partial_ratio(skill_lower, full_text) >= 75:
+        if _near_skill(skill_lower, full_text):
             results.append({"skill": skill, "score": 4, "found": True,
                             "match_location": "fuzzy_anywhere"})
             continue
@@ -154,7 +184,10 @@ def extract_github_username(github_url: str) -> str | None:
     if "github.com" in github_url.lower():
         if "://" not in github_url:
             github_url = "https://" + github_url
-        parsed = urlparse(github_url)
+        try:
+            parsed = urlparse(github_url)
+        except ValueError:  # e.g. "https://[github.com"
+            return None
         if (parsed.hostname or "") not in ("github.com", "www.github.com"):
             return None
         github_url = parsed.path.strip("/").split("/")[0]
@@ -176,7 +209,10 @@ def extract_linkedin_url(linkedin: str) -> str | None:
             return f"https://linkedin.com/in/{linkedin}"
         else:
             return None
-    parsed = urlparse(linkedin)
+    try:
+        parsed = urlparse(linkedin)
+    except ValueError:  # e.g. "https://["
+        return None
     host = (parsed.hostname or "").lower()
     if parsed.scheme.lower() not in ("http", "https") or not (host == "linkedin.com" or host.endswith(".linkedin.com")):
         return None
@@ -802,8 +838,8 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
     job_doc = await db.jobs.find_one({"_id": ObjectId(job_id)})
     if not job_doc:
         raise JobDeleted(job_id)
-    required_skills = job_doc.get("required_skills", [])
-    preferred_skills = job_doc.get("preferred_skills", [])
+    required_skills = job_doc.get("required_skills") or []
+    preferred_skills = job_doc.get("preferred_skills") or []
 
     # ── Step 4: Unified skill evidence scoring ────────────────────────
     unchecked = bool(candidate_doc and candidate_doc.get("hidden_text_unchecked"))
