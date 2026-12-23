@@ -15,7 +15,7 @@ from difflib import SequenceMatcher
 from app.database import db
 from app.services.llm import AIServiceUnavailable, groq_chat
 from app.services.task_queue import IN_PROGRESS_STATUSES, UPLOADS_ONLY, claimed
-from app.utils.file_utils import UnreadableDocument, extract_document_bounded
+from app.utils.file_utils import UnreadableDocument, content_matches_type, extract_document_bounded
 from app.utils.text_utils import as_data
 
 logger = logging.getLogger(__name__)
@@ -36,14 +36,7 @@ AI_BAD_ANSWER = "Analysis unavailable: the AI returned an answer that couldn't b
 
 # ── Upload checks ───────────────────────────────────────────────────────────
 
-_MAGIC = {"pdf": (b"%PDF-",), "docx": (b"PK\x03\x04",), "doc": (b"\xd0\xcf\x11\xe0", b"PK\x03\x04")}
-
-
-def content_matches_extension(ext: str, content: bytes) -> bool:
-    """Minimal content check so a file is what its extension says."""
-    if ext == "txt":
-        return b"\x00" not in content[:4096]
-    return content.startswith(_MAGIC.get(ext, (b"\x00\x00invalid",)))
+content_matches_extension = content_matches_type
 
 
 # ── Classification ─────────────────────────────────────────────────────────

@@ -14,7 +14,7 @@ from app.database import db
 from app.services.coding_profiles import profile_url
 from app.services import portfolios as portfolio_checks
 from app.utils.fast_json import json_response
-from app.utils.file_utils import (content_matches_type)
+from app.utils.file_utils import content_matches_type, type_error
 from app.services.quota import rate_limit, refund_quota, use_quota
 from app.org import ensure_org, reject_api_key
 from app.services.task_queue import task_queue, TERMINAL_STATUSES, UPLOADS_ONLY
@@ -86,7 +86,7 @@ async def upload_resumes(
         if len(content) > max_bytes:
             raise HTTPException(413, f"{file.filename} is larger than {MAX_UPLOAD_MB} MB")
         if not content_matches_type(ext, content):
-            raise HTTPException(400, f"{file.filename} is not a valid .{ext} file")
+            raise HTTPException(400, type_error(file.filename, ext, content))
 
     # The permission check loaded the job from the caller's workspace (and refused one being
     # deleted), so its org_id is the caller's: no second workspace lookup

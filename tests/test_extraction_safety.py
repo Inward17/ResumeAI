@@ -79,6 +79,21 @@ class TestPdfHiddenText:
         assert doc.hidden == ""
         assert "Scaled text" in doc.text and "CTM text" in doc.text and "White on band" in doc.text
 
+    @pytest.mark.parametrize("stream", [
+        line(600, b"Kubernetes", pre=b"0.93 0.93 0.93 rg"),                                     # pale grey
+        line(600, b"Kubernetes") + b"1 1 1 rg 40 590 400 30 re f\n",                          # covered by a box
+        b"0 0 0 rg 40 590 400 30 re f\n" + line(600, b"Kubernetes"),                          # black on black
+        b"q 0 0 1 1 re W n " + line(600, b"Kubernetes") + b"Q\n",                             # clipped away
+        line(600, b"Kubernetes", size=b"2.5"),                                                # tiny
+    ])
+    def test_text_that_does_not_show_on_the_drawn_page_is_hidden(self, stream):
+        doc = extract_document("r.pdf", make_pdf(line(700, b"Jane Doe, SQL.") + stream))
+        assert doc.text == "Jane Doe, SQL." and "Kubernetes" in doc.hidden
+
+    def test_pale_but_readable_text_is_kept(self):
+        doc = extract_document("r.pdf", make_pdf(line(700, b"i. l - Jane | SQL", pre=b"0.6 0.6 0.6 rg", size=b"7")))
+        assert doc.hidden == "" and "Jane | SQL" in doc.text
+
     def test_ocr_layer_over_a_scan_is_kept(self):
         # A scanned page (full-page image) with an invisible OCR text layer is a real text PDF
         pdf = make_pdf(b"q 612 0 0 792 0 0 cm BI /W 1 /H 1 /BPC 8 /CS /G ID \x80 EI Q\n"
@@ -237,6 +252,56 @@ class TestDocxHiddenText:
             r.font.hidden = False  # the run's own setting wins over its style
         doc = extract_document("r.docx", _docx_bytes(build))
         assert "Jane Doe" in doc.text and "Shown anyway" in doc.text and doc.hidden == ""
+
+
+    def test_pale_and_matching_colours_are_hidden(self):
+        def build(d):
+            d.add_paragraph("Python developer")
+            d.add_paragraph().add_run("Kubernetes").font.color.rgb = RGBColor(0xEE, 0xEE, 0xEE)
+            p = d.add_paragraph()
+            p.add_run("Terraform").font.color.rgb = RGBColor(0x1F, 0x38, 0x64)
+            _shade(p)
+        doc = extract_document("r.docx", _docx_bytes(build))
+        assert doc.text == "Python developer" and "Kubernetes" in doc.hidden and "Terraform" in doc.hidden
+
+    def test_tables_headers_and_text_boxes_are_read_in_order(self):
+        def build(d):
+            d.sections[0].header.paragraphs[0].text = "Asha Verma"
+            d.add_paragraph("Summary")
+            table = d.add_table(rows=1, cols=2)
+            table.cell(0, 0).text, table.cell(0, 1).text = "Skills", "Python"
+            nested = table.cell(0, 1).add_table(rows=1, cols=1)
+            nested.cell(0, 0).text = "Kafka"
+            white = table.cell(0, 0).add_paragraph().add_run("On dark cell")
+            white.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+            shd = OxmlElement("w:shd")
+            shd.set(qn("w:val"), "clear")
+            shd.set(qn("w:fill"), "1F3864")
+            table.cell(0, 0)._tc.get_or_add_tcPr().append(shd)
+            box = d.add_paragraph("Before box").add_run()._r
+            content = OxmlElement("w:txbxContent")
+            inner = OxmlElement("w:p")
+            run, text = OxmlElement("w:r"), OxmlElement("w:t")
+            text.text = "In a text box"
+            run.append(text), inner.append(run), content.append(inner)
+            pict = OxmlElement("w:pict")
+            pict.append(content), box.append(pict)
+            d.sections[0].footer.paragraphs[0].text = "asha@example.test"
+        doc = extract_document("r.docx", _docx_bytes(build))
+        assert [x for x in doc.text.split("\n") if x] == ["Asha Verma", "Summary", "Skills", "On dark cell", "Python", "Kafka",
+                                                          "Before box", "In a text box", "asha@example.test"]
+        assert doc.hidden == ""
+
+
+class TestOldFiles:
+    def test_text_from_older_windows_programs(self):
+        for encoding in ("utf-8", "utf-8-sig", "utf-16", "cp1252"):
+            assert read_file("r.txt", "José – Python".encode(encoding)) == "José – Python", encoding
+
+    def test_word_97_message_says_what_to_do(self):
+        from app.utils.file_utils import type_error
+        assert ".docx or PDF" in type_error("cv.doc", "doc", b"\xD0\xCF\x11\xE0")
+        assert type_error("cv.pdf", "pdf", b"hello") == "cv.pdf is not a valid .pdf file"
 
 
 class TestHiddenTextFlag:
