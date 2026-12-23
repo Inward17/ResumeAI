@@ -13,6 +13,7 @@ token_hash + offered_slots + token_expires_at (self-scheduling), created_at, his
 hashed, expiring link is the credential, and only job title, workspace name,
 interviewer names and slot times are revealed.
 """
+import asyncio
 import contextlib
 import hashlib
 import html
@@ -26,12 +27,14 @@ from bson import ObjectId
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, field_validator
 from pymongo import ReturnDocument
+from pymongo.errors import DuplicateKeyError
 
 from app.auth import AuthUser, get_current_user, require_job_action
 from app.database import db
 from app.org import APP_URL, RESTRICTED_ROLES, access, job_filter, oid, reject_api_key, require_action, send_email
 from app.services.status_history import EARLY_STATUSES
 from app.services import app_resume, blind, erasure, integrations, provider_keys, scheduling
+from app.services.candidate_status import normalize_status
 from app.services.integrations import ProviderError
 from app.services.quota import rate_limit
 from app.services.scheduling import iso, local_time, naive, utc
@@ -45,6 +48,8 @@ public_router = APIRouter(prefix="/public/schedule", tags=["scheduling"])
 
 LINK_DAYS = 7
 MAX_RANGE_DAYS = 31
+MAX_DAYS_AHEAD = 366
+LOCK_WAIT_SECONDS = 15
 UPCOMING = ["proposed", "booking", "scheduled"]
 
 
@@ -73,6 +78,13 @@ class AvailabilityIn(_Base):
     work_start: time = time(9)
     work_end: time = time(17)
     include_weekends: bool = False
+
+    @field_validator("work_start", "work_end")
+    @classmethod
+    def _plain_time(cls, v):
+        if v.tzinfo:
+            raise ValueError("Working hours are in the chosen timezone: send them without an offset")
+        return v
 
 
 class _Where(_Base):
@@ -132,6 +144,78 @@ async def _interview(interview_id: str, user: AuthUser) -> tuple:
 
 # ── Helpers ─────────────────────────────────────────────────────────────
 
+def _bookable(value: datetime) -> datetime:
+    """The requested time in UTC; 400 unless it is within the next year."""
+    try:
+        start = utc(value)
+    except OverflowError:  # year 1 or 9999 with an offset
+        raise HTTPException(400, "Pick a time within the next year")
+    now = datetime.now(timezone.utc)
+    if start <= now:
+        raise HTTPException(400, "Pick a time in the future")
+    if start > now + timedelta(days=MAX_DAYS_AHEAD):
+        raise HTTPException(400, "Pick a time within the next year")
+    return start
+
+
+async def _closed(job_id: str, candidate_id: str) -> Optional[str]:
+    """Why no new interview can be booked for this application, or None."""
+    job = await db.jobs.find_one({"_id": oid(job_id)}, {"status": 1, "is_active": 1}) or {}
+    if (job.get("status") or ("Active" if job.get("is_active", True) else "Closed")) == "Closed":
+        return "This job is closed. Reopen it to book interviews."
+    app = await db.applications.find_one({"job_id": job_id, "candidate_id": candidate_id}, {"status": 1}) or {}
+    if normalize_status(app.get("status")) == "Rejected":
+        return "This candidate was rejected. Move them to another stage to book an interview."
+    return None
+
+
+async def _require_open(job_id: str, candidate_id: str) -> None:
+    reason = await _closed(job_id, candidate_id)
+    if reason:
+        raise HTTPException(409, reason)
+
+
+@contextlib.asynccontextmanager
+async def _hold(uids: List[str]):
+    """Hold these interviewers while a time is checked and booked, so two bookings can't both find it free.
+
+    One ``interviewer_locks`` document per person, taken in a fixed order (no deadlock). A lock left
+    by a crash runs out with the booking claim it protected."""
+    token = secrets.token_hex(8)
+    give_up = datetime.utcnow() + timedelta(seconds=LOCK_WAIT_SECONDS)
+    try:
+        for uid in sorted(set(uids)):
+            while True:
+                now = datetime.utcnow()
+                try:
+                    await db.interviewer_locks.update_one(
+                        {"_id": uid, "until": {"$lt": now}},
+                        {"$set": {"token": token, "until": now + timedelta(seconds=scheduling.BOOKING_CLAIM_TIMEOUT)}},
+                        upsert=True)
+                    break
+                except DuplicateKeyError:  # someone else holds it
+                    if now >= give_up:
+                        raise HTTPException(409, "Another interview with these interviewers is being booked right now. "
+                                                 "Try again in a moment.")
+                    await asyncio.sleep(0.1)
+        yield
+    finally:
+        await db.interviewer_locks.delete_many({"token": token})
+
+
+async def _own_busy(uids: List[str], start: datetime, end: datetime, except_id=None) -> dict:
+    """{uid: intervals} of interviews booked in the app, also for people with no calendar connected."""
+    busy = {}
+    async for iv in db.interviews.find(
+            {"interviewer_uids": {"$in": uids}, "status": "scheduled", "_id": {"$ne": except_id},
+             "start": {"$lt": naive(end)}, "end": {"$gt": naive(start)}},
+            {"interviewer_uids": 1, "start": 1, "end": 1}):
+        for uid in iv["interviewer_uids"]:
+            if uid in uids:
+                busy.setdefault(uid, []).append((utc(iv["start"]), utc(iv["end"])))
+    return busy
+
+
 def _hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
@@ -182,10 +266,11 @@ async def _busy_by_person(org_id: str, people: List[dict], start: datetime, end:
 
 
 async def _conflicts(org_id: str, people: List[dict], start: datetime, end: datetime,
-                     ignore: Optional[tuple] = None) -> List[str]:
-    """Names of interviewers whose calendar is busy during [start, end).
+                     moving: Optional[dict] = None) -> List[str]:
+    """Names of interviewers who are busy during [start, end): in their calendar, or in an interview
+    booked here. Call it while holding them (_hold), and book before letting go.
 
-    ``ignore`` is the interview's current slot when rescheduling, so its own event doesn't count.
+    ``moving`` is the interview being rescheduled, so its own slot doesn't count.
     ponytail: a busy block exactly equal to the old slot is skipped; if the provider merged it with an
     adjacent meeting it still counts as busy. Exclude by event id if that bites.
     """
@@ -193,9 +278,11 @@ async def _conflicts(org_id: str, people: List[dict], start: datetime, end: date
     failed = [u for u in unchecked if u.get("failed")]
     if failed:  # a connected calendar we couldn't read is not a free one
         raise ProviderError(f"Couldn't check {failed[0].get('name') or 'an interviewer'}'s calendar: {failed[0]['reason']}")
-    names = {p["uid"]: p.get("name") or p.get("email") for p in people}
-    return [names[uid] for uid, intervals in busy.items()
-            if any(s < end and start < e and (s, e) != ignore for s, e in intervals)]
+    ignore = (utc(moving["start"]), utc(moving["end"])) if moving else None
+    taken = {uid for uid, intervals in busy.items()
+             if any(s < end and start < e and (s, e) != ignore for s, e in intervals)}
+    taken |= set(await _own_busy([p["uid"] for p in people], start, end, (moving or {}).get("_id")))
+    return [p.get("name") or p.get("email") for p in people if p["uid"] in taken]
 
 
 async def _event_connection(iv: dict) -> Optional[dict]:
@@ -226,10 +313,36 @@ def _out(iv: dict) -> dict:
 
 
 async def _shown(docs: list) -> list:
-    """_out of each; blind screening: a link offered before the candidate reached Interview shows the pseudonym."""
+    """_out of each, with what makes it look stale (``notes``); blind screening: a link offered before
+    the candidate reached Interview shows the pseudonym."""
     hidden = await blind.masked_pairs((d["job_id"], d["candidate_id"]) for d in docs)
-    return [_out(d) | ({"candidate_name": blind.pseudonym(d["candidate_id"])}
+    notes = await _notes(docs)
+    return [_out(d) | {"notes": notes[d["_id"]]} | ({"candidate_name": blind.pseudonym(d["candidate_id"])}
                        if (d["job_id"], d["candidate_id"]) in hidden else {}) for d in docs]
+
+
+async def _notes(docs: list) -> dict:
+    """{interview _id: reasons it probably shouldn't go ahead}. Nothing is cancelled on its own:
+    a person decides, because cancelling emails the candidate."""
+    if not docs:
+        return {}
+    job_ids = list({d["job_id"] for d in docs})
+    closed = {str(j["_id"]) async for j in db.jobs.find(
+        {"_id": {"$in": [oid(j) for j in job_ids]}, "$or": [{"status": "Closed"}, {"status": None, "is_active": False}]}, {"_id": 1})}
+    rejected = {(a["job_id"], a["candidate_id"]) async for a in db.applications.find(
+        {"job_id": {"$in": job_ids}, "candidate_id": {"$in": [d["candidate_id"] for d in docs]}, "status": "Rejected"},
+        {"job_id": 1, "candidate_id": 1})}
+    members = {m["uid"] async for m in db.org_members.find({"org_id": docs[0]["org_id"]}, {"uid": 1})}
+    out = {}
+    for d in docs:
+        people = {i["uid"]: i.get("name") or i.get("email") for i in d.get("interviewers", [])}
+        people.setdefault(d.get("organizer_uid"), d.get("organizer_name"))
+        out[d["_id"]] = [
+            *(["The candidate was rejected."] if (d["job_id"], d["candidate_id"]) in rejected else []),
+            *(["The job is closed."] if d["job_id"] in closed else []),
+            *[f"{name or 'An interviewer'} is no longer in this workspace." for uid, name in people.items() if uid not in members],
+        ]
+    return out
 
 
 async def _masked(iv: dict) -> bool:
@@ -433,6 +546,9 @@ async def availability(job_id: str, candidate_id: str, body: AvailabilityIn,
     await _candidate(job_id, candidate_id)
     if body.end_date < body.start_date or (body.end_date - body.start_date).days >= MAX_RANGE_DAYS:
         raise HTTPException(400, f"Pick a date range of 1 to {MAX_RANGE_DAYS} days")
+    today = datetime.now(timezone.utc).date()
+    if body.start_date < today - timedelta(days=1) or body.end_date > today + timedelta(days=MAX_DAYS_AHEAD):
+        raise HTTPException(400, "Pick dates within the next year")
     if body.work_end <= body.work_start:
         raise HTTPException(400, "Working hours must end after they start")
     people = await _interviewers(m["org_id"], body.interviewer_uids)
@@ -440,7 +556,8 @@ async def availability(job_id: str, candidate_id: str, body: AvailabilityIn,
     start = datetime.combine(body.start_date, time(0), zone).astimezone(timezone.utc)
     end = datetime.combine(body.end_date + timedelta(days=1), time(0), zone).astimezone(timezone.utc)
     busy, unchecked = await _busy_by_person(m["org_id"], people, start, end)
-    slots = scheduling.free_slots([b for intervals in busy.values() for b in intervals], body.start_date,
+    own = await _own_busy([p["uid"] for p in people], start, end)
+    slots = scheduling.free_slots([b for d in (busy, own) for intervals in d.values() for b in intervals], body.start_date,
                                   body.end_date, body.timezone, body.work_start, body.work_end,
                                   body.duration_minutes, body.include_weekends)
     return {"slots": [{"start": iso(s), "end": iso(e)} for s, e in slots],
@@ -455,18 +572,17 @@ async def book(job_id: str, candidate_id: str, body: BookIn,
     m = await require_scheduler(user)
     await rate_limit(user.uid, "booking")
     await _organizer_connection(user.uid, m["org_id"])
-    start = utc(body.start)
-    if start <= datetime.now(timezone.utc):
-        raise HTTPException(400, "Pick a time in the future")
+    start = _bookable(body.start)
+    await _require_open(job_id, candidate_id)
     people = await _interviewers(m["org_id"], body.interviewer_uids)
-    try:
-        busy = await _conflicts(m["org_id"], people, start, start + timedelta(minutes=body.duration_minutes))
-    except ProviderError as exc:
-        raise _provider_error(exc)
-    if busy:
-        raise HTTPException(409, f"That time is no longer free for {', '.join(busy)}")
     # The booking lease keeps a candidate removal from crossing this booking (app.services.erasure)
-    async with erasure.booking(job_id, candidate_id):
+    async with _hold([p["uid"] for p in people]), erasure.booking(job_id, candidate_id):
+        try:
+            busy = await _conflicts(m["org_id"], people, start, start + timedelta(minutes=body.duration_minutes))
+        except ProviderError as exc:
+            raise _provider_error(exc)
+        if busy:
+            raise HTTPException(409, f"That time is no longer free for {', '.join(busy)}")
         iv = await _new_interview(job, candidate_id, body, m, user, "booking")
         try:
             return await _book(iv, start, user)
@@ -486,9 +602,12 @@ async def create_link(job_id: str, candidate_id: str, body: LinkIn,
     await rate_limit(user.uid, "booking")
     await _organizer_connection(user.uid, m["org_id"])
     now = datetime.now(timezone.utc)
-    slots = sorted({utc(s) for s in body.slots if utc(s) > now})
+    # Times that have just passed are dropped; naive comparison, so an odd year can't overflow here
+    slots = sorted({_bookable(s) for s in body.slots if s.replace(tzinfo=None) > naive(now) - timedelta(days=1) and
+                    (s.year > now.year + 1 or utc(s) > now)})
     if not slots:
         raise HTTPException(400, "Offer at least one time in the future")
+    await _require_open(job_id, candidate_id)
     async with erasure.booking(job_id, candidate_id):  # see book()
         iv = await _new_interview(job, candidate_id, body, m, user, "proposed")
         token = secrets.token_urlsafe(32)
@@ -549,10 +668,8 @@ async def reschedule(interview_id: str, body: RescheduleIn, user: AuthUser = Dep
     await rate_limit(user.uid, "booking")
     if iv["status"] != "scheduled":
         raise HTTPException(409, "Only scheduled interviews can be moved")
-    start = utc(body.start)
-    if start <= datetime.now(timezone.utc):
-        raise HTTPException(400, "Pick a time in the future")
-    async with await _calendar_change(iv):
+    start = _bookable(body.start)
+    async with _hold([i["uid"] for i in iv["interviewers"]]), await _calendar_change(iv):
         iv = await _current(iv, ("scheduled",), "Only scheduled interviews can be moved")
         duration = body.duration_minutes or iv["duration_minutes"]
         end = start + timedelta(minutes=duration)
@@ -560,7 +677,7 @@ async def reschedule(interview_id: str, body: RescheduleIn, user: AuthUser = Dep
         if not conn:
             raise HTTPException(400, "The organizer's calendar that holds this event is no longer connected")
         try:
-            busy = await _conflicts(m["org_id"], iv["interviewers"], start, end, ignore=(utc(iv["start"]), utc(iv["end"])))
+            busy = await _conflicts(m["org_id"], iv["interviewers"], start, end, moving=iv)
             if busy:
                 raise HTTPException(409, f"That time isn't free for {', '.join(busy)}")
             await scheduling.move_event(conn, iv["provider_event_id"], start, end)
@@ -626,6 +743,9 @@ async def _by_token(token: str) -> dict:
     if not iv or iv["status"] == "cancelled" or not await db.applications.find_one(
             {"job_id": iv["job_id"], "candidate_id": iv["candidate_id"]}, {"_id": 1}):
         raise HTTPException(404, "This scheduling link isn't valid")
+    if iv["status"] != "scheduled" and await _closed(iv["job_id"], iv["candidate_id"]):
+        # The same words for every reason: the page must not be how someone learns they were rejected
+        raise HTTPException(410, "This scheduling link is no longer open. Contact the recruiter if you have questions.")
     return iv
 
 
@@ -663,7 +783,10 @@ async def public_pick(token: str, body: PickIn, request: Request):
         raise HTTPException(409, "This interview is already booked")
     if utc(iv["token_expires_at"]) <= now:
         raise HTTPException(410, "This scheduling link has expired. Ask the recruiter for a new one.")
-    start = utc(body.start)
+    try:
+        start = utc(body.start)
+    except OverflowError:
+        raise HTTPException(400, "Pick one of the offered times")
     if start <= now or naive(start) not in iv.get("offered_slots", []):
         raise HTTPException(400, "Pick one of the offered times")
     # The booking lease keeps a candidate removal from crossing this booking (app.services.erasure)
@@ -684,11 +807,12 @@ async def public_pick(token: str, body: PickIn, request: Request):
         mine = {"_id": iv["_id"], "status": "booking", "booking_started_at": started}
         try:
             await provider_keys.use_org(iv["org_id"])  # Composio fallback email uses the workspace's key
-            busy = await _conflicts(iv["org_id"], iv["interviewers"], start, start + timedelta(minutes=iv["duration_minutes"]))
-            if busy:
-                await db.interviews.update_one(mine, {"$pull": {"offered_slots": naive(start)}})
-                raise HTTPException(409, "That time was just taken. Please pick another.")
-            result = await _book(claimed, start, None, body.timezone)
+            async with _hold(iv["interviewer_uids"]):
+                busy = await _conflicts(iv["org_id"], iv["interviewers"], start, start + timedelta(minutes=iv["duration_minutes"]))
+                if busy:
+                    await db.interviews.update_one(mine, {"$pull": {"offered_slots": naive(start)}})
+                    raise HTTPException(409, "That time was just taken. Please pick another.")
+                result = await _book(claimed, start, None, body.timezone)
         except BaseException as exc:
             # Give the link back while our claim still holds. Once _book saved the event the status is
             # 'scheduled', so this matches nothing and the booking stands.

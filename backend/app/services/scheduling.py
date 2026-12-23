@@ -48,6 +48,12 @@ def stuck_booking() -> dict:
                                          {"booking_started_at": {"$lt": claim_cutoff()}}]}
 
 
+def upcoming() -> dict:
+    """Filter for an interview being booked, or booked and not over: a calendar event and an invited candidate."""
+    return {"$or": [{"status": "booking", "booking_started_at": {"$gte": claim_cutoff()}},
+                    {"status": "scheduled", "end": {"$gte": datetime.utcnow()}}]}
+
+
 def is_stuck(iv: dict) -> bool:
     started = iv.get("booking_started_at")
     return iv.get("status") == "booking" and (started is None or started < claim_cutoff())

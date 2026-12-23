@@ -405,7 +405,7 @@ class TestReviewFixes:
         assert (await client.delete(f"/api/jobs/{setup['job_id']}")).status_code == 200
         assert (await anon_client.get(f"/api/public/schedule/{token}")).status_code == 404
         assert (await anon_client.post(f"/api/public/schedule/{token}", json={"start": z(at(mon, 10))})).status_code == 404
-        assert (await mock_db.interviews.find_one({}))["status"] == "cancelled"
+        assert await mock_db.interviews.count_documents({}) == 0  # it held the name and email
 
     async def test_link_dies_with_the_application(self, client, anon_client, setup, fake, mock_db):
         out, token = await self.link_token(client, setup, [at(next_monday(), 10)])
