@@ -160,7 +160,11 @@ async def analyse_readme_similarity(
             overall_max_sim = max_sim
             overall_matched = matched_name
 
-    # 7. Aggregate
+    # 7. Aggregate. Nothing compared means not available, not "100% original"
+    if all(d["skipped"] for d in repo_details):
+        return {"readmeSimilarityMax": None, "readmeVerdict": "UNKNOWN", "readmeMatchedRepo": None,
+                "readmeOriginality": None, "repoDetails": repo_details}
+
     originality = max(0.0, min(1.0, 1.0 - overall_max_sim))
 
     return {
