@@ -7,6 +7,7 @@ from typing import List, Dict
 from rapidfuzz import fuzz
 import tldextract
 from itertools import permutations
+from urllib.parse import urlsplit
 
 from app.services.search import search_web, firecrawl_search
 
@@ -120,6 +121,50 @@ def _clean_education_name(name: str) -> str:
     name = re.sub(r'\s*-\s*.*$', '', name)
     name = re.sub(r'\s*,.*$', '', name)
     return name.strip()
+
+
+# ============================================================================
+# WHICH RESULTS COUNT
+# ============================================================================
+
+# Words that don't tell one organisation from another
+_GENERIC_WORDS = set((
+    "the a an of and for in at co company corp corporation inc incorporated llc llp ltd limited plc gmbh pvt private "
+    "group holdings technologies technology tech solutions solution services service systems works work consulting "
+    "international global india university college institute school academy education").split())
+_AD_LINK = re.compile(r"duckduckgo\.com/(?:y\.js|l/|go/)|/aclk\b|bing\.com/aclick|googleadservices|doubleclick", re.IGNORECASE)
+_FOR_SALE = re.compile(
+    r"(?:domain(?:\s+name)?|website|\.\w{2,6})\s+(?:is|may\s+be|are)?\s*(?:now\s+)?(?:available\s+)?(?:for\s+sale|parked)"
+    r"|(?:buy|purchase|acquire)\s+(?:this|the)\s+domain|premium\s+domain|domain\s+(?:broker|marketplace)", re.IGNORECASE)
+_DOMAIN_SHOPS = {"hugedomains", "sedo", "sedoparking", "afternic", "dan", "bodis", "parkingcrew", "brandbucket", "undeveloped"}
+# A result that doesn't name the organisation: below every "found" tag (compute_score)
+_NOT_NAMED = 30
+
+
+def _usable(result: dict) -> bool:
+    """False for adverts and pages selling a domain name: they say nothing about an organisation."""
+    url = result.get('href') or ''
+    if urlsplit(url).scheme not in ("http", "https") or _AD_LINK.search(url):
+        return False
+    return (tldextract.extract(url).domain.lower() not in _DOMAIN_SHOPS
+            and not _FOR_SALE.search(f"{result.get('title') or ''} {result.get('body') or ''}"))
+
+
+def _names_it(result: dict, name: str, field_type: str) -> bool:
+    """True if the result has every distinctive word of the name (small spelling differences
+    allowed), or sits on the domain that is its initials (tcs.com)."""
+    clean = _clean_education_name(name) if field_type in ("education", "university") else _clean_company_name(name)
+    words = re.findall(r"\w+", clean.lower())
+    distinctive = [w for w in words if w not in _GENERIC_WORDS] or words
+    if not distinctive:
+        return False
+    domain = tldextract.extract(result.get('href') or '').domain.lower()
+    initials = {_generate_abbreviation(clean), "".join(w[0] for w in words if w not in ("of", "the", "and", "for", "in", "at"))}
+    if len(domain) >= 3 and domain in initials:
+        return True
+    text = set(re.findall(r"\w+", f"{result.get('title') or ''} {result.get('body') or ''}".lower()))
+    return all(w in text or (len(w) >= 3 and w in domain)
+               or (len(w) >= 6 and any(fuzz.ratio(w, t) >= 88 for t in text if len(t) >= 5)) for w in distinctive)
 
 
 # ============================================================================
@@ -285,6 +330,7 @@ async def verify_entity(name: str, field_type: str) -> dict:
                 "unavailable": True,
             }
 
+    results = [r for r in results if _usable(r)]
     if not results:
         return {
             "verified": False,
@@ -311,6 +357,10 @@ async def verify_entity(name: str, field_type: str) -> dict:
                       else original_score)
         final_score['matched_variation'] = best_var_score['confidence'] > original_score['confidence']
         
+        # Similar is not the same: one shared word must not confirm an organisation
+        if not _names_it(result, name, field_type):
+            final_score.update(confidence=min(final_score['confidence'], _NOT_NAMED), match_type="name_not_found")
+
         scored_results.append(final_score)
     
     # Return best match
