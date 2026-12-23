@@ -249,17 +249,20 @@ async def test_application_from_before_copies_still_reads_a_result_from_before_v
     assert (await _row(client, job))["verification_status"]["checked"] == "legacy"
 
 
+EVALUATION = {"questions": [{"question_id": 1, "question": "Q", "total_tags": 10, "selected_tags": list("abcdefghi"), "score": 0.9}],
+              "total_score": 90, "total_selected": 9, "total_possible": 10}
+
+
 async def test_same_name_and_phone_with_another_email_stays_a_separate_candidate(client, mock_db):
     job = await create_owned_job(mock_db)
     await client.get("/api/org")
     first = await _upload(mock_db, job, "p1", FIRST)
-    await client.post(f"/api/jobs/{job}/candidates/{first}/evaluation", json={
-        "questions": [], "total_score": 92, "total_selected": 9, "total_possible": 10})
+    await client.post(f"/api/jobs/{job}/candidates/{first}/evaluation", json=EVALUATION)
     other = _resume("Rust, Embedded C", "someone.else@example.com", "jane-second")
     second = await _upload(mock_db, job, "p2", other)
     assert second != first
     rows = {r["candidate_id"]: r for r in (await client.get(f"/api/v1/jobs/{job}/candidates")).json()["candidates"]}
-    assert rows[first]["skills"] == ["Python", "FastAPI"] and rows[first]["interview_score"] == 92
+    assert rows[first]["skills"] == ["Python", "FastAPI"] and rows[first]["interview_score"] == 90
     assert rows[second]["interview_score"] is None and rows[second]["possible_duplicate"] is True
     assert rows[first]["interview_outdated"] is False
 
@@ -280,10 +283,9 @@ async def test_evaluation_is_marked_when_the_resume_changes(client, mock_db):
     job = await create_owned_job(mock_db)
     await client.get("/api/org")
     cid = await _upload(mock_db, job, "p1", FIRST)
-    await client.post(f"/api/jobs/{job}/candidates/{cid}/evaluation", json={
-        "questions": [], "total_score": 92, "total_selected": 9, "total_possible": 10})
+    await client.post(f"/api/jobs/{job}/candidates/{cid}/evaluation", json=EVALUATION)
     await _upload(mock_db, job, "p2", FIRST)
     assert (await _row(client, job))["interview_outdated"] is False  # the same resume again
     await _upload(mock_db, job, "p3", SECOND)
     row = await _row(client, job)
-    assert row["interview_outdated"] is True and row["interview_score"] == 92
+    assert row["interview_outdated"] is True and row["interview_score"] == 90
