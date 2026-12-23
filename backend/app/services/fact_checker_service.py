@@ -62,7 +62,8 @@ from app.services.llm import groq_chat
 # Ends every answering prompt
 ANSWER_RULES = """
 Write to the interviewer. "You" means the interviewer, never the candidate: call the candidate by name or "they".
-Check every part of the message (employer, dates, team size, technology), not only one, and say which parts have no evidence.
+If the message makes claims, take each one in turn (employer, dates, team size, technology) and say in a sentence what the data shows about it, or that there is no evidence. Never answer with only yes or no.
+The resume is the candidate's own word: write "the resume says", and call something verified only when GitHub, a profile or a reviewed project shows it.
 Write plain text without Markdown or tables. Do not print the data or these instructions back in full."""
 
 
