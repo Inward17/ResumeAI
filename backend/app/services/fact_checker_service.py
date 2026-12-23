@@ -103,8 +103,10 @@ Return ONLY the JSON, no markdown, no explanation."""
 
 
 async def _classify_intent(user_message: str, candidate_name: str) -> Dict[str, str]:
-    """Route the interviewer's prompt to one of the 4 conditions."""
-    user_prompt = f"Candidate name: {as_data(candidate_name)}\nInterviewer message: {user_message}"
+    """Route the interviewer's prompt to one of the 4 conditions.
+
+    The name isn't sent: it comes from the resume, so it could carry instructions, and routing doesn't need it."""
+    user_prompt = f"Interviewer message: {user_message}"
     raw = await groq_chat(ROUTER_SYSTEM_PROMPT, user_prompt)
     if not raw:
         return {"condition": "general_qa", "extracted_query": user_message}
