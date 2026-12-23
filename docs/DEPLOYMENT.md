@@ -16,7 +16,7 @@ Live URLs once set up:
 - App: `https://<github-user>.github.io/<repo>/` (here: <https://inward17.github.io/ResumeAI/>)
 - API: `https://<hf-user>-<space-name>.hf.space`
 
-GitHub Pages can only serve static files, so the FastAPI backend needs its own host. The workflow can deploy it to a Hugging Face Docker Space, which has enough memory for the embedding models (MiniLM, CodeBERT, BGE-large). Creating a Docker Space needs a paid Hugging Face account (checked December 2026); to use free hosts instead, run the models separately with the files in [`deploy/`](../deploy/README.md).
+GitHub Pages can only serve static files, so the FastAPI backend needs its own host. The workflow can deploy it to a Hugging Face Docker Space, which has enough memory for the embedding models (MiniLM, CodeBERT, BGE-large). Creating a Docker Space needs a paid Hugging Face account (checked December 2026); to use free hosts instead, follow the [guide to deploying on several hosts](../deploy/README.md), which also covers serving several companies.
 
 ## One-time setup
 
