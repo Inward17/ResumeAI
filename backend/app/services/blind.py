@@ -60,6 +60,10 @@ _PERSONAL = re.compile(
     r"|\b(?:gender|sex|marital status|religion|caste|nationality|date of birth|d\.?o\.?b\.?|age|father'?s name|mother'?s name|"
     r"husband'?s name|spouse)\s*[:=-]\s*[^\n,;|]+"
     r"|\b\d{2}[\s-]years?[\s-]old\b|\baged?\s+\d{2}\b")
+# First words of school names that say nothing alone
+_SCHOOL_WORDS = {"national", "indian", "international", "institute", "university", "college", "school", "department", "faculty",
+                 "government", "state", "central", "modern", "global", "technical", "north", "south", "east", "west", "northern",
+                 "southern", "eastern", "western", "saint", "royal", "open", "data", "design", "business", "army", "women"}
 _YEAR = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
 
 
@@ -128,12 +132,15 @@ class Masker:
         # Short names of the schools: "DTU"
         initials = {"".join(w[0] for w in re.findall(r"[A-Z]\w+", s)) for s in self.schools}
         self._initials = _compile(i for i in initials if len(i) >= 3)
+        # and the word people use alone: "Harvard" for Harvard University
+        firsts = {w[0] for s in self.schools if (w := re.findall(r"[^\W\d_]+", s)) and len(w) > 1}
+        self._school_names = _compile(v for f in firsts if len(f) >= 4 and f.lower() not in _SCHOOL_WORDS for v in (f.capitalize(), f.upper()))
 
     def text(self, s: str) -> str:
         if self._name:
             s = self._name.sub(self.pseudonym, s)
         s = _LINK.sub(HIDDEN, s)
-        for rx in (self._others, self._phones, self._joined, _SCHOOL, self._initials, self._tokens, self._word_names, _PERSONAL):
+        for rx in (self._others, self._phones, self._joined, _SCHOOL, self._initials, self._school_names, self._tokens, self._word_names, _PERSONAL):
             if rx:
                 s = rx.sub(HIDDEN, s)
         return s

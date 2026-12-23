@@ -369,7 +369,7 @@ class TestTextVariants:
     def test_hidden(self):
         m = self._masker()
         for text in ("NEHA SHARMA", "neha built it", "Ms sharma", "nehasharma.dev", "neha_sharma", "9000000001", "+91-90000-00001",
-                     "090000 00001", "https://code.example.org/me", "www.me.example", "other@mail.example", "Studied at DTU",
+                     "090000 00001", "https://code.example.org/me", "www.me.example", "other@mail.example", "Studied at DTU", "tell us about Delhi",
                      "Delhi Technological University", "Stanford University", "IIT Bombay", "Mother of two boys", "married",
                      "Age: 34", "34 years old", "aged 47", "Age 47", "Gender: female", "Date of birth: 1 May 1990"):
             out = m.text(text).lower()
@@ -378,10 +378,13 @@ class TestTextVariants:
                 assert part not in out, (text, out)
 
     def test_work_stays(self):
+        from app.services.blind import Masker
         m = self._masker("Will Page")
         for text in ("I will build a web page in Python", "Managed two teams of 40 people for 5 years", "MIT License",
                      "Father of the design system is Ana", "Improved page load by 30%", "Order 1234567890123 shipped"):
             assert m.text(text) == text
+        indian = Masker("c", {"parsed": {"university": ["Indian Institute of Example"]}})
+        assert indian.text("Indian market research") == "Indian market research"
         assert "Will" not in m.text("Will wrote this") and "PAGE" not in m.text("WILL PAGE")
 
 
