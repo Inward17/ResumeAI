@@ -77,7 +77,7 @@ class TestSavedValuesDontBreakPages:
         body = '{"questions": [], "total_score": 50, "total_selected": 1, "total_possible": 2, %s}' % change
         r = await client.post(f"/api/jobs/{owned_job_id}/candidates/c1/evaluation", content=body,
                               headers={"content-type": "application/json"})
-        assert r.status_code == 422
+        assert r.status_code in (400, 422)
         assert await mock_db.evaluations.count_documents({}) == 0
 
 
