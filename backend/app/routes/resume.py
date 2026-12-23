@@ -393,6 +393,10 @@ def _portfolios_summary(candidate: dict | None, verification: dict | None) -> Li
     return out
 
 
+def _older(a, b) -> bool:
+    return bool(a and b and a < b)
+
+
 @router.get("/{job_id}/candidates", dependencies=[Depends(require_job_owner)])
 async def get_job_candidates_route(job_id: str, skip: int = 0, limit: int = 1000, after: Optional[str] = None):
     """A page of a job's candidates, newest first. ``total`` is the job's application count.
@@ -452,7 +456,7 @@ async def get_job_candidates(job_id: str, skip: int = 0, limit: int = 1000, afte
             {"candidate_id": {"$in": candidate_ids}},
             {"candidate_id": 1, "parsed.personal_info": 1, "parsed.skills": 1, "parsed.education": 1,
              "parsed.experience": 1, "parsed.university": 1, "filename": 1, "github_username": 1,
-             "linkedin_url": 1, "coding_profiles": 1, "portfolios": 1, "hidden_text": 1},
+             "linkedin_url": 1, "coding_profiles": 1, "portfolios": 1, "hidden_text": 1, "possible_duplicate": 1},
         )}
 
     async def evaluations():
@@ -508,6 +512,10 @@ async def get_job_candidates(job_id: str, skip: int = 0, limit: int = 1000, afte
             "missing_required_skills": score_details.get("missing_required_skills") or [],
             "interview_score": (evaluations_by_id.get(candidate_id) or {}).get("total_score"),
             "interviewed_at": (evaluations_by_id.get(candidate_id) or {}).get("submitted_at"),
+            # The resume was replaced after this evaluation, so the score is about an earlier one
+            "interview_outdated": _older((evaluations_by_id.get(candidate_id) or {}).get("submitted_at"),
+                                         app.get("resume_replaced_at")),
+            "possible_duplicate": bool((candidate or {}).get("possible_duplicate")),
             "skills": _split_skills(parsed.get("skills")),
             "education": [e for e in parsed.get("education") or [] if isinstance(e, str)],
             "experience": [e for e in parsed.get("experience") or [] if isinstance(e, str)],

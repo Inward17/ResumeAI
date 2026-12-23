@@ -243,6 +243,46 @@ def _read_bytes(path: str) -> bytes:
         return f.read()
 
 
+def _phone_key(phone) -> str:
+    """The last ten digits, so "+91 90000 00001" and "09000000001" are the same number."""
+    digits = re.sub(r"\D", "", str(phone or ""))
+    return digits[-10:] if len(digits) >= 7 else ""
+
+
+async def _same_person(info: dict, candidate_id: str, org_id: str, owner_uid: str | None) -> tuple[dict | None, bool]:
+    """(this person's candidate record, whether another record only might be the same person).
+
+    Same person: the same name, and the same email; the phone decides only when one resume has no
+    email. The same name and phone with two different emails can be relatives, or someone posing as
+    another candidate, so those stay two records.
+    """
+    name = " ".join(str(info.get("full_name") or "").split())
+    email = str(info.get("email") or "").strip().lower()
+    phone = _phone_key(info.get("phone_number"))
+    if not name or not (email or phone):
+        return None, False
+    pattern = r"^\s*" + r"\s+".join(re.escape(word) for word in name.split()) + r"\s*$"
+    # Candidates saved before org_id was stored only match their own uploader's
+    records = db.candidates.find({
+        "parsed.personal_info.full_name": {"$regex": pattern, "$options": "i"},
+        "candidate_id": {"$ne": candidate_id},
+        "$or": [{"org_id": org_id}, {"org_id": {"$exists": False}, "owner_uid": owner_uid}],
+    }, {"candidate_id": 1, "parsed.personal_info": 1}).sort("uploaded_at", 1)
+    by_phone, conflict = None, False
+    async for record in records:
+        theirs = (record.get("parsed") or {}).get("personal_info") or {}
+        their_email = str(theirs.get("email") or "").strip().lower()
+        if email and email == their_email:
+            return record, False
+        if phone and phone == _phone_key(theirs.get("phone_number")):
+            if email and their_email:
+                conflict = True
+            else:
+                by_phone = by_phone or record
+    # With a conflict the phone alone can't tell which of them this is
+    return (None, True) if conflict else (by_phone, False)
+
+
 @telemetry.traced("resume.parse")
 async def _parse_and_store(filename: str, task_id: str, owner_uid: str | None = None, org_id: str | None = None,
                            text: str | None = None, path: str | None = None, extracted=None) -> str:
@@ -348,22 +388,11 @@ async def _parse_and_store(filename: str, task_id: str, owner_uid: str | None = 
         skills_embedding = await asyncio.to_thread(generate_embedding, skills_text)
         
         # TASK 1: DEDUPLICATION CHECK
-        full_name = personal_info.get("full_name")
-        phone_number = personal_info.get("phone_number")
-        
-        if full_name and phone_number and org_id:
+        possible_duplicate = False
+        if org_id:
             # Dedupe within the workspace, so teammates share one candidate record
-            # and another workspace's candidate is never reused. Candidates saved
-            # before org_id was stored only match their own uploader's.
-            existing_candidate = await db.candidates.find_one({
-                "parsed.personal_info.full_name": full_name,
-                "parsed.personal_info.phone_number": phone_number,
-                "candidate_id": {"$ne": candidate_id},
-                "$or": [
-                    {"org_id": org_id},
-                    {"org_id": {"$exists": False}, "owner_uid": owner_uid},
-                ],
-            })
+            # and another workspace's candidate is never reused.
+            existing_candidate, possible_duplicate = await _same_person(personal_info, candidate_id, org_id, owner_uid)
             if existing_candidate:
                 print(f"Candidate match found! Reusing candidate_id: {existing_candidate['candidate_id']}")
                 real_candidate_id = existing_candidate["candidate_id"]
@@ -424,6 +453,8 @@ async def _parse_and_store(filename: str, task_id: str, owner_uid: str | None = 
             # {"chars", "excerpt"} when the file had text a reader can't see, else None
             "hidden_text": hidden_text,
             "hidden_text_unchecked": hidden_text_unchecked,
+            # Someone here has the same name and phone but another email: a person decides, nothing is merged
+            "possible_duplicate": possible_duplicate,
             # Store education and experience for verification
             "education": education,
             "experience_companies": experience_companies,
@@ -752,8 +783,11 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
     candidate_doc = await db.candidates.find_one({"candidate_id": candidate_id})
     if not candidate_doc:
         raise CandidateRemoved(candidate_id)
-    own = resume if resume is not None else ((await db.applications.find_one(
+    stored = ((await db.applications.find_one(
         {"candidate_id": candidate_id, "job_id": job_id}, {"resume": 1})) or {}).get("resume")
+    own = resume if resume is not None else stored
+    # A different resume for the same application: evaluations from before are about the earlier one
+    replaced = bool(resume and stored and app_resume.version(resume) != app_resume.version(stored))
     candidate_doc = {**candidate_doc, **(own or {})}
 
     # ── Step 1: Get verification data ──────────────────────────────────
@@ -855,7 +889,8 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
         {"candidate_id": candidate_id, "job_id": job_id},
         {
             "$set": {"score_details": score_details, "updated_at": now,
-                     **({"resume": resume} if resume is not None else {})},
+                     **({"resume": resume} if resume is not None else {}),
+                     **({"resume_replaced_at": now} if replaced else {})},
             "$setOnInsert": {"application_date": now, "status": "Under Review", "recruiter_notes": "",
                              "status_history": [history_entry("Under Review", None, now)]},
         },
