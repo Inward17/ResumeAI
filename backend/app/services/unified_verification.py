@@ -356,9 +356,13 @@ class UnifiedVerificationService:
                         github_v2_data=gh.to_mongo_dict(),
                     )
                 else:
-                    github_status = "unverified"
+                    ownership = getattr(gh, "ownership", None)
+                    ownership = ownership if isinstance(ownership, str) else None
+                    github_status = "unconfirmed" if ownership else "unverified"
                     github_data = GitHubDataModel(
+                        username=gh.username if ownership else None,
                         success=False,
+                        ownership=ownership,
                         redFlags=gh.redFlags or [],
                         verifiedAt=now
                     )
@@ -716,6 +720,7 @@ class _StoredGitHub:
         self.score40 = d.get("score40") or 0
         self.confidenceLevel = d.get("confidenceLevel") or "LOW"
         self.redFlags = d.get("redFlags") or []
+        self.ownership = d.get("ownership")
         self._v2 = d.get("github_v2_data") or {}
 
     def to_mongo_dict(self) -> dict:

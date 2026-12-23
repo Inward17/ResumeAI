@@ -150,6 +150,11 @@ class GitHubClient:
     # Public API methods
     # ──────────────────────────────────────────────────────────────
 
+    async def get_user(self, username: str) -> Optional[Dict[str, Any]]:
+        """The public profile (name, email, ...) of *username*."""
+        resp = await self._request("GET", f"/users/{username}")
+        return resp.json() if resp is not None else None
+
     async def get_user_repos(self, username: str) -> List[Dict[str, Any]]:
         """Fetch all public repositories for *username* (paginated)."""
         all_repos: List[Dict[str, Any]] = []
