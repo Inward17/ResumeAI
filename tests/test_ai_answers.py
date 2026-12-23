@@ -77,3 +77,12 @@ def test_project_names_and_technologies():
     assert (p["name"], p["duration"]) == ("E-commerce Platform", "Jan-Mar 2023")
     assert p["technologies"] == ["JavaScript", "Node.js"]  # not Java
     assert p["description"] == "JavaScript, Node.js - Real-time stock"
+
+
+def test_dates_in_brackets_stay_out_of_the_project_name():
+    from types import SimpleNamespace
+    from app.services.parser import parse_projects
+    text = "E-commerce Platform (Jan 2023 - Mar 2023) - Python, Flask - Built a shop"
+    project = parse_projects([SimpleNamespace(extraction_class="projects", extraction_text=text)])[0]
+    assert (project["name"], project["duration"]) == ("E-commerce Platform", "Jan 2023 - Mar 2023")
+    assert project["description"] == "Python, Flask - Built a shop"

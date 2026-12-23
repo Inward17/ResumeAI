@@ -54,8 +54,8 @@ def parse_projects(extractions):
             "details": text
         }
         
-        # A dash between spaces or at the start of a line separates; one inside a word ("E-commerce") doesn't
-        lines = [part.strip() for part in re.split(r"\s+[-–—]\s+|\n\s*[-–—•]\s*", text) if part.strip()]
+        # A dash between spaces or at the start of a line separates; one inside a word ("E-commerce") or brackets ("(Jan - Mar)") doesn't
+        lines = [part.strip() for part in re.split(r"\s+[-–—]\s+(?![^()]*\))|\n\s*[-–—•]\s*", text) if part.strip()]
         if lines:
             first_line = lines[0]
             duration_match = re.search(r'\((.*?)\)', first_line)
