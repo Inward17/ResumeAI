@@ -4,7 +4,7 @@
  */
 import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowLeft, ChevronDown, Search, X } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, ChevronDown, Search, X } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Skeleton } from './ui/skeleton';
 import { CANDIDATE_STATUSES, STATUS_STYLES, JOB_STATUS_STYLES } from '../lib/statuses';
@@ -243,7 +243,7 @@ export const ScoreBar = ({ value, strong, className, label }) => {
         {value == null ? '—' : `${shown}%`}
       </span>
       <div className="h-1 min-w-[3rem] flex-1 overflow-hidden rounded-full bg-line" role="img"
-        aria-label={label ? `${label}: ${value == null ? 'not available' : `${shown}%`}` : undefined}>
+        aria-label={`${label || 'Score'}: ${value == null ? 'not available' : `${shown}%`}`}>
         <div className={cn('h-full rounded-full transition-[width] duration-500', LEVEL_BAR[level])} style={{ width: `${shown}%` }} />
       </div>
     </div>
@@ -319,17 +319,25 @@ export const StatStrip = ({ items, loading }) => (
 
 export { Skeleton };
 
-export const EmptyState = ({ icon: Icon, title, description, action, className }) => (
+/** `heading`: this is the whole page's message, so its title is the page heading */
+export const EmptyState = ({ icon: Icon, title, description, action, className, heading: Title = 'p' }) => (
   <div className={cn('flex flex-col items-center px-6 py-12 text-center', className)}>
     {Icon && (
       <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-full border border-line bg-canvas">
         <Icon className="h-5 w-5 text-ink-3" aria-hidden="true" />
       </div>
     )}
-    <p className="text-sm font-semibold text-ink">{title}</p>
+    <Title className="text-sm font-semibold text-ink">{title}</Title>
     {description && <p className="mt-1 max-w-sm text-sm text-ink-3">{description}</p>}
     {action && <div className="mt-4">{action}</div>}
   </div>
+);
+
+/** The server couldn't answer. Never shown as "nothing here": the data is still there. */
+export const LoadFailed = ({ what, onRetry, heading }) => (
+  <EmptyState icon={AlertTriangle} heading={heading} title={`Couldn't load ${what}`}
+    description="The server didn't answer. Nothing was deleted. Try again in a moment."
+    action={<Button variant="secondary" onClick={onRetry}>Try again</Button>} />
 );
 
 /**

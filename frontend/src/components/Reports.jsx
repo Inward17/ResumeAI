@@ -32,7 +32,7 @@ const Th = ({ children, className }) => (
 const Td = ({ children, className }) => <td className={cn('px-4 py-2.5 text-sm text-ink-2', className)}>{children}</td>;
 
 const Table = ({ caption, head, children }) => (
-  <div className="overflow-x-auto">
+  <div className="relative overflow-x-auto" role="region" aria-label={caption} tabIndex={0}>
     <table className="w-full min-w-[32rem] border-collapse">
       <caption className="sr-only">{caption}</caption>
       <thead className="border-b border-line bg-canvas"><tr>{head}</tr></thead>
