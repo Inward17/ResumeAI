@@ -371,7 +371,7 @@ class TestTextVariants:
         for text in ("NEHA SHARMA", "neha built it", "Ms sharma", "nehasharma.dev", "neha_sharma", "9000000001", "+91-90000-00001",
                      "090000 00001", "https://code.example.org/me", "www.me.example", "other@mail.example", "Studied at DTU",
                      "Delhi Technological University", "Stanford University", "IIT Bombay", "Mother of two boys", "married",
-                     "Age: 34", "34 years old", "Gender: female", "Date of birth: 1 May 1990"):
+                     "Age: 34", "34 years old", "aged 47", "Age 47", "Gender: female", "Date of birth: 1 May 1990"):
             out = m.text(text).lower()
             assert "hidden" in out or "candidate" in out, text
             for part in ("neha", "sharma", "90000", "dtu", "delhi", "stanford", "bombay", "two", "34", "female", "1990", "example"):

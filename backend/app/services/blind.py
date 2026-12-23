@@ -59,7 +59,7 @@ _PERSONAL = re.compile(
     r"|\b(?:un)?married\b|\b(?:maternity|paternity)\s+leave\b|\bpregnan(?:t|cy)\b"
     r"|\b(?:gender|sex|marital status|religion|caste|nationality|date of birth|d\.?o\.?b\.?|age|father'?s name|mother'?s name|"
     r"husband'?s name|spouse)\s*[:=-]\s*[^\n,;|]+"
-    r"|\b\d{2}[\s-]years?[\s-]old\b")
+    r"|\b\d{2}[\s-]years?[\s-]old\b|\baged?\s+\d{2}\b")
 _YEAR = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
 
 
