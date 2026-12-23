@@ -98,7 +98,7 @@ Measured on one machine (16 logical cores, local MongoDB, k6 with 60 users and n
 
 More processes are not always better: past about one per spare core they compete with MongoDB and each other. Start with 2 and measure on your host.
 
-- Memory adds up per process (about 220 MB each when idle), and each process that saves jobs or processes resumes also loads the embedding model. With `RESUME_WORKERS=0` and `EMBEDDING_SERVICE_URL` set, web processes load no model, and the image can be built without the ML packages ([DOCKER.md](DOCKER.md#api-only-image-without-ml-packages)). Check the host's memory before raising it.
+- Memory adds up per process (about 220 MB each when idle), and each process also loads the embedding model in the background when it starts, so the first saved job doesn't wait for it. With `RESUME_WORKERS=0` and `EMBEDDING_SERVICE_URL` set, web processes load no model, and the image can be built without the ML packages ([DOCKER.md](DOCKER.md#api-only-image-without-ml-packages)). Check the host's memory before raising it.
 - Each web process also starts `RESUME_WORKERS` resume-processing slots (8 when unset), so `WEB_CONCURRENCY=4` means up to 32 resumes processed at once on the same host. With more than one web process, set `RESUME_WORKERS=0` on the web container and run the queue in its own container ([DOCKER.md](DOCKER.md#api-and-worker-split-optional)).
 - Free hosting tiers with 512 MB of memory can't fit more than one process; keep the default there.
 

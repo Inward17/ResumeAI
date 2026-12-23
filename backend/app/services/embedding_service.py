@@ -8,6 +8,7 @@ http://embeddings/v1/embeddings) and the model is never loaded here, so API-only
 can be built without the ML packages (docs/DOCKER.md#api-only-image-without-ml-packages).
 Set the same URL on the API and the worker so every vector comes from one model.
 """
+import logging
 import math
 import os
 import threading
@@ -15,6 +16,8 @@ from typing import List, Optional
 from math import sqrt
 
 import httpx
+
+logger = logging.getLogger(__name__)
 
 EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 DIMENSIONS = 384
@@ -48,6 +51,24 @@ def _get_model():
                         "No embedding model: set EMBEDDING_SERVICE_URL or install the ML packages") from e
                 _embedding_model = TextEmbedding(model_name=EMBEDDING_MODEL)
     return _embedding_model
+
+
+def warm_up() -> None:
+    """Load the local model in the background at startup, so the first saved job doesn't wait for it.
+
+    Does nothing with EMBEDDING_SERVICE_URL. A failure is only logged: the next use tries again.
+    """
+    if EMBEDDING_SERVICE_URL:
+        return
+
+    def load():
+        try:
+            _embed(["warm up"])
+        except Exception as e:
+            logger.warning("Embedding model not loaded at startup (%s); it loads on first use instead", type(e).__name__)
+
+    # A daemon thread: a slow first download must not hold up shutdown
+    threading.Thread(target=load, name="embedding-warm-up", daemon=True).start()
 
 
 # One pooled client: concurrent skill scoring reuses connections instead of a TLS handshake per call
