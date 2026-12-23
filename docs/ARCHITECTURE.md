@@ -134,7 +134,7 @@ Indexes for every hot query are created at startup (`database.ensure_indexes`).
 | `app/services/blind.py` | Blind screening: masks identity in API responses until a person reveals it |
 | `app/services/coding_profiles/`, `app/services/portfolios/` | Competitive-programming profiles; portfolio and community profiles (evidence only, never scored) |
 | `app/services/verifier.py`, `app/services/search.py` | Web verification of education and employment (DuckDuckGo, Firecrawl fallback) |
-| `app/services/embedding_service.py` | all-MiniLM-L6-v2 embeddings for skill matching: local FastEmbed, or an OpenAI-compatible service when `EMBEDDING_SERVICE_URL` is set |
+| `app/services/embedding_service.py` | all-MiniLM-L6-v2 embeddings for skill matching: local FastEmbed, or an OpenAI-compatible service when `EMBEDDING_SERVICE_URL` is set. `remote_embed` sends any model's texts to that service (BGE-large and CodeBERT when the ML packages aren't installed) |
 
 ## Frontend layout
 
