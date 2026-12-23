@@ -42,7 +42,7 @@ import re
 from itertools import combinations
 from typing import Any, Dict, List, Optional
 
-from .normalizer import normalize_skill
+from .normalizer import ExactCase, normalize_skill, other_names
 
 logger = logging.getLogger(__name__)
 
@@ -102,7 +102,7 @@ _DENIED_AFTER = re.compile(r"\s*[:(–—-]\s*(?:none|nil|never\s+used|not\s+(?:
 def _pattern(term: str) -> "re.Pattern[str]":
     """The term as a whole word ("C++", "Node.js" and "Go" included)."""
     # Short names like "Go" or "R" only count with the job's own capitalisation
-    return re.compile(rf"(?<![\w+#.]){re.escape(term)}(?![\w+#])", 0 if len(term) <= 2 else re.IGNORECASE)
+    return re.compile(rf"(?<![\w+#.]){re.escape(term)}(?![\w+#])", 0 if len(term) <= 2 or isinstance(term, ExactCase) else re.IGNORECASE)
 
 
 def _mentions(text: str, terms: List[str]) -> bool:
@@ -230,7 +230,7 @@ async def score_skill(
         }
 
     # ── Evidence per section: literal mention, else calibrated similarity ──
-    terms = list(dict.fromkeys([skill.strip(), canonical]))
+    terms = list(dict.fromkeys([skill.strip(), canonical, *other_names(canonical)]))
     known = [t for name in [skill, *(job_skills or [])] for t in (name.strip(), normalize_skill(name)) if t]
     section_evidence = {}
     for sec, sim in section_sims.items():

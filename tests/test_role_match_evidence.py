@@ -57,3 +57,12 @@ async def test_extra_sections_never_lower_a_score():
     more = await _score({**EXPERT, "projects": [{"name": "Chess clock", "description": "small mobile app"}]},
                         github={"cloneAnalysis": {"repoDetails": [{"repo": "dotfiles"}]}})
     assert set(alone.values()) == {10.0} and more == alone
+
+
+async def test_short_forms_count_as_the_skill():
+    line = "Engineer at Acme - shipped ML and NLP models to production, wrote REST services on K8s"
+    asked = ["Machine Learning", "Natural Language Processing", "REST API", "Kubernetes"]
+    assert set((await _score({"skills": "ML, NLP, REST, K8s", "experience": [line]}, asked)).values()) == {10.0}
+    # The same letters as ordinary words, or with another meaning, don't
+    line = "Nurse at Acme (RN) - looked after the rest of the ward, wrote my CV for a PG diploma"
+    assert set((await _score({"skills": "Care", "experience": [line]}, ["REST API", "Computer Vision", "React Native", "PostgreSQL"])).values()) == {0.0}
