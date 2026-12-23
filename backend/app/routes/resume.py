@@ -59,6 +59,24 @@ from app.services.resume_pipeline import RESUMES_DIR, _verify_task_id
 UPLOAD_SAVE_CONCURRENCY = 4  # files written to MongoDB at once per request (memory: up to 4 x MAX_UPLOAD_MB)
 
 
+async def _file_problem(file: UploadFile, max_bytes: int) -> tuple | None:
+    """(HTTP status, reason) when the file can't be a resume, judged by its type, size and first bytes."""
+    ext = file.filename.lower().split(".")[-1]
+    if ext not in ("pdf", "docx", "doc", "txt"):
+        return 400, f"Unsupported file type: {ext[:20]}"
+    too_big = (413, f"larger than {MAX_UPLOAD_MB} MB")
+    if file.size is not None and file.size > max_bytes:
+        return too_big
+    # One file in memory at a time; file.size can be None, so never read past the limit
+    content = await file.read(max_bytes + 1)
+    await file.seek(0)
+    if len(content) > max_bytes:
+        return too_big
+    if not content_matches_type(ext, content):
+        return 400, f"not a valid .{ext} file"
+    return None
+
+
 @router.post("/{job_id}/upload")
 async def upload_resumes(
     job_id: str,
@@ -67,26 +85,25 @@ async def upload_resumes(
     job: dict = Depends(require_job_action("candidate.upload")),
 ):
     """Upload resumes; each one is queued and processed by the task workers."""
+    if (job.get("status") or ("Active" if job.get("is_active", True) else "Closed")) == "Closed":
+        raise HTTPException(409, "This job is closed. Reopen it to upload resumes.")
     await rate_limit(user.uid, "upload")
     if len(files) > MAX_FILES_PER_UPLOAD:
         raise HTTPException(400, f"Too many files: upload at most {MAX_FILES_PER_UPLOAD} per request")
     max_bytes = MAX_UPLOAD_MB * 1024 * 1024
-    # Validate the whole batch first so a bad file doesn't leave half a batch queued
+    # Files that can't be used are left out and reported; the rest of the batch goes on
+    good, skipped = [], []
     for file in files:
         if not file.filename:
             raise HTTPException(400, "Every file needs a filename")
-        ext = file.filename.lower().split(".")[-1]
-        if ext not in ("pdf", "docx", "doc", "txt"):
-            raise HTTPException(400, f"Unsupported file type: {ext}")
-        if file.size is not None and file.size > max_bytes:
-            raise HTTPException(413, f"{file.filename} is larger than {MAX_UPLOAD_MB} MB")
-        # One file in memory at a time; file.size can be None, so never read past the limit
-        content = await file.read(max_bytes + 1)
-        await file.seek(0)
-        if len(content) > max_bytes:
-            raise HTTPException(413, f"{file.filename} is larger than {MAX_UPLOAD_MB} MB")
-        if not content_matches_type(ext, content):
-            raise HTTPException(400, f"{file.filename} is not a valid .{ext} file")
+        problem = await _file_problem(file, max_bytes)
+        if problem:
+            skipped.append({"filename": os.path.basename(file.filename), "reason": problem[1]})
+            if len(skipped) == len(files):  # nothing usable: say why
+                raise HTTPException(problem[0], " ".join(f'{s["filename"]}: {s["reason"]}.' for s in skipped[:5]))
+        else:
+            good.append(file)
+    files = good
 
     # The permission check loaded the job from the caller's workspace (and refused one being
     # deleted), so its org_id is the caller's: no second workspace lookup
@@ -163,7 +180,7 @@ async def upload_resumes(
         await audit.record(user, "candidate.uploaded", org_id, target={"job_id": job_id},
                            details={"task_ids": [t["task_id"] for t in tasks]})
     
-    return {"status": "accepted", "saved": saved}
+    return {"status": "accepted", "saved": saved, "skipped": skipped}
 
 
 async def _task_status_counts(job_id: str) -> dict:

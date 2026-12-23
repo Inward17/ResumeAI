@@ -2,13 +2,27 @@
 Unified Verification Routes - read a candidate's stored verification result.
 Verification itself runs inside the upload pipeline.
 """
+from bson import ObjectId
 from fastapi import APIRouter, Depends
 from app.auth import AuthUser, get_current_user, require_candidate_access
 from pydantic import BaseModel
 
-from app.services import blind
+from app.database import db
+from app.org import access, job_filter
+from app.services import app_resume, blind
 
 router = APIRouter(prefix="/verification", tags=["unified-verification"])
+
+
+async def _latest(candidate_id: str, user: AuthUser) -> dict | None:
+    """The latest check of a resume kept by an application the caller can see: another job's upload
+    may be about details this caller has no access to."""
+    apps = await db.applications.find({"candidate_id": candidate_id}, {"job_id": 1, "resume": 1}).to_list(None)
+    ids = [ObjectId(a["job_id"]) for a in apps if ObjectId.is_valid(a["job_id"])]
+    jobs = {str(j["_id"]) async for j in db.jobs.find({"_id": {"$in": ids}, **job_filter(await access(user))}, {"_id": 1})}
+    versions = [app_resume.version(a["resume"]) if a.get("resume") else None for a in apps if a["job_id"] in jobs]
+    return await db.verification_data.find_one({"candidateId": candidate_id, "resumeVersion": {"$in": versions}},
+                                               sort=[("updatedAt", -1)])
 
 
 async def _shown(candidate_id: str, user: AuthUser, result: dict) -> dict:
@@ -35,14 +49,9 @@ async def get_verification_status(request: VerificationStatusRequest, user: Auth
     
     Returns verification status and data if available.
     """
-    from app.database import db
-    
     await require_candidate_access(request.candidate_id, user)
     
-    # Not tied to a job: the latest check of any resume version
-    result = await db.verification_data.find_one(
-        {"candidateId": request.candidate_id}, sort=[("updatedAt", -1)]
-    )
+    result = await _latest(request.candidate_id, user)
     
     if not result:
         return {
@@ -59,12 +68,7 @@ async def get_verification_status(request: VerificationStatusRequest, user: Auth
 @router.get("/verification-status/{candidate_id}", dependencies=[Depends(require_candidate_access)])
 async def get_verification_status_get(candidate_id: str, user: AuthUser = Depends(get_current_user)):
     """GET endpoint for verification status (for easy testing)"""
-    from app.database import db
-    
-    # Not tied to a job: the latest check of any resume version
-    result = await db.verification_data.find_one(
-        {"candidateId": candidate_id}, sort=[("updatedAt", -1)]
-    )
+    result = await _latest(candidate_id, user)
     
     if not result:
         return {

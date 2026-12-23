@@ -27,6 +27,16 @@ import { SampleBanner } from './OnboardingChecklist';
 
 const ACCEPTED_TYPES = '.pdf,.docx,.doc,.txt';
 
+/** File names with why each couldn't be used */
+const FileReasons = ({ files, limit = 10 }) => (
+  <ul className="mt-1 space-y-0.5 text-ink-2">
+    {files.slice(0, limit).map((f, i) => (
+      <li key={i} className="break-words"><span className="font-medium text-ink">{f.name}</span>{f.reason ? `: ${f.reason}` : ''}</li>
+    ))}
+    {files.length > limit && <li>and {files.length - limit} more</li>}
+  </ul>
+);
+
 // Failed uploads stay in the task log, so remember how many the user already dismissed
 const dismissedKey = (jobId) => `resumeai:dismissed-failures:${jobId}`;
 const dismissedLettersKey = (jobId) => `resumeai:dismissed-unpaired-letters:${jobId}`;
@@ -83,7 +93,7 @@ const CandidatePipeline = () => {
 
   const [job, setJob] = useState(null);
   // The sample job takes no uploads (the API refuses them too)
-  const canUpload = can('candidate.upload') && !job?.isSample;
+  const canUpload = can('candidate.upload') && !job?.isSample && job?.status !== 'Closed';
   const [jobError, setJobError] = useState(null);
   const [candidates, setCandidates] = useState([]);
   const [scorecardCounts, setScorecardCounts] = useState({}); // { [candidateId]: { submitted, total } }
@@ -99,6 +109,8 @@ const CandidatePipeline = () => {
   const [statusFilter, setStatusFilter] = useState(() => (CANDIDATE_STATUSES.includes(searchParams.get('status')) ? searchParams.get('status') : 'All'));
   const [sort, setSort] = useState('match');
   const [showFullDescription, setShowFullDescription] = useState(false);
+  const [failedFiles, setFailedFiles] = useState([]); // newest first: { name (null in blind jobs), error }
+  const [skippedFiles, setSkippedFiles] = useState([]); // { filename, reason } left out of the last upload
   const [dismissedFailures, setDismissedFailures] = useState(() => readDismissed(jobId));
   // Cover letters in an upload that matched no resume: { count, files }
   const [unpairedLetters, setUnpairedLetters] = useState({ count: 0, files: [] });
@@ -140,6 +152,7 @@ const CandidatePipeline = () => {
   const pollTasks = useCallback(async (signal) => {
     const { counts, unpaired_cover_letters: unpaired = 0, tasks = [] } = await getJobTasks(jobId, { signal });
     setTaskCounts(counts);
+    setFailedFiles(tasks.filter((t) => t.status === 'failed').map((t) => ({ name: t.original_filename, error: t.error })));
     setUnpairedLetters({
       count: unpaired,
       files: tasks.filter((t) => t.status === 'cover_letter_unpaired').map((t) => t.original_filename).filter(Boolean),
@@ -159,8 +172,10 @@ const CandidatePipeline = () => {
     setUploadProgress({ processed: 0, total: files.length });
     setBatch({ base: taskCounts ? taskCounts.done + taskCounts.failed : 0, total: files.length });
     try {
-      await uploadResumes(jobId, files, (processed, total) => setUploadProgress({ processed, total }));
-      toast({ title: `${files.length} resume${files.length === 1 ? '' : 's'} uploaded`, description: 'Screening runs in the background — candidates appear as each one finishes.' });
+      const { saved, skipped } = await uploadResumes(jobId, files, (processed, total) => setUploadProgress({ processed, total }));
+      setSkippedFiles(skipped);
+      if (skipped.length) setBatch((b) => b && { ...b, total: Math.max(1, saved.length) });
+      if (saved.length) toast({ title: `${saved.length} resume${saved.length === 1 ? '' : 's'} uploaded`, description: 'Screening runs in the background — candidates appear as each one finishes.' });
     } catch (err) {
       toast({ title: 'Upload failed', description: err.message, variant: 'destructive' });
     } finally {
@@ -308,7 +323,7 @@ const CandidatePipeline = () => {
         )}
 
         {/* Upload / screening progress */}
-        {(uploading || activeTasks > 0 || newFailures > 0 || newUnpaired > 0) && (
+        {(uploading || activeTasks > 0 || newFailures > 0 || newUnpaired > 0 || skippedFiles.length > 0) && (
           <Card className="mb-5 p-4" aria-live="polite">
             {(uploading && uploadProgress) || activeTasks > 0 ? (
               <>
@@ -331,14 +346,27 @@ const CandidatePipeline = () => {
               </>
             ) : null}
             {newFailures > 0 && !uploading && (
-              <div className={cn('flex items-center gap-2 text-sm text-danger', activeTasks > 0 && 'mt-3 border-t border-line pt-3')}>
-                <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <p className="flex-1">{newFailures} resume{newFailures === 1 ? '' : 's'} could not be processed. Re-upload to retry.</p>
+              <div className={cn('flex items-start gap-2 text-sm text-danger', activeTasks > 0 && 'mt-3 border-t border-line pt-3')}>
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <div className="min-w-0 flex-1">
+                  <p>{newFailures} resume{newFailures === 1 ? '' : 's'} could not be processed.</p>
+                  <FileReasons files={failedFiles.slice(0, newFailures).map((f) => ({ name: f.name || 'A resume (name hidden)', reason: f.error }))} />
+                </div>
                 <Button variant="ghost" size="sm" onClick={dismissFailures}>Dismiss</Button>
               </div>
             )}
+            {skippedFiles.length > 0 && !uploading && (
+              <div className={cn('flex items-start gap-2 text-sm text-danger', (activeTasks > 0 || newFailures > 0) && 'mt-3 border-t border-line pt-3')}>
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <div className="min-w-0 flex-1">
+                  <p>{skippedFiles.length} file{skippedFiles.length === 1 ? ' was' : 's were'} not uploaded.</p>
+                  <FileReasons files={skippedFiles.map((f) => ({ name: f.filename, reason: f.reason }))} />
+                </div>
+                <Button variant="ghost" size="sm" onClick={() => setSkippedFiles([])}>Dismiss</Button>
+              </div>
+            )}
             {newUnpaired > 0 && !uploading && (
-              <div className={cn('flex items-start gap-2 text-sm text-warning', (activeTasks > 0 || newFailures > 0) && 'mt-3 border-t border-line pt-3')}>
+              <div className={cn('flex items-start gap-2 text-sm text-warning', (activeTasks > 0 || newFailures > 0 || skippedFiles.length > 0) && 'mt-3 border-t border-line pt-3')}>
                 <FileText className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
                 <p className="flex-1">
                   {newUnpaired} cover letter{newUnpaired === 1 ? '' : 's'} had no matching resume
