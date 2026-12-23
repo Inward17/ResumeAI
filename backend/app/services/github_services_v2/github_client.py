@@ -132,6 +132,11 @@ class GitHubClient:
                     await asyncio.sleep(wait)
                     continue
 
+                if resp.status_code == 401:  # our token expired or was revoked: says nothing about the account
+                    logger.error("GitHub 401: the GitHub token is not valid")
+                    self.failure = "unavailable"
+                    return None
+
                 # Other client errors: don't retry
                 return None
 
