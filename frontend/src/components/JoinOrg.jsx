@@ -61,7 +61,7 @@ const JoinOrg = () => {
             <h1 className="mt-2 font-serif text-4xl leading-tight text-ink">Join {invite.org_name}</h1>
             <p className="mt-2 text-sm text-ink-3">
               {invite.invited_by} invited <span className="text-ink-2">{invite.email}</span> as {invite.role === 'admin' ? 'an admin' : 'a member'}.
-              You'll share the workspace's jobs and candidates.
+              You'll share the workspace's jobs and candidates. Your own workspace stays: switch between them in Settings.
             </p>
             {invite.email_matches ? (
               <Button size="lg" className="mt-6 w-full" onClick={join} disabled={joining}>

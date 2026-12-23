@@ -233,7 +233,7 @@ class TestInviteForExistingMember:
         _sign_in_as(AuthUser(uid="m2", email="m2@example.com", email_verified=True))
         assert (await client.post(f"/api/invites/{token}/accept")).status_code == 409
         assert (await mock_db.org_members.find_one({"uid": "m2"}))["role"] == "admin"
-        assert (await mock_db.invites.find_one({"token": token}))["status"] == "pending"
+        assert (await mock_db.invites.find_one({"email": "m2@example.com"}))["status"] == "pending"
 
     async def test_owner_role_is_never_changed_by_invite(self, client, mock_db, test_user):
         from app.auth import AuthUser
@@ -244,3 +244,94 @@ class TestInviteForExistingMember:
         _sign_in_as(AuthUser(uid=test_user.uid, email="owner2@example.com", email_verified=True))
         assert (await client.post(f"/api/invites/{token}/accept")).status_code == 409
         assert (await mock_db.org_members.find_one({"org_id": org_id, "uid": test_user.uid}))["role"] == "owner"
+
+
+class TestSeveralWorkspaces:
+    async def _friend_joins(self, client, role="admin"):
+        from app.auth import AuthUser
+        friend = AuthUser(uid="friend", email="friend@example.com", email_verified=True, name="Friend")
+        _sign_in_as(friend)
+        await client.post("/api/jobs", json={"job_title": "Own job", "job_description": "d", "required_skills": ["Python"]})
+        return friend
+
+    async def test_switch_back_after_joining(self, client, mock_db, test_user):
+        token = await _invite(client, "friend@example.com", "member")
+        friend = await self._friend_joins(client)
+        own = (await client.get("/api/org")).json()
+        assert (await client.post(f"/api/invites/{token}/accept")).status_code == 200
+        assert (await client.get("/api/jobs")).json() == []
+        spaces = (await client.get("/api/org")).json()["workspaces"]
+        assert {w["role"] for w in spaces} == {"owner", "member"}
+        assert (await client.post("/api/org/switch", json={"org_id": own["id"]})).status_code == 200
+        assert [j["job_title"] for j in (await client.get("/api/jobs")).json()] == ["Own job"]
+        _sign_in_as(test_user)
+        assert (await client.post("/api/org/switch", json={"org_id": own["id"]})).status_code == 404  # not theirs
+
+    async def test_owner_hands_over_and_leaves(self, client, mock_db, test_user):
+        token = await _invite(client, "friend@example.com", "admin")
+        friend = await self._friend_joins(client)
+        await client.post(f"/api/invites/{token}/accept")
+        assert (await client.post("/api/org/transfer", json={"uid": "friend"})).status_code == 403  # not the owner
+        _sign_in_as(test_user)
+        assert (await client.post("/api/org/transfer", json={"uid": "nobody"})).status_code == 404
+        assert (await client.post("/api/org/transfer", json={"uid": "friend"})).status_code == 200
+        org = (await client.get("/api/org")).json()
+        assert {m["uid"]: m["role"] for m in org["members"]} == {"test-user": "admin", "friend": "owner"}
+        assert (await client.delete("/api/org/members/test-user")).status_code == 200
+        assert (await client.get("/api/org")).json()["id"] != org["id"]
+
+
+async def test_removed_admin_cannot_return_through_their_own_invite(client, mock_db, test_user):
+    from app.auth import AuthUser
+    org_id, _ = await _admin_with_key(client, mock_db, test_user)
+    _sign_in_as(AuthUser(uid="m2", email="m2@example.com", email_verified=True))
+    token = await _invite(client, "second@example.com", "admin")
+    _sign_in_as(test_user)
+    await client.delete("/api/org/members/m2")
+    _sign_in_as(AuthUser(uid="again", email="second@example.com", email_verified=True))
+    assert (await client.post(f"/api/invites/{token}/accept")).status_code == 404
+    assert not await mock_db.org_members.find_one({"org_id": org_id, "uid": "again"})
+
+
+async def test_invite_tokens_are_stored_hashed_and_old_ones_still_work(client, mock_db, test_user):
+    from datetime import datetime, timedelta
+    token = await _invite(client, "friend@example.com", "member")
+    stored = (await mock_db.invites.find_one({}))["token"]
+    assert token != stored and "join_url" not in (await client.get("/api/org")).json()["invites"][0]
+    assert (await client.get(f"/api/invites/{stored}")).status_code == 404
+    assert (await client.get(f"/api/invites/{token}")).status_code == 200
+    await mock_db.invites.insert_one({"org_id": (await mock_db.invites.find_one({}))["org_id"], "token": "old-plain", "status": "pending",
+                                      "email": "b@example.com", "role": "member", "expires_at": datetime.utcnow() + timedelta(days=1)})
+    assert (await client.get("/api/invites/old-plain")).status_code == 200
+
+
+async def test_blank_names_refused(client, mock_db):
+    assert (await client.patch("/api/org", json={"name": "   "})).status_code == 422
+    assert (await client.post("/api/org/api-keys", json={"name": " "})).status_code == 422
+    assert (await client.patch("/api/org", json={"name": " Acme "})).json() == {"name": "Acme"}
+
+
+async def test_new_workspace_starts_with_what_the_deleted_one_used(client, mock_db, test_user):
+    from app.services.quota import usage_today, use_quota
+    org = (await client.get("/api/org")).json()
+    await use_quota(org["id"], "ai_call", 7, user=test_user)
+    assert (await client.request("DELETE", "/api/org", json={"confirm": org["name"]})).status_code == 200
+    new = (await client.get("/api/org")).json()["id"]
+    assert new != org["id"] and (await usage_today(new))["ai_call"]["used"] == 7
+
+
+async def test_wrong_api_keys_are_limited(anon_client, mock_db, monkeypatch):
+    monkeypatch.setenv("RATE_LIMIT_PER_MINUTE", "3")
+    seen = [(await anon_client.get("/api/jobs", headers={"Authorization": "Bearer rai_wrong"})).status_code for _ in range(8)]
+    assert seen[0] == 401 and seen[-1] == 429
+
+
+async def test_settings_that_change_what_people_see_are_logged(client, mock_db):
+    await client.put("/api/org/blind-screening", json={"enabled": True})
+    await client.put("/api/org/verification", json={"mode": "shortlist", "threshold": 70})
+    job_id = await create_owned_job(mock_db, org_id=(await client.get("/api/org")).json()["id"])
+    await client.put(f"/api/jobs/{job_id}/blind-screening", json={"blind_screening": False})
+    actions = {e["action"]: e["details"] async for e in mock_db.audit_events.find({})}
+    assert actions["workspace.blind_changed"] == {"enabled": True}
+    assert actions["workspace.verification_changed"] == {"mode": "shortlist", "threshold": 70}
+    assert actions["job.blind_changed"] == {"enabled": False}

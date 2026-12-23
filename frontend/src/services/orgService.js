@@ -23,6 +23,8 @@ export const setVerificationSettings = (mode, threshold) => call('/api/org/verif
 export const changeMemberRole = (uid, role) => call(`/api/org/members/${uid}`, send('PATCH', { role }));
 // Permanent: the owner types the workspace name to confirm (backend refuses otherwise)
 export const deleteWorkspace = (name) => call('/api/org', send('DELETE', { confirm: name }));
+export const switchWorkspace = (orgId) => call('/api/org/switch', send('POST', { org_id: orgId }));
+export const transferOwnership = (uid) => call('/api/org/transfer', send('POST', { uid }));
 export const removeMember = (uid) => call(`/api/org/members/${uid}`, send('DELETE'));
 
 export const inviteMember = (email, role) => call('/api/org/invites', send('POST', { email, role }));

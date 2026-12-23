@@ -14,7 +14,7 @@ import functools
 import json
 from typing import Literal, Optional
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
@@ -306,7 +306,7 @@ async def _authenticate(scope) -> AuthUser:
         return await get_current_user(None)
     if scheme.lower() != "bearer" or not token.startswith(API_KEY_PREFIX):
         raise _unauthorized("Send a workspace API key: Authorization: Bearer rai_...")
-    user = await get_current_user(HTTPAuthorizationCredentials(scheme="Bearer", credentials=token))
+    user = await get_current_user(HTTPAuthorizationCredentials(scheme="Bearer", credentials=token), Request(scope))
     await rate_limit("key:" + hash_secret(token)[:16], "mcp")
     user.via = "mcp"  # status changes made here are recorded as AI decisions
     return user

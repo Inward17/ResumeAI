@@ -44,6 +44,11 @@ const ACTIONS = {
   'slack.updated': 'Changed Slack settings',
   'slack.removed': 'Removed Slack',
   'workspace.renamed': 'Renamed workspace',
+  'workspace.owner_changed': 'Transferred ownership',
+  'workspace.blind_changed': 'Changed blind screening',
+  'workspace.verification_changed': 'Changed when checks run',
+  'job.blind_changed': 'Changed blind screening for a job',
+  'candidate.revealed': 'Revealed identity',
   'report.exported': 'Exported report',
   'audit.exported': 'Exported activity',
 };
@@ -51,6 +56,7 @@ const ACTIONS = {
 const CATEGORIES = [
   { id: 'candidate.', label: 'Candidates (all)' },
   { id: 'job.', label: 'Jobs (all)' },
+  { id: 'workspace.', label: 'Workspace settings (all)' },
   { id: 'member.', label: 'Members (all)' },
   { id: 'invite.', label: 'Invites (all)' },
   { id: 'api_key.', label: 'API keys (all)' },
@@ -77,13 +83,16 @@ const detailText = (e) => {
     case 'job.updated': return (d.fields || []).join(', ');
     case 'job.team_changed': return `${(d.team_uids || []).length} on the team`;
     case 'member.role_changed': return `${t.member}: ${ROLE_LABEL[d.from] || d.from} → ${ROLE_LABEL[d.to] || d.to}`;
-    case 'member.removed': case 'member.left': return t.member;
+    case 'member.removed': case 'member.left': case 'workspace.owner_changed': return t.member;
     case 'invite.created': case 'invite.accepted': return `${t.invite_email || 'Invite'} as ${ROLE_LABEL[d.role] || d.role}`;
     case 'invite.revoked': return t.invite_email || '';
     case 'api_key.created': return `${d.name} (${d.prefix}…)`;
     case 'provider_key.saved': case 'provider_key.removed': return d.provider;
     case 'evaluation.submitted': return d.total_score != null ? `Score ${Math.round(d.total_score)}%` : '';
     case 'scorecard.submitted': return d.recommendation ? `Recommendation: ${d.recommendation}` : '';
+    case 'workspace.blind_changed': return d.enabled ? 'On' : 'Off';
+    case 'job.blind_changed': return d.enabled == null ? 'Follows the workspace' : d.enabled ? 'On' : 'Off';
+    case 'workspace.verification_changed': return d.mode === 'all' ? 'Every resume' : `Role match of ${d.threshold}% or more`;
     case 'report.exported': return d.report;
     case 'audit.exported': return `${d.rows} row(s)`;
     default: return '';

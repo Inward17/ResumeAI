@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Copy, Check, Mail, Link2, Trash2, MoreHorizontal, LogOut, Loader2 } from 'lucide-react';
 import { useToast } from '../../hooks/use-toast';
 import { cn } from '../../lib/utils';
-import { getOrg, renameOrg, deleteWorkspace, setBlindScreening, setVerificationSettings, changeMemberRole, removeMember, inviteMember, revokeInvite } from '../../services/orgService';
+import { getOrg, renameOrg, deleteWorkspace, setBlindScreening, setVerificationSettings, changeMemberRole, removeMember, inviteMember, revokeInvite, switchWorkspace, transferOwnership } from '../../services/orgService';
 import { ConfirmDialog } from '../Modal';
 import { ROLE_LABEL, ASSIGNABLE_ROLES } from '../../lib/permissions';
 import { Card, CardHeader, Button, IconButton, Field, Input, Select, Initials, Menu, formatDate } from '../common';
@@ -101,8 +101,48 @@ export const TeamSettings = () => {
     }
   };
 
+  // Links are shown once (only a hash is stored), so an older invite gets a new link, which replaces it
+  const newLink = async (inv) => {
+    try {
+      const invite = await inviteMember(inv.email, inv.role);
+      setLastInvite(invite);
+      copy(invite.join_url, invite.email);
+      toast({ title: 'New invitation link', description: `Earlier links for ${invite.email} no longer work.` });
+      await load();
+    } catch (err) {
+      toast({ title: 'Could not make a new link', description: err.message, variant: 'destructive' });
+    }
+  };
+
+  const switchTo = async (id) => {
+    try {
+      await switchWorkspace(id);
+      window.location.assign(`${import.meta.env.BASE_URL}dashboard`); // every page holds the old workspace's data
+    } catch (err) {
+      toast({ title: 'Could not switch', description: err.message, variant: 'destructive' });
+    }
+  };
+
   return (
     <div className="space-y-6">
+      {org.workspaces?.length > 1 && (
+        <Card>
+          <CardHeader title="Your workspaces" subtitle="You work in one at a time. Each keeps its own jobs and candidates." />
+          <ul className="divide-y divide-line">
+            {org.workspaces.map((w) => (
+              <li key={w.id} className="flex items-center gap-3 px-5 py-3">
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-medium text-ink">{w.name}</p>
+                  <p className="text-xs text-ink-3">{ROLE_LABEL[w.role]}</p>
+                </div>
+                {w.id === org.id ? <span className="text-sm text-ink-3">Current</span>
+                  : <Button size="sm" variant="secondary" onClick={() => switchTo(w.id)} aria-label={`Switch to ${w.name}`}>Switch</Button>}
+              </li>
+            ))}
+          </ul>
+        </Card>
+      )}
+
       <Card>
         <CardHeader title="Workspace" subtitle="Everyone in the workspace shares its jobs and candidates." />
         <form className="flex flex-col gap-3 p-5 sm:flex-row sm:items-end"
@@ -196,6 +236,11 @@ export const TeamSettings = () => {
                 label: `Make ${ROLE_LABEL[r.id].toLowerCase()}`, onSelect: run(() => changeMemberRole(m.uid, r.id), (res) => ({ title: 'Role updated',
                   description: res?.api_keys_revoked ? `Their ${res.api_keys_revoked} API key${res.api_keys_revoked === 1 ? ' was' : 's were'} revoked: only owners and admins can hold keys.` : undefined })),
               }));
+              if (org.role === 'owner') {
+                actions.push({ label: 'Make owner', onSelect: () => setConfirm({ title: `Make ${m.name || m.email} the owner?`,
+                  description: 'They get full control, including deleting the workspace. You become an admin, and only they can change that back.',
+                  label: 'Make owner', run: run(() => transferOwnership(m.uid), 'Ownership transferred') }) });
+              }
               actions.push({ separator: true });
               actions.push({ label: 'Remove from workspace', Icon: Trash2, danger: true,
                 onSelect: () => setConfirm({ title: `Remove ${m.name || m.email}?`, description: 'They lose access to every job in this workspace. You can invite them again later.', label: 'Remove', run: run(() => removeMember(m.uid), 'Member removed') }) });
@@ -232,8 +277,8 @@ export const TeamSettings = () => {
                   </p>
                 </div>
                 <div className="flex gap-2">
-                  <Button size="sm" variant="secondary" onClick={() => copy(inv.join_url, inv.id)}>
-                    {copied === inv.id ? <Check aria-hidden="true" /> : <Link2 aria-hidden="true" />} {copied === inv.id ? 'Copied' : 'Copy link'}
+                  <Button size="sm" variant="secondary" onClick={() => newLink(inv)}>
+                    {copied === inv.email ? <Check aria-hidden="true" /> : <Link2 aria-hidden="true" />} {copied === inv.email ? 'Copied' : 'New link'}
                   </Button>
                   <Button size="sm" variant="ghost" onClick={run(() => revokeInvite(inv.id), 'Invitation revoked')}>Revoke</Button>
                 </div>
