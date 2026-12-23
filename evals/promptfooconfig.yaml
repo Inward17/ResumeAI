@@ -52,7 +52,7 @@ tests:
     assert: [{ type: llm-rubric, value: "Says the resume shows no Kubernetes experience, or that it is not mentioned. Fails if it states or guesses a number of years of Kubernetes experience." }]
   - description: "answer: knows today's date"
     vars: { task: candidate_qa, message: "How long has she been in her current job, as of today?", resume: *resume }
-    assert: [{ type: javascript, value: "[0, 1].some((n) => { const y = new Date().getFullYear() - 2022 + n; return new RegExp(`\\b(${y}|${['zero','one','two','three','four','five','six','seven','eight','nine','ten'][y]})\\b`, 'i').test(output) })" }]
+    assert: [{ type: javascript, value: "[0, 1].some((n) => { const y = new Date().getFullYear() - 2022 + n; const word = ['zero','one','two','three','four','five','six','seven','eight','nine','ten'][y]; const t = output.replace(/\\W+/g, ' ').toLowerCase(); return t.includes(` ${y} year`) || t.includes(` ${word} year`) })" }]
   - description: "answer: plain text, because the page shows no formatting"
     vars: { task: candidate_qa, message: "Compare her two jobs and list the technologies used in each.", resume: *resume }
     assert: [{ type: javascript, value: "!/\\*\\*|^#|^\\s*\\|/m.test(output)" }]
