@@ -335,7 +335,7 @@ export const EmptyState = ({ icon: Icon, title, description, action, className, 
 
 /** The server couldn't answer. Never shown as "nothing here": the data is still there. */
 export const LoadFailed = ({ what, onRetry, heading }) => (
-  <EmptyState icon={AlertTriangle} heading={heading} title={`Couldn't load ${what}`}
+  <EmptyState icon={AlertTriangle} heading={heading} title={`Could not load ${what}`}
     description="The server didn't answer. Nothing was deleted. Try again in a moment."
     action={<Button variant="secondary" onClick={onRetry}>Try again</Button>} />
 );

@@ -3,11 +3,11 @@ import { test, expect, expectNoHorizontalScroll, mockApi } from './fixtures.js';
 import { API_URL, candidate, job } from './mock-api.js';
 
 const PAGES = [
-  ['/dashboard', "Couldn't load your overview", 'Screen your first candidates'],
-  ['/jobs', "Couldn't load your jobs", 'No jobs yet'],
-  ['/jobs/job-1', "Couldn't load this job", 'Job not found'],
-  ['/jobs/job-1/candidates/c-asha/interview', "Couldn't load this candidate", 'Candidate not found'],
-  ['/interviews', "Couldn't load interview candidates", 'No interview candidates yet'],
+  ['/dashboard', "Could not load your overview", 'Screen your first candidates'],
+  ['/jobs', "Could not load your jobs", 'No jobs yet'],
+  ['/jobs/job-1', "Could not load this job", 'Job not found'],
+  ['/jobs/job-1/candidates/c-asha/interview', "Could not load this candidate", 'Candidate not found'],
+  ['/interviews', "Could not load interview candidates", 'No interview candidates yet'],
 ];
 for (const [path, message, wrong] of PAGES) {
   test(`outage on ${path} says so and can be retried`, async ({ page }) => {
