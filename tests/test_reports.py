@@ -93,7 +93,7 @@ class TestStatusHistory:
         job_id = await _workspace_job(mock_db, test_user)
         await mock_db.applications.insert_one({"job_id": job_id, "candidate_id": "c1", "status": "Shortlisted"})
         await mock_db.applications.insert_one({"job_id": job_id, "candidate_id": "c2", "status": "Offer"})
-        body = {"questions": [], "total_score": 50, "total_selected": 1, "total_possible": 2}
+        body = {"questions": [{"question_id": 1, "question": "Q1", "total_tags": 2, "selected_tags": ["a"]}]}
         r = await client.post(f"/api/jobs/{job_id}/candidates/c1/evaluation", json=body)
         assert r.json()["candidate_status"] == "Interview"
         r = await client.post(f"/api/jobs/{job_id}/candidates/c2/evaluation", json=body)

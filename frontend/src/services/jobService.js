@@ -424,16 +424,19 @@ export const submitEvaluation = async (jobId, candidateId, evaluationData) => {
             body: JSON.stringify(evaluationData),
         }
     );
-    if (!response.ok) throw new Error('Failed to submit evaluation');
+    if (!response.ok) {
+        const err = await response.json().catch(() => ({}));
+        throw new Error(errorDetail(err.detail) || 'Failed to submit evaluation');
+    }
     return response.json();
 };
 
-/** The last submitted evaluation, or null (GET /api/jobs/:jobId/candidates/:candidateId/evaluation) */
+/** { evaluation: the caller's own or null, others }, or null when nobody has evaluated (GET /api/jobs/:jobId/candidates/:candidateId/evaluation) */
 export const getEvaluation = async (jobId, candidateId) => {
     const response = await apiFetch(`/api/jobs/${jobId}/candidates/${candidateId}/evaluation`);
     if (response.status === 404) return null;
     if (!response.ok) throw new Error('Failed to fetch evaluation');
-    return (await response.json()).evaluation;
+    return response.json();
 };
 
 /** AI Fact Checker (POST /api/fact-checker/:candidateId) */

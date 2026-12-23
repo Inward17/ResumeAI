@@ -1,0 +1,49 @@
+// Interview notes survive a refresh, and an untouched evaluation isn't submitted by one click
+import { test, expect } from './fixtures.js';
+import { API_URL } from './mock-api.js';
+
+const URL_ = '/jobs/job-1/candidates/c-asha/interview';
+const reply = (route, body, status = 200) => route.fulfill({
+  status, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(body),
+});
+const preflight = { status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } };
+
+test.beforeEach(async ({ page, api }) => {
+  const id = api.state.candidates[0].candidate_id;
+  api.url = URL_.replace('c-asha', id);
+  api.submitted = [];
+  const handle = (path, answer) => page.route((u) => u.href.startsWith(API_URL) && path.test(u.pathname), (route) => (
+    route.request().method() === 'OPTIONS' ? route.fulfill(preflight) : answer(route)));
+  await handle(/\/interview-questions/, (r) => reply(r, { questions: [{ id: 1, question: 'How do you shard a table?', tags: ['keys', 'rollback'] }] }));
+  await handle(/\/evaluation$/, (r) => {
+    if (r.request().method() === 'GET') return reply(r, { detail: 'No evaluation found' }, 404);
+    api.submitted.push(r.request().postDataJSON());
+    return reply(r, { status: 'success' });
+  });
+  await handle(/\/scorecards$/, (r) => reply(r, {
+    template: [{ id: 'design', name: 'Design', anchors: ['', '', '', ''], weight: 1 }], mine: null, locked: false, others: [], interviewers: [],
+  }));
+  await handle(/\/scorecards\/mine$/, (r) => reply(r, { detail: 'down' }, 503)); // autosave fails: only the tab's copy is left
+});
+
+test('ticks and scorecard text are still there after a refresh', async ({ page, api }) => {
+  await page.goto(api.url);
+  await page.getByRole('button', { name: 'rollback' }).click();
+  await page.getByRole('button', { name: 'Fill scorecard' }).click();
+  await page.getByLabel(/Evidence/).fill('Explained the rollback plan step by step.');
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'rollback' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByLabel(/Evidence/)).toHaveValue('Explained the rollback plan step by step.');
+});
+
+test('submitting with nothing ticked asks first', async ({ page, api }) => {
+  await page.goto(api.url);
+  await page.getByRole('button', { name: /Submit evaluation/ }).click();
+  await expect(page.getByRole('alertdialog')).toContainText('nothing ticked');
+  expect(api.submitted).toHaveLength(0);
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await page.getByRole('button', { name: 'keys' }).click();
+  await page.getByRole('button', { name: /Submit evaluation/ }).click();
+  await expect.poll(() => api.submitted.length).toBe(1);
+  expect(api.submitted[0].questions[0].selected_tags).toEqual(['keys']);
+});

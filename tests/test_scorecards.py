@@ -259,7 +259,7 @@ class TestAggregate:
         cards = [self.card({"design": 4, "coding": 2}, "strong_yes", name="A"),
                  self.card({"design": 2, "coding": 2, "communication": None}, "no", name="B"),
                  self.card({"design": 1}, "strong_no", status="draft")]  # drafts never count
-        s = sc.aggregate(self.TPL, cards, {"questions": [{"question_id": 1, "question": "Q1", "selected_tags": ["x"], "total_tags": 2}]})
+        s = sc.aggregate(self.TPL, cards, [{"questions": [{"question_id": 1, "question": "Q1", "selected_tags": ["x"], "total_tags": 2}]}])
         design, coding, comm = s["competencies"]
         assert (design["mean"], design["spread"], design["disagreement"], design["score"]) == (3, 2, True, 67)
         assert (coding["mean"], coding["spread"], coding["disagreement"]) == (2, 0, False)
@@ -377,3 +377,32 @@ async def test_interviewer_can_submit_but_not_manage(client, mock_db):
             "recommendation": "yes", "summary": "Good SQL.", "submit": True}
     assert (await client.put(f"/api/jobs/{assigned}/candidates/cand-a/scorecards/mine", json=card)).status_code == 200
     assert (await client.get(f"/api/jobs/{other}/candidates/cand-b/scorecards")).status_code == 404
+
+
+async def test_replaced_competency_keeps_its_ratings_under_the_old_name(client, mock_db, owned_job_id):
+    url = await _setup(client, mock_db, owned_job_id)
+    assert (await client.put(url + "/mine", json=submission(design=4, coding=1))).status_code == 200
+    before = (await client.get(url + "/summary")).json()["summary"]
+    # Design replaced under the same id, Coding removed, a typo-sized edit to Communication
+    new = {"competencies": [comp("Stakeholder handling", 3, cid="design"), comp("Communications", 1, cid="communication"),
+                            comp("Testing", 1)]}
+    saved = (await client.put(f"/api/jobs/{owned_job_id}/scorecard", json=new)).json()["scorecard"]["competencies"]
+    assert saved[0]["id"] != "design" and saved[1]["id"] == "communication"
+    after = (await client.get(url + "/summary")).json()["summary"]
+    rows = {c["name"]: c for c in after["competencies"]}
+    assert rows["Stakeholder handling"]["ratings"] == 0 and rows["Testing"]["ratings"] == 0
+    assert (rows["Design"]["score"], rows["Design"]["retired"]) == (100, True) and rows["Coding"]["score"] == 0
+    assert after["overall_score"] == before["overall_score"]
+
+
+async def test_interviewer_sees_others_only_after_submitting(client, mock_db, owned_job_id):
+    url = await _setup(client, mock_db, owned_job_id)
+    await client.put(url + "/mine", json=submission())
+    ana = await _add_member(client, mock_db, "ana", "Ana", role="interviewer")
+    await mock_db.jobs.update_one({}, {"$set": {"team_uids": ["ana"]}})
+    _sign_in_as(ana)  # on the hiring team, never formally asked
+    seen = (await client.get(url)).json()
+    assert seen["locked"] is True and seen["others"] == []
+    assert (await client.get(url + "/summary")).status_code == 403
+    await client.put(url + "/mine", json=submission(design=2))
+    assert len((await client.get(url)).json()["others"]) == 1

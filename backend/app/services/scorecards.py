@@ -8,6 +8,7 @@ Ratings are 1-4 against behavioural anchors; a competency can be "not assessed"
 """
 import re
 import secrets
+from difflib import SequenceMatcher
 from statistics import mean
 from typing import Dict, List, Literal, Optional
 
@@ -123,13 +124,23 @@ def check_submission(template: List[dict], body: ScorecardIn) -> List[dict]:
 
 # ── Independent review ───────────────────────────────────────────────────
 
-def must_submit_first(own_card: Optional[dict]) -> bool:
-    """True while the caller owes a scorecard for this candidate (asked to, or started one).
+def must_submit_first(own_card: Optional[dict], role: Optional[str] = None) -> bool:
+    """True while the caller owes a scorecard for this candidate (asked to, started one, or is an interviewer).
 
     They then see only their own until they submit, so others' ratings can't anchor theirs.
-    Anyone who hasn't been asked to interview (owners, recruiters) sees every submitted card.
+    Owners, recruiters and hiring managers who haven't been asked to interview see every submitted card:
+    they decide, so they need to.
     """
-    return bool(own_card) and own_card.get("status") != "submitted"
+    return (own_card or {}).get("status") != "submitted" if own_card or role == "interviewer" else False
+
+
+# ── Changing the template ────────────────────────────────────────────────
+
+def replaced(old: List[dict], new: List[dict]) -> set:
+    """Ids whose competency now means something else: same id, clearly different name (not a typo fixed)."""
+    names = {c["id"]: c["name"].lower() for c in old}
+    return {c["id"] for c in new if c["id"] in names
+            and SequenceMatcher(None, names[c["id"]], c["name"].lower()).ratio() < 0.75}
 
 
 # ── Evidence summary ─────────────────────────────────────────────────────
@@ -139,13 +150,25 @@ def to_100(rating: Optional[float]) -> Optional[int]:
     return None if rating is None else round((rating - 1) / 3 * 100)
 
 
-def aggregate(template: List[dict], cards: List[dict], evaluation: Optional[dict] = None) -> dict:
+def with_retired(template: List[dict], cards: List[dict]) -> List[dict]:
+    """The template plus the competencies people rated that are no longer on it, under the name and
+    weight they had then (stored on the ratings when the template changed)."""
+    out = {c["id"]: c for c in template}
+    for card in cards:
+        for r in card.get("ratings", []):
+            if r.get("competency_id") not in out and r.get("name") and (r.get("rating") is not None or r.get("evidence")):
+                out[r["competency_id"]] = {"id": r["competency_id"], "name": r["name"], "weight": r.get("weight") or 1, "retired": True}
+    return list(out.values())
+
+
+def aggregate(template: List[dict], cards: List[dict], evaluations: Optional[List[dict]] = None) -> dict:
     """Per-competency mean, spread and disagreement, weighted overall 0-100, recommendation counts,
-    and every evidence note grouped by competency. Only submitted cards count."""
+    and every evidence note grouped by competency. Only submitted cards count. ``evaluations`` are the
+    interviewers' ticked questions: a note links to its author's own."""
     cards = [c for c in cards if c.get("status") == "submitted"]
-    questions = {q.get("question_id"): q for q in (evaluation or {}).get("questions", [])}
+    ticked = {e.get("submitted_by"): {q.get("question_id"): q for q in e.get("questions", [])} for e in evaluations or []}
     competencies, weighted, weights = [], 0.0, 0
-    for comp in template:
+    for comp in with_retired(template, cards):
         notes, values = [], []
         for card in cards:
             r = next((x for x in card.get("ratings", []) if x.get("competency_id") == comp["id"]), None)
@@ -153,6 +176,7 @@ def aggregate(template: List[dict], cards: List[dict], evaluation: Optional[dict
                 continue
             if r.get("rating") is not None:
                 values.append(r["rating"])
+            questions = ticked.get(card.get("author_uid")) or ticked.get(None, {})
             notes.append({
                 "author": card.get("author_name"), "author_uid": card.get("author_uid"),
                 "date": card.get("submitted_at"), "rating": r.get("rating"), "evidence": r.get("evidence", ""),
@@ -167,7 +191,7 @@ def aggregate(template: List[dict], cards: List[dict], evaluation: Optional[dict
             weighted += avg * comp["weight"]
             weights += comp["weight"]
         competencies.append({
-            "id": comp["id"], "name": comp["name"], "weight": comp["weight"],
+            "id": comp["id"], "name": comp["name"], "weight": comp["weight"], "retired": bool(comp.get("retired")),
             "mean": None if avg is None else round(avg, 2), "score": to_100(avg),
             "spread": spread, "ratings": len(values),
             "disagreement": spread is not None and spread >= 2,
@@ -216,9 +240,10 @@ Return ONLY JSON: {"summary": "2-4 sentences", "points": [{"competency": "<name>
 
 def brief_prompt(template: List[dict], cards: List[dict]) -> tuple:
     """(prompt, {label: author name}). Interviewers are sent as I1, I2... rather than by name."""
-    names = {c["id"]: c["name"] for c in template}
+    cards = [c for c in cards if c.get("status") == "submitted"]
+    names = {c["id"]: c["name"] for c in with_retired(template, cards)}
     labels, lines = {}, []
-    for i, card in enumerate([c for c in cards if c.get("status") == "submitted"], 1):
+    for i, card in enumerate(cards, 1):
         label = f"I{i}"
         labels[label] = card.get("author_name") or "Interviewer"
         lines.append(f"[{label}] recommendation: {card.get('recommendation')}; summary: {card.get('summary', '')}")

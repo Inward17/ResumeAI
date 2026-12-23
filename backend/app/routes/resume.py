@@ -456,10 +456,11 @@ async def get_job_candidates(job_id: str, skip: int = 0, limit: int = 1000, afte
         )}
 
     async def evaluations():
-        return {e["candidate_id"]: e async for e in db.evaluations.find(
-            {"job_id": job_id, "candidate_id": {"$in": candidate_ids}},
-            {"candidate_id": 1, "total_score": 1, "submitted_at": 1},
-        )}
+        # One per interviewer: the candidate's score is their average
+        return {e["_id"]: e async for e in db.evaluations.aggregate([
+            {"$match": {"job_id": job_id, "candidate_id": {"$in": candidate_ids}}},
+            {"$group": {"_id": "$candidate_id", "total_score": {"$avg": "$total_score"}, "submitted_at": {"$max": "$submitted_at"}}},
+        ])}
 
     # Every version's result per person; each row picks its application's resume version
     candidates_by_id, evaluations_by_id, verification_by_id = await asyncio.gather(
