@@ -18,6 +18,8 @@ import asyncio
 import logging
 from typing import Any, Dict, List, Optional
 
+from app.utils.work_dates import impossible_dates
+
 logger = logging.getLogger(__name__)
 
 
@@ -39,7 +41,8 @@ def _experience_text(parsed: Dict[str, Any]) -> str:
     parts: List[str] = []
     for e in entries:
         if isinstance(e, str):
-            parts.append(e)
+            if not impossible_dates(e):  # not evidence of work done; the dossier shows a warning
+                parts.append(e)
         elif isinstance(e, dict):
             parts.append(
                 " ".join(filter(None, [

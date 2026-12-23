@@ -22,7 +22,7 @@ from app.services.quota import rate_limit, refund_quota, use_quota
 
 router = APIRouter(prefix="/jobs", tags=["scorecards"])
 CARD = "/{job_id}/candidates/{candidate_id}/scorecards"
-AI_DOWN = "The AI service is down, so {what} can't be made right now. Try again later."
+AI_DOWN = "The AI service is down or at its usage limit, so {what} can't be made right now. Try again later."
 
 
 async def _require_application(job_id: str, candidate_id: str) -> None:
