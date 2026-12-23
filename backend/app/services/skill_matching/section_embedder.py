@@ -48,7 +48,7 @@ def _experience_text(parsed: Dict[str, Any]) -> str:
                     e.get("description", ""),
                 ]))
             )
-    return " ".join(parts)
+    return "\n".join(" ".join(p.split()) for p in parts)  # one entry per line: evidence_scorer reads them apart
 
 
 def _projects_text(parsed: Dict[str, Any]) -> str:
@@ -68,7 +68,7 @@ def _projects_text(parsed: Dict[str, Any]) -> str:
                     techs,
                 ]))
             )
-    return " ".join(parts)
+    return "\n".join(" ".join(p.split()) for p in parts)  # one entry per line: evidence_scorer reads them apart
 
 
 def _github_text(github_v2_data: Optional[Dict[str, Any]]) -> str:

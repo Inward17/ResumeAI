@@ -1,0 +1,59 @@
+"""Role match counts what the resume says about a skill, not only that the word is there."""
+import pytest
+from unittest.mock import patch
+
+JOB = ["Kubernetes", "Terraform", "AWS"]
+EXPERT = {"skills": "Kubernetes, Terraform, AWS",
+          "experience": ["SRE at Acme (2019-2024) - ran 40 Kubernetes clusters on AWS with Terraform"]}
+
+
+async def _score(parsed, skills=JOB, github=None):
+    from app.services.skill_matching.evidence_scorer import score_all_skills
+    from app.services.skill_matching.section_embedder import extract_section_texts
+    texts = extract_section_texts(parsed, github)
+    embeddings = {k: [0.1] * 384 for k, v in texts.items() if v}
+    with patch("app.services.embedding_service.generate_embedding", return_value=[0.1] * 384), \
+         patch("app.services.embedding_service.cosine_similarity", return_value=0.3):  # unrelated text
+        return {r["skill"]: r["score"] for r in await score_all_skills(skills, embeddings, texts)}
+
+
+@pytest.mark.parametrize("line", [
+    "Clerk at Acme - No experience with Kubernetes, Terraform or AWS",
+    "Clerk at Acme - Interested in learning Kubernetes, Terraform and AWS",
+    "Clerk at Acme. I have never used Kubernetes, Terraform or AWS.",
+    "Clerk at Acme, eager to learn Kubernetes, Terraform and AWS",
+    "Clerk at Acme. Kubernetes: none. Terraform (no experience). AWS: no exposure",
+    "Clerk at Acme without any hands-on experience in Kubernetes, Terraform or AWS",
+])
+async def test_denied_or_wished_for_skills_score_nothing(line):
+    assert set((await _score({"skills": "Excel", "experience": [line]})).values()) == {0.0}
+
+
+@pytest.mark.parametrize("line", [
+    "SRE at Acme - no downtime while moving 40 services to Kubernetes on AWS with Terraform",
+    "SRE at Acme - not only ran Kubernetes on AWS but wrote every Terraform module",
+    "SRE at Acme - used machine learning to size Kubernetes clusters on AWS through Terraform",
+    "SRE at Acme - cut costs without changing the Kubernetes, AWS and Terraform setup",
+])
+async def test_real_use_keeps_full_marks(line):
+    assert set((await _score({"skills": ", ".join(JOB), "experience": [line]})).values()) == {10.0}
+
+
+async def test_denial_covers_only_its_own_statement():
+    scores = await _score({"skills": "Terraform", "experience": [
+        "Engineer at Acme - No experience with Kubernetes, but built Terraform modules for AWS every week"]})
+    assert scores["Kubernetes"] == 0 and scores["Terraform"] == 10 and scores["AWS"] > 6
+
+
+async def test_pasted_skill_names_are_worth_no_more_than_the_skills_list():
+    names = " ".join(JOB)
+    pasted = await _score({"skills": names, "experience": [names], "projects": [{"name": names}]})
+    listed = await _score({"skills": names})
+    assert set(pasted.values()) == set(listed.values()) == {6.0}
+
+
+async def test_extra_sections_never_lower_a_score():
+    alone = await _score(EXPERT)
+    more = await _score({**EXPERT, "projects": [{"name": "Chess clock", "description": "small mobile app"}]},
+                        github={"cloneAnalysis": {"repoDetails": [{"repo": "dotfiles"}]}})
+    assert set(alone.values()) == {10.0} and more == alone
