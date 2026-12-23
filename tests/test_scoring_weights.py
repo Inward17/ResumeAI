@@ -239,3 +239,11 @@ async def test_the_keyword_matcher_does_not_undo_custom_weights(mock_db, org_id)
 async def test_sample_job_is_refused(client, mock_db, org_id):
     job_id = await add_job(mock_db, org_id, is_sample=True)
     assert (await client.post(f"/api/jobs/{job_id}/rescore")).status_code == 400
+
+
+async def test_no_counted_evidence_is_not_available_never_zero(client, mock_db, org_id):
+    weights = {**CUSTOM, "role_match": {"github": 100, "experience": 0, "projects": 0, "skills": 0}}
+    job_id = await add_job(mock_db, org_id, scoring=weights)
+    out = await add_candidate(mock_db, job_id, verification=None, skills="Python")
+    assert out["jd_match_score"] is None and out["missing_required_skills"] == [] and out["skill_matches"] == []
+    assert "isn't available" in out["score_note"]

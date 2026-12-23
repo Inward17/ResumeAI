@@ -721,6 +721,8 @@ class CandidateRemoved(Exception):
 
 UNCHECKED_SCORE_NOTE = ("Not scored: the check for hidden text in this file couldn't run, so read the resume "
                         "itself before deciding.")
+NOTHING_COUNTED_NOTE = ("Role match isn't available: the resume has none of the evidence this job's scoring weights count. "
+                        "This says nothing about the candidate's skills.")
 
 
 @telemetry.traced("resume.score")
@@ -828,7 +830,8 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
     # With its own weights a 0 stands: the matcher ignores weights, so it would count
     # evidence (such as the skills list) this workspace chose not to count
     no_score = jd_match_score is None or (jd_match_score == 0 and weights["role_match"] == scoring.DEFAULTS["role_match"])
-    if no_score and all_skills and not unchecked:
+    not_available = scoring_result.get("not_available", False)
+    if no_score and all_skills and not unchecked and not not_available:
         fallback_results = compute_skill_matches(all_skills, parsed_resume)
         if fallback_results:
             skill_scores = fallback_results
@@ -853,6 +856,8 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
         "sources_used": match_score.get("sourcesUsed") or [],
         "weights": weights,
     }
+    if not_available:
+        score_details["score_note"] = NOTHING_COUNTED_NOTE
     if unchecked:
         # The hidden-text check failed, so the parsed text may include text a reader can't see:
         # the candidate stays for people to review, with no automated scores

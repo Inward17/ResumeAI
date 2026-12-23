@@ -110,6 +110,10 @@ async def run_unified_skill_scoring(
             len(section_texts.get("github", "")),
         )
 
+        if weights and not any(text and weights.get(section) for section, text in section_texts.items()):
+            # Only GitHub counts, say, and there is no GitHub: that is unknown, not a 0
+            return {**_empty, "not_available": True}
+
         # ── Step 2: embed sections concurrently ────────────────────────────
         section_embeddings = await embed_sections(section_texts)
 
