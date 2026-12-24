@@ -63,10 +63,27 @@ def test_impossible_dates(entry, bad):
     assert [f.split(": ")[1] for f in found] == ([bad] if bad else [])
 
 
-def test_impossible_jobs_are_not_evidence():
-    from app.services.skill_matching.section_embedder import extract_section_texts
-    text = extract_section_texts({"experience": ["CTO at Acme (2031 - 2035) - Kubernetes", "Dev at Beta (2020 - 2022) - SQL"]}, None)["experience"]
-    assert "SQL" in text and "Kubernetes" not in text
+@pytest.mark.parametrize("embeddings_work", [True, False])
+async def test_impossible_jobs_are_not_evidence(mock_db, embeddings_work):
+    """Neither for the embedding score nor for the keyword matcher used when embeddings are down."""
+    from bson import ObjectId
+    from app.services import resume_pipeline
+    job = ObjectId()
+    await mock_db.jobs.insert_one({"_id": job, "org_id": "o", "required_skills": ["Kubernetes", "SQL"], "preferred_skills": []})
+    await mock_db.candidates.insert_one({"candidate_id": "c", "org_id": "o", "parsed": {
+        "skills": "", "experience": ["CTO at Acme (2031 - 2035) - Kubernetes", "Dev at Beta (2020 - 2022) - SQL"]}})
+    seen = {}
+
+    async def scorer(parsed, **_):
+        seen.update(parsed)
+        return {"skill_scores": [], "jd_match_score": None}
+    with patch.object(resume_pipeline, "run_unified_skill_scoring", scorer):
+        details = await resume_pipeline._create_application("c", str(job))
+    if embeddings_work:
+        assert seen["experience"] == ["Dev at Beta (2020 - 2022) - SQL"]
+    else:
+        found = {m["skill"]: m["found"] for m in details["skill_matches"]}
+        assert found == {"Kubernetes": False, "SQL": True} and details["missing_required_skills"] == ["Kubernetes"]
 
 
 def test_project_names_and_technologies():

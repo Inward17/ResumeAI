@@ -1,7 +1,7 @@
 """Work dates that can't be right: a job that starts in the future, or ends before it starts."""
 import re
 from datetime import date
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 _MONTHS = ("jan(?:uary)?", "feb(?:ruary)?", "mar(?:ch)?", "apr(?:il)?", "may", "june?", "july?", "aug(?:ust)?",
            "sept?(?:ember)?", "oct(?:ober)?", "nov(?:ember)?", "dec(?:ember)?")
@@ -31,3 +31,10 @@ def impossible_dates(entry: str, today: Optional[date] = None) -> List[str]:
         elif not ongoing and (int(end_year), _month(end_name, end_number, 12)) < start:
             problems.append(f"{written}: ends before it starts")
     return problems
+
+
+def without_impossible_jobs(parsed: Dict[str, Any]) -> Dict[str, Any]:
+    """The parsed resume to score: jobs whose dates can't be right are no evidence of work done
+    (the dossier shows them with a warning)."""
+    jobs = parsed.get("experience")
+    return {**parsed, "experience": [e for e in jobs if not impossible_dates(e)]} if isinstance(jobs, list) else parsed
