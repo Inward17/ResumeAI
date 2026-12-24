@@ -43,3 +43,13 @@ async def test_strict_mode_stops_startup_on_unique_failure():
          patch.object(database, "STRICT_INDEXES", True):
         with pytest.raises(database.IndexSetupError):
             await database.ensure_indexes()
+
+
+async def test_strict_mode_does_not_start_without_a_database():
+    from app import main
+    with patch.object(main, "ping_database", AsyncMock(return_value=False)), \
+         patch.object(main, "STRICT_INDEXES", True), patch.object(main.task_queue, "start") as start:
+        with pytest.raises(database.IndexSetupError):
+            async with main.lifespan(main.app):
+                pass
+    start.assert_not_called()

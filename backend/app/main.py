@@ -22,7 +22,7 @@ for _stream in (sys.stdout, sys.stderr):
 
 from app.auth import AUTH_DISABLED, AuthUser, get_current_user
 from app.services import provider_keys, resume_pipeline, retention
-from app.database import client, ensure_indexes, ping_database
+from app.database import STRICT_INDEXES, IndexSetupError, client, ensure_indexes, ping_database
 from app.services import audit
 from app.services.task_queue import RESUME_WORKERS, task_queue
 from app import mcp_server, telemetry
@@ -61,6 +61,9 @@ async def lifespan(app: FastAPI):
     if await ping_database():
         await ensure_indexes()
         await audit.ensure_retention()
+    elif STRICT_INDEXES:
+        # Index creation isn't tried again later, so starting now could serve writes without those guarantees
+        raise IndexSetupError("STRICT_INDEXES=true and MongoDB can't be reached, so the unique indexes can't be checked")
     # RESUME_WORKERS=0 runs an API-only process (pair it with `python -m app.worker`)
     task_queue.start(resume_pipeline.process_resume_task, RESUME_WORKERS)
     # Workspace retention policies; every instance runs it, a Mongo lease lets one act per interval
