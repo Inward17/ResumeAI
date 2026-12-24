@@ -134,6 +134,11 @@ jobs:
         run: docker compose build
       - name: Check the API/worker split override
         run: docker compose -f docker-compose.yml -f docker-compose.worker.yml config -q
+      - name: Build the API-only image without ML packages (ML=0)
+        run: |
+          docker build --build-arg ML=0 -t resumeai-api-slim backend
+          docker run --rm -e EMBEDDING_SERVICE_URL=http://embeddings.invalid/v1/embeddings resumeai-api-slim \
+            python -c "import importlib.util as u, app.main; missing = [m for m in ('torch', 'transformers', 'fastembed', 'onnxruntime') if u.find_spec(m)]; assert not missing, missing; print('slim API image OK')"
 
   deploy-frontend:
     name: Deploy frontend to GitHub Pages

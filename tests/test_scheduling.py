@@ -374,6 +374,24 @@ class TestReviewFixes:
         resp = await client.post(setup["base"], json=book_body(at(mon, 14), interviewer_uids=["test-user", "ben"]))
         assert resp.status_code == 200, resp.text
 
+    @pytest.mark.parametrize("uid, token, body", [
+        ("test-user", "org-token", {"calendars": {"primary": {"errors": [{"domain": "global", "reason": "internalError"}], "busy": []}}}),
+        ("test-user", "org-token", {}),
+        ("ana", "ana-token", {"value": [{"scheduleId": "ana@example.com", "error": {"responseCode": "ErrorMailRecipientNotFound"}}]}),
+        ("ana", "ana-token", {"value": []}),
+    ])
+    async def test_calendar_error_inside_a_200_is_not_free(self, client, setup, fake, uid, token, body):
+        mon = next_monday()
+        fake.unreadable[token] = body
+        resp = await client.post(f"{setup['base']}/availability", json={
+            "interviewer_uids": [uid], "duration_minutes": 30, "timezone": "UTC",
+            "start_date": mon.isoformat(), "end_date": mon.isoformat()})
+        assert resp.status_code == 200 and "couldn't read this calendar" in resp.json()["unchecked"][0]["reason"]
+        assert resp.json()["checked"] == []
+        resp = await client.post(setup["base"], json=book_body(at(mon, 14)))
+        assert resp.status_code == 502, resp.text
+        assert not [r for r in fake.calls("www.googleapis.com", "/events") if r.method == "POST"]
+
     async def test_reschedule_and_cancel_use_the_connection_that_made_the_event(self, client, setup, fake, mock_db):
         iv = (await client.post(setup["base"], json=book_body(at(next_monday(), 14)))).json()["interview"]
         assert (await mock_db.interviews.find_one({}))["provider_account"] == "tester@example.com"

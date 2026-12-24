@@ -1,10 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Briefcase, Plus, ArrowRight, BarChart3, Upload, ListChecks } from 'lucide-react';
 import { getJobs } from '../services/jobService';
-import { useToast } from '../hooks/use-toast';
 import {
-  Card, CardHeader, PageContainer, PageHeader, JobStatusPill, EmptyState, Button, StatStrip, Skeleton, RelativeDate, Tag,
+  Card, CardHeader, PageContainer, PageHeader, JobStatusPill, EmptyState, Button, StatStrip, Skeleton, RelativeDate, Tag, LoadFailed,
 } from './common';
 import { usePermissions } from '../lib/permissions';
 import { SkeletonRegion, RowsSkeleton } from './ui/skeleton';
@@ -19,16 +18,18 @@ const GETTING_STARTED = [
 const Dashboard = () => {
   const [jobs, setJobs] = useState([]);
   const [loading, setLoading] = useState(true);
-  const { toast } = useToast();
+  const [failed, setFailed] = useState(false);
   const navigate = useNavigate();
   const { can, restricted } = usePermissions();
 
-  useEffect(() => {
+  const load = useCallback(() => {
+    setLoading(true);
     getJobs()
-      .then((data) => setJobs(data || []))
-      .catch((err) => toast({ title: 'Could not load jobs', description: err.message, variant: 'destructive' }))
+      .then((data) => { setJobs(data || []); setFailed(false); })
+      .catch(() => setFailed(true))
       .finally(() => setLoading(false));
-  }, [toast]);
+  }, []);
+  useEffect(() => { load(); }, [load]);
 
   const activeJobs = jobs.filter((j) => j.status === 'Active');
   const totalCandidates = jobs.reduce((sum, j) => sum + (j.totalCandidates || 0), 0);
@@ -45,7 +46,7 @@ const Dashboard = () => {
     </Button>
   );
 
-  const firstRun = !loading && jobs.length === 0;
+  const firstRun = !loading && !failed && jobs.length === 0;
 
   return (
     <PageContainer>
@@ -55,7 +56,9 @@ const Dashboard = () => {
         action={!firstRun && createJob}
       />
 
-      {firstRun && restricted ? (
+      {failed && !loading ? (
+        <Card><LoadFailed what="your overview" onRetry={load} /></Card>
+      ) : firstRun && restricted ? (
         <Card>
           <EmptyState icon={Briefcase} title="No jobs assigned to you yet"
             description="A recruiter or admin adds you to a job's hiring team. Its candidates then appear here." />

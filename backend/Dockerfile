@@ -17,11 +17,18 @@ ENV HOME=/home/user \
 
 WORKDIR /home/user/app
 
+# ML=0 builds an API-only image without PyTorch, transformers or FastEmbed (~1.9 GB smaller with the
+# models). Run it with RESUME_WORKERS=0 and EMBEDDING_SERVICE_URL set; a worker built with ML=1 does the
+# resume processing (docs/DOCKER.md#api-only-image-without-ml-packages).
+ARG ML=1
 COPY --chown=user requirements.txt .
-RUN pip install --no-cache-dir \
+RUN if [ "$ML" = "1" ]; then cp requirements.txt /tmp/requirements.txt; \
+    else grep -vE '^(torch|transformers|fastembed|onnxruntime|tokenizers|safetensors|huggingface-hub|hf-xet|sympy|mpmath|networkx|py-rust-stemmers|mmh3|flatbuffers)==' \
+      requirements.txt > /tmp/requirements.txt; fi && \
+    pip install --no-cache-dir \
       --index-url https://download.pytorch.org/whl/cpu \
       --extra-index-url https://pypi.org/simple \
-      -r requirements.txt
+      -r /tmp/requirements.txt && rm /tmp/requirements.txt
 
 USER user
 
@@ -30,7 +37,7 @@ USER user
 # Copied before the app so code changes don't re-download them.
 ARG PREFETCH_MODELS=1
 COPY --chown=user scripts/prefetch_models.py /tmp/prefetch_models.py
-RUN if [ "$PREFETCH_MODELS" = "1" ]; then python /tmp/prefetch_models.py; fi
+RUN if [ "$PREFETCH_MODELS" = "1" ] && [ "$ML" = "1" ]; then python /tmp/prefetch_models.py; fi
 
 COPY --chown=user . .
 RUN mkdir -p "$RESUMES_DIR"
