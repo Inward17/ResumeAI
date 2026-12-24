@@ -256,7 +256,9 @@ async def cancel_invites(org_id: str, uid: str, email: Optional[str]) -> None:
 async def set_member_role(actor, org_id: str, member: dict, role: str, **audit_details) -> int:
     """Change a member's role, revoke their workspace API keys if the new role can't create keys,
     and record it. Returns how many keys were revoked."""
-    await db.org_members.update_one({"_id": member["_id"]}, {"$set": {"role": role}})
+    # Not if the workspace was handed to them a moment ago: it would be left without an owner
+    if not (await db.org_members.update_one({"_id": member["_id"], "role": {"$ne": "owner"}}, {"$set": {"role": role}})).matched_count:
+        raise HTTPException(409, "This member's role changed or they left. Refresh and try again.")
     revoked = 0
     if role not in MANAGER_ROLES:  # only owners and admins create keys (org_routes.create_api_key)
         revoked = (await db.api_keys.update_many({"org_id": org_id, "created_by": member["uid"], "revoked_at": None},

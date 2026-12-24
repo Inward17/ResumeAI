@@ -335,3 +335,53 @@ async def test_settings_that_change_what_people_see_are_logged(client, mock_db):
     assert actions["workspace.blind_changed"] == {"enabled": True}
     assert actions["workspace.verification_changed"] == {"mode": "shortlist", "threshold": 70}
     assert actions["job.blind_changed"] == {"enabled": False}
+
+
+async def _member(mock_db, org_id, uid, role="admin"):
+    await mock_db.org_members.insert_one({"org_id": org_id, "uid": uid, "email": f"{uid}@example.com", "role": role})
+    await mock_db.users.insert_one({"uid": uid, "org_id": org_id})
+
+
+async def test_one_ownership_transfer_at_a_time(client, mock_db, test_user):
+    """Crossing transfers (A to B while B hands it straight back) could leave no owner."""
+    from datetime import datetime, timedelta
+    org_id = (await client.get("/api/org")).json()["id"]
+    await _member(mock_db, org_id, "b")
+    running = {"id": "x", "until": datetime.utcnow() + timedelta(minutes=1)}
+    await mock_db.orgs.update_one({}, {"$set": {"transfer": running}})
+    assert (await client.post("/api/org/transfer", json={"uid": "b"})).status_code == 409
+    assert (await mock_db.org_members.find_one({"uid": test_user.uid}))["role"] == "owner"
+    await mock_db.orgs.update_one({}, {"$set": {"transfer.until": datetime.utcnow() - timedelta(seconds=1)}})  # left by a crash
+    assert (await client.post("/api/org/transfer", json={"uid": "b"})).status_code == 200
+    assert {m["uid"]: m["role"] async for m in mock_db.org_members.find({"org_id": org_id})} == {test_user.uid: "admin", "b": "owner"}
+    assert "transfer" not in await mock_db.orgs.find_one({})
+
+
+async def test_new_owner_is_not_demoted_or_removed_by_a_change_already_under_way(client, mock_db, test_user):
+    import pytest
+    from fastapi import HTTPException
+    from app.org import set_member_role
+    from app.services.workspace_deletion import drop_membership
+    org_id = (await client.get("/api/org")).json()["id"]
+    await _member(mock_db, org_id, "b")
+    seen = await mock_db.org_members.find_one({"uid": "b"})  # read before the workspace was handed over
+    await mock_db.org_members.update_one({"uid": "b"}, {"$set": {"role": "owner"}})
+    for change in (set_member_role(test_user, org_id, seen, "member"), drop_membership(org_id, "b")):
+        with pytest.raises(HTTPException) as err:
+            await change
+        assert err.value.status_code == 409
+    assert (await mock_db.org_members.find_one({"uid": "b"}))["role"] == "owner"
+
+
+async def test_former_owner_takes_along_what_was_used_until_they_leave(client, mock_db, test_user):
+    from app.services.quota import _day_key
+    org_id = (await client.get("/api/org")).json()["id"]
+    await _member(mock_db, org_id, "b")
+    used = {"_id": _day_key(org_id, "ai_call"), "org_id": org_id, "kind": "ai_call", "count": 10}
+    await mock_db.usage_quotas.insert_one(used)
+    await client.post("/api/org/transfer", json={"uid": "b"})
+    await mock_db.usage_quotas.update_one({"_id": used["_id"]}, {"$set": {"count": 250}})  # more, before leaving
+    assert (await client.delete(f"/api/org/members/{test_user.uid}")).status_code == 200
+    new_org = (await client.get("/api/org")).json()["id"]
+    assert new_org != org_id
+    assert (await mock_db.usage_quotas.find_one({"_id": _day_key(new_org, "ai_call")}))["count"] == 250

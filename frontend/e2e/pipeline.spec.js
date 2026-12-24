@@ -129,3 +129,16 @@ test('a job with more candidates than one page shows all of them', async ({ page
   const pages = api.calls.filter((c) => c.path === '/api/v1/jobs/job-1/candidates').map((c) => c.query);
   expect(new Set(pages)).toEqual(new Set(['?limit=500', '?limit=500&after=c-499', '?limit=500&after=c-999']));
 });
+
+test('moving a revealed candidate back to screening shows the pseudonym at once', async ({ page }) => {
+  const api = await mockApi(page, { candidates: [candidate({ candidate_id: 'c-asha', name: 'Asha Example', status: 'Interview',
+    identity_revealed: { by: 'dev-user', at: '2026-11-26T10:00:00Z', reason: 'Moved to Interview' } })] });
+  await page.reload();
+  const status = table(page).getByLabel('Status for Asha Example');
+  await expect(status).toHaveValue('Interview');
+  // What the server answers from now on
+  api.state.candidates = [candidate({ candidate_id: 'c-asha', name: 'Candidate 1A2B', identity_hidden: true })];
+  await status.selectOption('Under Review');
+  await expect(page.getByRole('row', { name: /Candidate 1A2B/ })).toBeVisible();
+  await expect(page.getByText('Asha Example')).toHaveCount(0);
+});

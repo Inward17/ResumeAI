@@ -43,18 +43,19 @@ _ALSO_WORDS = {"will", "grace", "mark", "rose", "may", "june", "april", "august"
                "price", "stone", "wood", "woods", "white", "black", "brown", "green", "gray", "grey", "day", "love", "power",
                "powers", "bond", "chase", "drew", "hunter", "major", "max", "miles", "pat", "ray", "rob", "sandy", "sue",
                "tag", "van", "ward", "wells", "west", "north", "java", "scala", "swift", "julia", "cobol"}
-_LINK = re.compile(r"(?i)(?:https?://|www\.)[^\s<>\"')\]]+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+# Every repeat below is bounded or can start only once, so no text makes masking slow
+_LINK = re.compile(r"(?i)(?:https?://|www\.)[^\s<>\"')\]]+|(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 # Schools however they are written, not only as the resume lists them
 _SCHOOL = re.compile(
-    r"\b(?:[A-Z][\w.&'’-]*\s+){1,5}(?:University|College|Institute|Polytechnic|Vidyalaya|Vishwavidyalaya)\b"
+    r"\b(?:[A-Z][\w.&'’-]{0,40}\s{1,5}){1,5}(?:University|College|Institute|Polytechnic|Vidyalaya|Vishwavidyalaya)\b"
     r"(?:\s+of(?:\s+(?:[A-Z][\w'-]*|and|&))+)?"
     r"|\b(?:University|College|Institute)\s+of(?:\s+(?:[A-Z][\w'-]*|and|&))+"
     r"|\b(?:IIT|NIT|IIIT|BITS)\b(?:[\s-]+[A-Z][a-z]+)?")
 # Family, age, gender, religion: who the person is, not what they can do
 _CHILD = r"(?:kid|child|son|daughter|boy|girl|twin|toddler|infant|baby)s?|children|babies"
 _PERSONAL = re.compile(
-    r"(?i)\b(?:(?:a|an|single|working|proud|new|devoted|busy|married)\s+)*"
-    r"(?:mother|father|mom|mum|dad|parent|wife|husband)\s+(?:of|to)\s+(?:(?:an?|the|my|our|young|small|little|beautiful|lovely|twin|baby)\s+)*"
+    r"(?i)\b(?:(?:a|an|single|working|proud|new|devoted|busy|married)\s{1,5}){0,5}"
+    r"(?:mother|father|mom|mum|dad|parent|wife|husband)\s{1,5}(?:of|to)\s{1,5}(?:(?:an?|the|my|our|young|small|little|beautiful|lovely|twin|baby)\s{1,5}){0,5}"
     r"(?:\d+|one|two|three|four|five|" + _CHILD + r")\b(?:\s+(?:and|an?|young|small|little|beautiful|lovely|\d+|one|two|three|" + _CHILD + r")\b)*"
     r"|\b(?:un)?married\b|\b(?:maternity|paternity)\s+leave\b|\bpregnan(?:t|cy)\b"
     r"|\b(?:gender|sex|marital status|religion|caste|nationality|date of birth|d\.?o\.?b\.?|age|father'?s name|mother'?s name|"

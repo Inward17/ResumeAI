@@ -100,7 +100,7 @@ async def get_org(user: AuthUser = Depends(get_current_user)):
     reject_api_key(user)
     m = await membership(user, allow_deleting=True)  # the owner can still see it and retry a deletion
     org = await db.orgs.find_one({"_id": ObjectId(m["org_id"])})
-    members = await db.org_members.find({"org_id": m["org_id"]}, {"_id": 0}).sort("joined_at", 1).to_list(500)
+    members = await db.org_members.find({"org_id": m["org_id"]}, {"_id": 0, "former_owner": 0}).sort("joined_at", 1).to_list(500)
     pictures = {u["uid"]: u.get("picture") async for u in db.users.find({"uid": {"$in": [x["uid"] for x in members]}}, {"uid": 1, "picture": 1})}
     manager = m["role"] in ("owner", "admin")
     invites = []
@@ -166,7 +166,21 @@ async def transfer_ownership(body: TransferOwnership, user: AuthUser = Depends(g
     """The owner hands the workspace to another member and becomes an admin (who may then leave)."""
     reject_api_key(user)
     m = await membership(user)
-    if m["role"] != "owner":
+    # One transfer at a time: crossing ones could each demote the other's new owner. A crash frees it.
+    org, now, claim = {"_id": ObjectId(m["org_id"])}, datetime.utcnow(), secrets.token_hex(8)
+    if not (await db.orgs.update_one(
+            {**org, "$or": [{"transfer": None}, {"transfer.until": {"$lt": now}}]},
+            {"$set": {"transfer": {"id": claim, "until": now + timedelta(minutes=1)}}})).matched_count:
+        raise HTTPException(409, "The owner is being changed right now. Refresh and try again.")
+    try:
+        return await _transfer(m["org_id"], body, user)
+    finally:
+        await db.orgs.update_one({**org, "transfer.id": claim}, {"$unset": {"transfer": ""}})
+
+
+async def _transfer(org_id: str, body: TransferOwnership, user: AuthUser) -> dict:
+    m = await db.org_members.find_one({"org_id": org_id, "uid": user.uid}) or {}  # as it is now that nobody else can change it
+    if m.get("role") != "owner":
         raise HTTPException(403, "Only the workspace owner can do this")
     target = await db.org_members.find_one({"org_id": m["org_id"], "uid": body.uid})
     if not target:
@@ -178,7 +192,7 @@ async def transfer_ownership(body: TransferOwnership, user: AuthUser = Depends(g
     done = await db.org_members.update_one({"_id": target["_id"]}, {"$set": {"role": "owner"}})
     if not done.matched_count:
         raise HTTPException(404, "Member not found")
-    await db.org_members.update_one({"org_id": m["org_id"], "uid": user.uid}, {"$set": {"role": "admin"}})
+    await db.org_members.update_one({"org_id": m["org_id"], "uid": user.uid}, {"$set": {"role": "admin", "former_owner": True}})
     # No longer this person's personal workspace, and what it used today still counts for them
     await db.orgs.update_one({"_id": ObjectId(m["org_id"]), "personal_owner_uid": user.uid}, {"$unset": {"personal_owner_uid": ""}})
     await carry_usage(m["org_id"], user.uid)

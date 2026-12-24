@@ -402,3 +402,12 @@ async def test_moving_back_from_interview_hides_the_name_again(client, mock_db):
     await client.put(path, json={"status": "Under Review"})
     assert (await _row(client, job_id))[1]["identity_hidden"] is False
     assert await mock_db.audit_events.count_documents({"action": "candidate.revealed"}) == 1
+
+
+@pytest.mark.parametrize("text", ["a " * 10_000, "a" * 20_000, "A." * 10_000, "Aa " * 7_000, "mother of " + "the " * 5_000])
+def test_masking_repetitive_text_is_fast(text):
+    import time
+    from app.services.blind import Masker
+    started = time.perf_counter()
+    Masker("c", {}).text(text)
+    assert time.perf_counter() - started < 1  # used to grow with the square of the length
