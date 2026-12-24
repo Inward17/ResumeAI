@@ -4,7 +4,7 @@ Evaluation routes: how many of the expected points a candidate covered, one eval
 The score is worked out here from the ticked points; numbers sent by the client are ignored.
 A candidate's interview score is the average of the interviewers' scores (resume.py, get_job_candidates).
 """
-from datetime import datetime
+from datetime import datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException
 from app.auth import AuthUser, get_current_user, require_job_action, require_job_owner
 from app.org import access
@@ -55,11 +55,14 @@ async def _adopt_unsigned(job_id: str, candidate_id: str, uid: str) -> None:
     """Evaluations saved before the submitter was stored: the activity log says who it was. If it
     was this person, make it theirs, so submitting again replaces it instead of adding a second."""
     pair = {"job_id": job_id, "candidate_id": candidate_id}
-    if not await db.evaluations.find_one({**pair, "submitted_by": None}, {"_id": 1}):
+    unsigned = await db.evaluations.find_one({**pair, "submitted_by": None}, {"submitted_at": 1})
+    if not (unsigned or {}).get("submitted_at"):
         return
-    last = await db.audit_events.find_one(
-        {"action": "evaluation.submitted", "target.job_id": job_id, "target.candidate_id": candidate_id}, sort=[("at", -1)])
-    if ((last or {}).get("actor") or {}).get("uid") == uid and not await db.evaluations.find_one({**pair, "submitted_by": uid}, {"_id": 1}):
+    # The event is written right after the evaluation is saved; a later one is another submission
+    event = await db.audit_events.find_one(
+        {"action": "evaluation.submitted", "target.job_id": job_id, "target.candidate_id": candidate_id,
+         "at": {"$gte": unsigned["submitted_at"], "$lte": unsigned["submitted_at"] + timedelta(minutes=1)}}, sort=[("at", 1)])
+    if ((event or {}).get("actor") or {}).get("uid") == uid and not await db.evaluations.find_one({**pair, "submitted_by": uid}, {"_id": 1}):
         await db.evaluations.update_one({**pair, "submitted_by": None}, {"$set": {"submitted_by": uid}})
 
 

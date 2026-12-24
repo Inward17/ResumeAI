@@ -47,3 +47,28 @@ test('submitting with nothing ticked asks first', async ({ page, api }) => {
   await expect.poll(() => api.submitted.length).toBe(1);
   expect(api.submitted[0].questions[0].selected_tags).toEqual(['keys']);
 });
+
+test('text typed while an earlier draft is still saving is kept', async ({ page, api }) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  let saves = 0;
+  await page.route((u) => u.href.startsWith(API_URL) && /\/scorecards\/mine$/.test(u.pathname), async (r) => {
+    if (r.request().method() === 'OPTIONS') return r.fulfill(preflight);
+    saves += 1;
+    if (saves > 1) return reply(r, { detail: 'down' }, 503); // only the tab's copy holds the newer text
+    await held;
+    return reply(r, { mine: { status: 'draft', ratings: [], recommendation: null, summary: '' } });
+  });
+  await page.goto(api.url);
+  await page.getByRole('button', { name: 'Fill scorecard' }).click();
+  await page.getByLabel(/Evidence/).fill('First version.');
+  await page.getByRole('button', { name: 'Close panel' }).click(); // saves on the way out
+  await expect.poll(() => saves).toBe(1);
+  await page.getByRole('button', { name: 'Fill scorecard' }).click();
+  await page.getByLabel(/Evidence/).fill('Second, longer version.');
+  const answered = page.waitForResponse((r) => r.url().endsWith('/scorecards/mine') && r.status() === 200);
+  release();
+  await answered;
+  await page.reload();
+  await expect(page.getByLabel(/Evidence/)).toHaveValue('Second, longer version.');
+});

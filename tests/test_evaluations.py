@@ -1,4 +1,6 @@
 """Interview evaluations: one per interviewer, scored by the server."""
+from datetime import datetime, timedelta
+
 import pytest
 
 from tests.test_scorecards import _add_member, _sign_in_as
@@ -43,9 +45,12 @@ async def test_the_score_comes_from_the_ticks(client, url, mock_db):
 
 
 async def test_evaluation_from_before_submitters_were_stored(client, mock_db, owned_job_id, url):
-    await mock_db.evaluations.insert_one({**PAIR, "job_id": owned_job_id, "total_score": 80, "questions": []})
+    saved = datetime(2026, 6, 1, 10, 0, 0)
+    await mock_db.evaluations.insert_one({**PAIR, "job_id": owned_job_id, "total_score": 80, "questions": [], "submitted_at": saved})
     assert (await client.get(url)).json()["others"][0]["name"] == "Interviewer not recorded"
-    await mock_db.audit_events.insert_one({"action": "evaluation.submitted", "actor": {"uid": "test-user"},
-                                           "target": {"job_id": owned_job_id, "candidate_id": "c1"}, "at": 1})
+    # A colleague's own evaluation, submitted since, must not hide whose the old one is
+    for uid, at in (("test-user", saved + timedelta(milliseconds=40)), ("colleague", saved + timedelta(days=3))):
+        await mock_db.audit_events.insert_one({"action": "evaluation.submitted", "actor": {"uid": uid},
+                                               "target": {"job_id": owned_job_id, "candidate_id": "c1"}, "at": at})
     await client.post(url, json=ticks("a"))
     assert [e["total_score"] async for e in mock_db.evaluations.find(PAIR)] == [25]

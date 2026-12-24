@@ -188,6 +188,11 @@ const problems = (template, form) => {
   return out;
 };
 
+/** Forget the stored draft once it is saved; newer text typed while it was saving stays. */
+const clearSaved = (key, saved) => {
+  if (JSON.stringify(readDraft(key)) === JSON.stringify(saved)) clearDraft(key);
+};
+
 /** Ratings 1-4 (or not assessed) with required evidence, recommendation and summary. */
 export const ScorecardForm = ({ jobId, candidateId, onSubmitted }) => {
   const { toast } = useToast();
@@ -233,8 +238,7 @@ export const ScorecardForm = ({ jobId, candidateId, onSubmitted }) => {
         const mine = await saveMyScorecard(jobId, candidateId, { ...form, submit: false });
         setData((d) => ({ ...d, mine }));
         dirty.current = false;
-        // Newer text typed while this was saving stays
-        if (JSON.stringify(readDraft(draftKey)) === JSON.stringify(form)) clearDraft(draftKey);
+        clearSaved(draftKey, form);
         setSaveState('saved');
       } catch { setSaveState('error'); }
     }, 1500);
@@ -242,7 +246,8 @@ export const ScorecardForm = ({ jobId, candidateId, onSubmitted }) => {
   }, [form, submitted, jobId, candidateId, draftKey]);
   useEffect(() => () => {
     // Unmount (panel or form closed): save the last edits instead of dropping them
-    if (pending.current) saveMyScorecard(jobId, candidateId, { ...pending.current, submit: false }).then(() => clearDraft(draftKey)).catch(() => {});
+    const unsaved = pending.current;
+    if (unsaved) saveMyScorecard(jobId, candidateId, { ...unsaved, submit: false }).then(() => clearSaved(draftKey, unsaved)).catch(() => {});
   }, [jobId, candidateId, draftKey]);
 
   const change = (patch) => { dirty.current = true; setSaveState(null); setForm((f) => ({ ...f, ...patch })); };
