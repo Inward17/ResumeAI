@@ -10,15 +10,14 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
-import json
 import logging
-import os
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 import httpx
 
+from app.database import db
 from app.services.provider_keys import key_for
 from app.services.http_retry import backoff, retry_after, RETRY_MAX_WAIT_SECONDS
 
@@ -29,7 +28,6 @@ from .config import (
     RETRY_ATTEMPTS,
     RETRY_BACKOFF_SECONDS,
     MAX_EXTERNAL_REPOS,
-    SEARCH_CACHE_DIR,
     SEARCH_CACHE_TTL_HOURS,
 )
 
@@ -79,8 +77,6 @@ class GitHubClient:
         self.failure: Optional[str] = None
         # False when a later page of the repo list failed: the list is partial
         self.repos_complete = True
-        # Ensure search cache dir exists
-        os.makedirs(SEARCH_CACHE_DIR, exist_ok=True)
 
     # ──────────────────────────────────────────────────────────────
     # Internal: guarded request with retry + semaphore
@@ -337,14 +333,14 @@ class GitHubClient:
         limit: int = MAX_EXTERNAL_REPOS,
     ) -> List[Dict[str, Any]]:
         """
-        Search GitHub for similar repos.  Results are cached to disk
-        at ``SEARCH_CACHE_DIR`` with a TTL of ``SEARCH_CACHE_TTL_HOURS``.
+        Search GitHub for similar repos.  Results are cached in MongoDB
+        (``github_search_cache``) for ``SEARCH_CACHE_TTL_HOURS``.
 
         Returns a lightweight list of dicts with name, owner, full_name,
         description, stars, html_url, topics.
         """
         # ── try cache first ──
-        cached = await asyncio.to_thread(self._load_search_cache, query)
+        cached = await self._load_search_cache(query)
         if cached is not None:
             return cached[:limit]
 
@@ -371,7 +367,7 @@ class GitHubClient:
             })
 
         # ── persist to cache ──
-        await asyncio.to_thread(self._save_search_cache, query, results)
+        await self._save_search_cache(query, results)
         return results
 
     # ──────────────────────────────────────────────────────────────
@@ -382,36 +378,26 @@ class GitHubClient:
     def _search_cache_key(query: str) -> str:
         return hashlib.sha256(query.encode("utf-8")).hexdigest()
 
-    def _search_cache_path(self, query: str) -> str:
-        return os.path.join(SEARCH_CACHE_DIR, f"{self._search_cache_key(query)}.json")
-
-    # Sync disk I/O: call these through asyncio.to_thread, never on the event loop.
-    def _load_search_cache(self, query: str) -> Optional[List[Dict[str, Any]]]:
-        path = self._search_cache_path(query)
-        if not os.path.exists(path):
-            return None
+    # Shared by every process and replica, survives restarts; MongoDB's TTL index removes
+    # expired entries. A database error only means a cache miss.
+    async def _load_search_cache(self, query: str) -> Optional[List[Dict[str, Any]]]:
         try:
-            with open(path, "r", encoding="utf-8") as fh:
-                data = json.load(fh)
-            cached_time = datetime.fromisoformat(data["timestamp"])
-            if datetime.now() - cached_time > timedelta(hours=SEARCH_CACHE_TTL_HOURS):
-                os.remove(path)
-                return None
-            return data["results"]
+            doc = await db.github_search_cache.find_one(
+                {"_id": self._search_cache_key(query), "expires_at": {"$gt": datetime.now(timezone.utc)}})
         except Exception:
+            logger.warning("GitHub search cache read failed", exc_info=True)
             return None
+        return doc["results"] if doc else None
 
-    def _save_search_cache(self, query: str, results: List[Dict[str, Any]]) -> None:
-        path = self._search_cache_path(query)
+    async def _save_search_cache(self, query: str, results: List[Dict[str, Any]]) -> None:
         try:
-            with open(path, "w", encoding="utf-8") as fh:
-                json.dump(
-                    {"timestamp": datetime.now().isoformat(), "query": query, "results": results},
-                    fh,
-                    indent=2,
-                )
+            await db.github_search_cache.replace_one(
+                {"_id": self._search_cache_key(query)},
+                {"results": results,
+                 "expires_at": datetime.now(timezone.utc) + timedelta(hours=SEARCH_CACHE_TTL_HOURS)},
+                upsert=True)
         except Exception:
-            pass  # cache write failure is non-fatal
+            logger.warning("GitHub search cache write failed", exc_info=True)
 
     # ──────────────────────────────────────────────────────────────
     # Lifecycle
