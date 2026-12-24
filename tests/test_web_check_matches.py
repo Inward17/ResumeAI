@@ -41,7 +41,28 @@ async def test_adverts_and_domains_for_sale_are_ignored(row):
     ("Walmart Labs", "experience", ("https://tech.walmart.com", "Walmart Global Tech", "Formerly Walmart Labs")),
     ("Indian Institute of Technology Delhi", "education", ("https://home.iitd.ac.in", "IIT Delhi", "Indian Institute of Technology Delhi")),
     ("University of Mumbai", "education", ("https://mu.ac.in", "University of Mumbai", "")),
+    ("Nestlé", "experience", ("https://www.nestle.com", "Nestle: Good food, good life", "Official site of Nestle")),
+    ("Nestle", "experience", ("https://www.nestle.com", "Nestlé Global", "")),
+    ("Sedo GmbH", "experience", ("https://sedo.com/us/about-us/", "About Sedo", "Sedo is a domain marketplace based in Cologne")),
     ("Accentur Solutions", "experience", ("https://www.accenture.com", "Accenture", "")),
 ])
 async def test_real_organisations_are_still_found(name, kind, row):
     assert (await _check(name, kind, row))["verified"]
+
+
+async def test_a_domain_shops_listing_does_not_confirm_the_shop():
+    row = ("https://sedo.com/search/details/?domain=sedoshop.com", "sedoshop.com", "The domain is for sale at Sedo")
+    assert not (await _check("Sedo", "experience", row))["verified"]
+
+
+@pytest.mark.parametrize("second_query, fallback", [
+    ([{"href": "https://www.quillmark.com", "title": "Quillmark - Careers", "body": "Quillmark"}], []),
+    ([], [{"href": "https://www.quillmark.com", "title": "Quillmark - Careers", "body": "Quillmark"}]),
+])
+async def test_only_adverts_means_keep_looking(second_query, fallback):
+    from app.services.verifier import verify_entity
+    advert = [{"href": "https://duckduckgo.com/y.js?ad_domain=x.com", "title": "Quillmark deals", "body": "Quillmark"}]
+    answers = [advert, second_query]
+    with patch("app.services.verifier.search_web", new=AsyncMock(side_effect=lambda *a: answers.pop(0) if answers else [])), \
+         patch("app.services.verifier.firecrawl_search", new=AsyncMock(return_value=fallback)):
+        assert (await verify_entity("Quillmark Pvt Ltd", "experience"))["verified"]
