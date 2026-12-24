@@ -43,6 +43,10 @@ def commit(name, email="x@example.test"):
     (FakeClient(None), "asha-verma99", "confirmed"),
     (FakeClient("nightowl", commits=[commit("nightowl"), commit("Asha Verma")]), "someone", "confirmed"),
     (FakeClient("nightowl", commits=[commit("nightowl", "asha@example.test")]), "someone", "confirmed"),
+    (FakeClient(None), "AshaVerma-dev", "confirmed"),
+    (FakeClient(None), "vermaasha", "confirmed"),
+    (FakeClient(None), "natashavermaak", "unconfirmed"),  # Natasha Vermaak
+    (FakeClient("Lena Brandt"), "asha-verma99", "different_name"),
     (FakeClient("Asha"), "someone", "unconfirmed"),
     (FakeClient("Asha Iyer"), "someone", "unconfirmed"),
     (FakeClient(None), "someone", "unconfirmed"),
@@ -72,6 +76,7 @@ async def test_someone_elses_account_earns_nothing(mock_db):
     with patch("app.services.unified_verification.verify_github", new=AsyncMock(return_value=result)):
         data = await service.run_unified_verification("c1", github_username="someone", linkedin_url=None, profile_data=None, parsed_resume={})
     assert data.verificationStatus.github == "unconfirmed" and data.verificationStatus.sources["github"] == "ok"
+    assert [(d.source, d.severity, d.description) for d in data.verificationStatus.discrepancies] == [("github", "major", OWNERSHIP_FLAG)]
     assert data.matchScore is None and not data.githubData.success and data.githubData.github_v2_data is None
 
 
@@ -80,3 +85,24 @@ async def test_github_not_answering_is_not_a_mismatch():
     client.failure = "rate_limited"
     result = await _verify(client)
     assert result.sourceStatus == "rate_limited" and result.ownership is None and not result.redFlags
+
+
+async def test_a_matching_account_name_does_not_hide_that_github_stopped_answering():
+    client = FakeClient(None)
+    client.failure = "rate_limited"
+    with patch.object(ownership, "check", new=AsyncMock(return_value=ownership.CONFIRMED)):
+        result = await _verify(client)
+    assert not result.success and result.sourceStatus == "rate_limited" and result.ownership is None
+
+
+async def test_a_request_that_works_on_retry_is_not_a_failure(monkeypatch):
+    import httpx
+    from app.services.github_services_v2 import github_client
+    monkeypatch.setattr(github_client, "backoff", lambda *a: 0)
+    for answers, failure in (([500, 200], None), ([500] * 10, "unavailable"), ([429] * 10, "rate_limited")):
+        answers = iter(answers)
+        client = github_client.GitHubClient()
+        client._client = httpx.AsyncClient(base_url="https://github.test", transport=httpx.MockTransport(
+            lambda r: httpx.Response(next(answers), json={"name": "x"})))
+        await client.get_user("someone")
+        assert client.failure == failure

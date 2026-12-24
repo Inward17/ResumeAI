@@ -101,6 +101,7 @@ class GitHubClient:
         """
         sem = _get_semaphore()
         last_exc: Optional[Exception] = None
+        reason = "unavailable"
 
         for attempt in range(RETRY_ATTEMPTS):
             try:
@@ -122,7 +123,7 @@ class GitHubClient:
                 # Transient (5xx, 429): retry
                 if resp.status_code >= 500 or resp.status_code == 429:
                     last_exc = None
-                    self.failure = "rate_limited" if resp.status_code == 429 else "unavailable"
+                    reason = "rate_limited" if resp.status_code == 429 else "unavailable"
                     wait = retry_after(resp)
                     if wait is not None and wait > RETRY_MAX_WAIT_SECONDS:
                         break  # asked to wait too long: give up now
@@ -137,11 +138,12 @@ class GitHubClient:
 
             except (httpx.TimeoutException, httpx.ConnectError) as exc:
                 last_exc = exc
-                self.failure = "unavailable"
+                reason = "unavailable"
                 wait = backoff(attempt, RETRY_BACKOFF_SECONDS[0])
                 logger.info("GitHub request error on %s — %s — retrying in %.1fs", path, exc, wait)
                 await asyncio.sleep(wait)
 
+        self.failure = reason
         logger.error("GitHub request permanently failed for %s after %d attempts: %s",
                       path, RETRY_ATTEMPTS, last_exc)
         return None

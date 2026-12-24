@@ -133,14 +133,15 @@ async def _run_pipeline(
     # ── Step 3b: Is it the candidate's account? ──────────────────
     person = parsed_resume.get("personal_info") or {}
     owner = await ownership.check(client, username, all_repos, person.get("full_name"), person.get("email"))
-    if owner != ownership.CONFIRMED:
+    if owner != ownership.CONFIRMED or client.failure:
         # Someone else's work must not earn this candidate anything, so it isn't analysed.
-        # When GitHub stopped answering, it's "couldn't check" and Retry runs it again.
+        # When GitHub stopped answering, it's "couldn't check" whatever the account name suggests:
+        # the analysis would rest on failed requests too, and Retry runs it again.
         return GitHubVerificationResult(
             success=False,
             candidateId=candidate_id,
             username=username,
-            error="The GitHub account could not be tied to the candidate",
+            error="GitHub stopped answering" if client.failure else "The GitHub account could not be tied to the candidate",
             redFlags=[OWNERSHIP_FLAG] if owner == ownership.DIFFERENT_NAME and not client.failure else [],
             ownership=None if client.failure else owner,
             analyzedAt=now_iso,

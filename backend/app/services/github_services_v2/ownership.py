@@ -32,6 +32,15 @@ def same_name(a, b) -> bool:
     return min(len(wa), len(wb)) >= 2 and fuzz.ratio(" ".join(sorted(wa)), " ".join(sorted(wb))) >= 90
 
 
+def _login_is_name(login: str, words: list) -> bool:
+    """asha-verma99, AshaVerma and vermaasha-dev are Asha Verma; joannleeds isn't Ann Lee."""
+    if len(words) < 2:
+        return False
+    first, last = words[0], words[-1]
+    parts = {p.lower() for p in re.findall(r"[A-Z]?[a-z]+|[A-Z]+", login)} | set(re.findall(r"[a-z]+", login.lower()))
+    return {first, last} <= parts or bool({first + last, last + first, "".join(words)} & parts)
+
+
 async def check(client, username: str, repos: list, name: str, email: str) -> str:
     """CONFIRMED, DIFFERENT_NAME or UNCONFIRMED. client.failure is set when GitHub didn't answer."""
     email = (email or "").strip().lower()
@@ -42,9 +51,9 @@ async def check(client, username: str, repos: list, name: str, email: str) -> st
     profile = await client.get_user(username) or {}
     if fits(profile.get("name"), profile.get("email")):
         return CONFIRMED
-    words = _words(name)
-    login = "".join(re.findall(r"[a-z]+", username.lower()))
-    if len(words) >= 2 and words[0] in login and words[-1] in login.replace(words[0], "", 1):
+    words, theirs = _words(name), _words(profile.get("name"))
+    someone_else = bool(words) and len(theirs) >= 2 and not set(words) & set(theirs)
+    if not someone_else and _login_is_name(username, words):
         return CONFIRMED
 
     own = [r for r in repos if not r.get("fork") and ((r.get("owner") or {}).get("login") or username).lower() == username.lower()]
@@ -55,5 +64,4 @@ async def check(client, username: str, repos: list, name: str, email: str) -> st
             if fits(author.get("name"), author.get("email")):
                 return CONFIRMED
 
-    theirs = _words(profile.get("name"))
-    return DIFFERENT_NAME if words and len(theirs) >= 2 and not set(words) & set(theirs) else UNCONFIRMED
+    return DIFFERENT_NAME if someone_else else UNCONFIRMED

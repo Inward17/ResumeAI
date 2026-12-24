@@ -14,6 +14,8 @@ from app import database, telemetry
 from app.services.linkedinScraper import scrape_linkedin_profiles
 from app.services.verifier import verify_profile, _clean_company_name, _clean_education_name
 from app.services.github_services_v2 import verify_github, GitHubVerificationResult
+from app.services.github_services_v2 import ownership
+from app.services.github_services_v2.github_service import OWNERSHIP_FLAG
 from app.services.coding_profiles import fetch_all as fetch_coding_profiles, check_profiles
 from app.services.portfolios import fetch_all as fetch_portfolios, check_portfolios
 from app.services.http_retry import source_status
@@ -356,13 +358,13 @@ class UnifiedVerificationService:
                         github_v2_data=gh.to_mongo_dict(),
                     )
                 else:
-                    ownership = getattr(gh, "ownership", None)
-                    ownership = ownership if isinstance(ownership, str) else None
-                    github_status = "unconfirmed" if ownership else "unverified"
+                    owner = getattr(gh, "ownership", None)
+                    owner = owner if isinstance(owner, str) else None
+                    github_status = "unconfirmed" if owner else "unverified"
                     github_data = GitHubDataModel(
-                        username=gh.username if ownership else None,
+                        username=gh.username if owner else None,
                         success=False,
-                        ownership=ownership,
+                        ownership=owner,
                         redFlags=gh.redFlags or [],
                         verifiedAt=now
                     )
@@ -542,6 +544,10 @@ class UnifiedVerificationService:
                 portfolio_entries, cached.get("portfolioClaims") or [], cached.get("resume") or {}
             )
             discrepancies.extend(Discrepancy(**d) for d in portfolio_discrepancies)
+
+        if github_data and github_data.ownership == ownership.DIFFERENT_NAME:
+            # Contradicting evidence, unlike an account that says nothing about its owner
+            discrepancies.append(Discrepancy(field="github", source="github", severity="major", description=OWNERSHIP_FLAG))
 
         # Build verification status. "sources" says whether each check could run at all
         # (ok / failed / rate_limited / unavailable / skipped), so partial results are visible.
