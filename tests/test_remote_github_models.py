@@ -150,3 +150,41 @@ def test_model_service_matches_the_backend():
         assert f'"{model}": "{revision}"' in source
     limit = int(re.search(r"MAX_INPUTS, MAX_BODY = (\d+)", source)[1])
     assert limit >= max(es.MAX_REMOTE_TEXTS, config.EMBEDDING_BATCH_SIZE, config.BGE_BATCH_TEXTS)
+
+
+@pytest.fixture
+def model_service(monkeypatch):
+    """The Space's own app.py, with stand-ins for the packages only it installs. Yields (module, client)."""
+    import importlib.util
+    import sys
+    from unittest.mock import MagicMock
+    from fastapi import FastAPI
+
+    fakes = {name: MagicMock() for name in ("gradio", "spaces", "torch", "fastembed", "transformers")}
+    fakes["gradio"].Blocks.return_value.__enter__.return_value.launch.return_value = (FastAPI(), None, None)
+    for name, fake in fakes.items():
+        monkeypatch.setitem(sys.modules, name, fake)
+    monkeypatch.setenv("MODEL_API_KEY", "test-model-key")
+    spec = importlib.util.spec_from_file_location(
+        "model_service_app", Path(__file__).parents[1] / "deploy/huggingface-models/app.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setattr(module, "embed", MagicMock(return_value=[[1.0]]))
+    return module, httpx.AsyncClient(transport=httpx.ASGITransport(app=module.app), base_url="http://space.test")
+
+
+@pytest.mark.parametrize("headers", [{}, {"Authorization": "Bearer wrong"}, {"Authorization": "test-model-key"},
+                                     {"Authorization": "Bearer "}])
+async def test_model_service_refuses_a_missing_or_wrong_key(model_service, headers):
+    module, client = model_service
+    async with client:
+        assert (await client.post("/v1/embeddings", json={"input": ["hi"]}, headers=headers)).status_code == 401
+    module.embed.assert_not_called()
+
+
+async def test_model_service_answers_the_right_key(model_service):
+    module, client = model_service
+    async with client:
+        resp = await client.post("/v1/embeddings", json={"input": ["hi"]}, headers={"Authorization": "Bearer test-model-key"})
+    assert resp.status_code == 200 and resp.json()["data"][0]["embedding"] == [1.0]
+    module.embed.assert_called_once_with(module.MINILM, ["hi"])
