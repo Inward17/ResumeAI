@@ -8,7 +8,7 @@ import {
 } from 'lucide-react';
 import { DEFAULT_PREFERENCES } from '../lib/preferences';
 import { Github, Linkedin } from './BrandIcons';
-import { cn } from '../lib/utils';
+import { cn, mailto } from '../lib/utils';
 import { Button, ScoreRing, Initials, Tag, scoreLevel, formatDate, RelativeDate } from './common';
 import { usePermissions } from '../lib/permissions';
 import { startVerification, getVerificationProgress, getStatusHistory } from '../services/jobService';
@@ -410,7 +410,7 @@ const CandidateDossier = ({ candidate, job, prefs = DEFAULT_PREFERENCES, compact
           <Initials name={candidate.name} className={compact ? 'h-10 w-10 text-sm' : 'h-12 w-12 text-base'} />
           <div className="min-w-0 space-y-1 text-sm">
             {candidate.email && (
-              <a href={`mailto:${candidate.email}`} className="flex items-center gap-2 text-ink-2 hover:text-primary-text">
+              <a href={mailto(candidate.email)} className="flex items-center gap-2 text-ink-2 hover:text-primary-text">
                 <Mail className="h-4 w-4 shrink-0 text-ink-3" aria-hidden="true" /><span className="truncate">{candidate.email}</span>
               </a>
             )}

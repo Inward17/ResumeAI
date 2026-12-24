@@ -82,7 +82,32 @@ To build a smaller image and download the models on first use instead:
 docker compose build --build-arg PREFETCH_MODELS=0
 ```
 
+For an API-only image with no ML packages at all, see [below](#api-only-image-without-ml-packages).
+
 There's no model-cache volume any more: a volume mounted over `/home/user/.cache` would hide the baked models with an old copy after an upgrade. If you build with `PREFETCH_MODELS=0` and want downloads to survive restarts, add a volume at `/home/user/.cache` yourself. An old `hf-cache` volume from earlier versions is unused; remove it with `docker volume rm <project>_hf-cache`.
+
+## API-only image without ML packages
+
+The API process needs the embedding model only to save a job (it embeds the job description); everything else that uses PyTorch, transformers or FastEmbed runs in resume processing. Point both processes at one embedding server and the API image can drop the ML stack:
+
+1. Run an OpenAI-compatible embeddings server with the same model, for example Hugging Face [text-embeddings-inference](https://github.com/huggingface/text-embeddings-inference):
+
+   ```bash
+   docker run -p 8080:80 ghcr.io/huggingface/text-embeddings-inference:cpu-latest --model-id sentence-transformers/all-MiniLM-L6-v2
+   ```
+
+2. Set `EMBEDDING_SERVICE_URL=http://<host>:8080/v1/embeddings` in `backend/.env` (optional: `EMBEDDING_SERVICE_KEY` sent as a bearer token, `EMBEDDING_SERVICE_MODEL`, `EMBEDDING_SERVICE_TIMEOUT` in seconds, default 30). Set it for the API **and** the worker, so job and resume vectors come from the same model.
+3. Build the API image with `--build-arg ML=0` and run it with `RESUME_WORKERS=0`; build the worker as usual (`ML=1`):
+
+   ```bash
+   docker build --build-arg ML=0 -t resumeai-api backend
+   ```
+
+`ML=0` also skips the model download. The service must return 384-dimension vectors (all-MiniLM-L6-v2); any other size is refused, because it can't be compared with stored vectors. If the service is down, saving a job answers 503 and nothing is stored. The service must return exactly one vector per input (matched by `index`) with finite numbers; anything else is refused the same way. During resume scoring an outage doesn't mark skills as missing: the whole run falls back to the keyword matcher, as it does when the local model can't load.
+
+Vectors from text-embeddings-inference and from the in-process model are very close but not bit-identical. Before switching an existing deployment, embed a few stored job descriptions through the service and compare them with the stored `jd_embedding` (cosine similarity should be above 0.99); afterwards, edit and save open jobs to re-embed them.
+
+With `ML=0` and external embeddings, `WEB_CONCURRENCY` above 1 no longer loads a model copy per process ([DEPLOYMENT.md](DEPLOYMENT.md#several-web-processes-web_concurrency)).
 
 ## Data
 

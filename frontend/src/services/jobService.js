@@ -68,10 +68,13 @@ export const getJobs = async () => {
     return rawJobs.map(transformJobFromAPI);
 };
 
+/** Only "no such thing" answers count as missing; anything else is an outage, not a deletion */
+const loadError = (response, message) => Object.assign(new Error(message), { notFound: [400, 403, 404].includes(response.status) });
+
 /** Fetch a single job by ID (GET /api/jobs/:id) */
 export const getJob = async (jobId) => {
     const response = await apiFetch(`/api/jobs/${jobId}`);
-    if (!response.ok) throw new Error('Failed to fetch job');
+    if (!response.ok) throw loadError(response, 'Failed to fetch job');
     return transformJobFromAPI(await response.json());
 };
 
@@ -194,7 +197,7 @@ export const getJobCandidates = async (jobId) => {
         // Cursor paging: candidates added or removed meanwhile neither shift nor drop later pages
         const cursor = after ? `&after=${encodeURIComponent(after)}` : '';
         const response = await apiFetch(`/api/v1/jobs/${jobId}/candidates?limit=${CANDIDATE_PAGE}${cursor}`);
-        if (!response.ok) throw new Error('Failed to fetch candidates');
+        if (!response.ok) throw loadError(response, 'Failed to fetch candidates');
         const data = await response.json();
         // Defensive: never list anyone twice
         for (const c of data.candidates || []) {
@@ -332,7 +335,7 @@ const transformPortfolio = (p) => ({
 export const getJobCandidate = async (jobId, candidateId) => {
     const candidates = await getJobCandidates(jobId);
     const candidate = candidates.find(c => c.id === candidateId);
-    if (!candidate) throw new Error('Candidate not found for this job');
+    if (!candidate) throw Object.assign(new Error('Candidate not found for this job'), { notFound: true });
     return candidate;
 };
 
@@ -477,7 +480,7 @@ export const generateJobDescription = async ({ title, seniority, location, emplo
     }
     const d = await response.json();
     return {
-        description: d.job_description,
+        description: d.job_description || '',
         requiredSkills: d.required_skills || [],
         preferredSkills: d.preferred_skills || [],
         inclusiveLanguageNotes: d.inclusive_language_notes || [],

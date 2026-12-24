@@ -9,9 +9,9 @@ export default defineConfig({
   resolve: {
     alias: { '@': path.resolve(__dirname, 'src') },
   },
-  // Port 3000 matches the backend's default CORS_ORIGINS
-  server: { port: 3000 },
-  preview: { port: 3000 },
+  // Port 3000 matches the backend's default CORS_ORIGINS; if it is taken, stop instead of moving to a port the backend refuses
+  server: { port: 3000, strictPort: true },
+  preview: { port: 3000, strictPort: true },
   build: {
     outDir: 'dist',
     rollupOptions: {

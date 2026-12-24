@@ -341,15 +341,15 @@ async def analyse_code_similarity(
     Returns::
 
         {
-            "codeSimilarityMax": float,
-            "codeVerdict": str,
+            "codeSimilarityMax": float | None,   # None when no repo could be compared
+            "codeVerdict": str,                  # "UNKNOWN" in that case
             "codeMatchedRepo": str | None,
-            "codeOriginality": float,
+            "codeOriginality": float | None,
             "repoDetails": [...]
         }
     """
     if client.rate_limited:
-        return _empty_result("Skipped: GitHub rate-limited")
+        return _not_compared([{"skipped": True, "reason": "Skipped: GitHub rate-limited"}])
 
     overall_max_sim: float = 0.0
     overall_matched: Optional[str] = None
@@ -389,6 +389,9 @@ async def analyse_code_similarity(
         if sim > overall_max_sim:
             overall_max_sim = sim
             overall_matched = detail.get("matchedRepo")
+
+    if all(d["skipped"] for d in repo_details):
+        return _not_compared(repo_details)
 
     originality = max(0.0, min(1.0, 1.0 - overall_max_sim))
     return {
@@ -452,6 +455,7 @@ async def _analyse_single_repo(
     # 6. Compare against each reference repo
     max_repo_sim = 0.0
     matched_ref: Optional[str] = None
+    compared = False  # an unreadable reference (for example GitHub's limit was hit) compares nothing
 
     for ref in ext_repos:
         ref_owner = ref["owner"]
@@ -470,6 +474,7 @@ async def _analyse_single_repo(
         # Structural pre-filter
         j = _jaccard(cand_paths, ref_paths)
         if j < STRUCTURE_JACCARD_THRESHOLD:
+            compared = True  # a different file layout is a result: not a copy
             continue
 
         # Fetch + normalise ref code
@@ -492,6 +497,7 @@ async def _analyse_single_repo(
             continue
 
         ref_embs = await _embed_chunks(ref_chunks)
+        compared = True
 
         # 7. Similarity: per candidate chunk → max vs ref chunks
         # Then top 30% average
@@ -507,6 +513,9 @@ async def _analyse_single_repo(
         if repo_sim > max_repo_sim:
             max_repo_sim = repo_sim
             matched_ref = ref.get("full_name", "")
+
+    if not compared:
+        return _skip(repo_name, "No external repo could be read")
 
     return {
         "repo": repo_name,
@@ -536,11 +545,12 @@ def _skip(repo: str, reason: str) -> Dict[str, Any]:
     }
 
 
-def _empty_result(reason: str) -> Dict[str, Any]:
+def _not_compared(repo_details: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """No repo could be compared: not available, not "100% original"."""
     return {
-        "codeSimilarityMax": 0.0,
-        "codeVerdict": "ORIGINAL",
+        "codeSimilarityMax": None,
+        "codeVerdict": "UNKNOWN",
         "codeMatchedRepo": None,
-        "codeOriginality": 1.0,
-        "repoDetails": [{"skipped": True, "reason": reason}],
+        "codeOriginality": None,
+        "repoDetails": repo_details,
     }
