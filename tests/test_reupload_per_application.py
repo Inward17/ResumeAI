@@ -289,3 +289,17 @@ async def test_evaluation_is_marked_when_the_resume_changes(client, mock_db):
     await _upload(mock_db, job, "p3", SECOND)
     row = await _row(client, job)
     assert row["interview_outdated"] is True and row["interview_score"] == 90
+
+
+async def test_evaluation_of_an_application_without_its_own_resume_copy_is_marked_too(client, mock_db):
+    """Applications from before resume copies show the candidate record, which the next upload replaces."""
+    job, other = await create_owned_job(mock_db), await create_owned_job(mock_db)
+    await client.get("/api/org")
+    cid = await _upload(mock_db, job, "p1", FIRST)
+    await client.post(f"/api/jobs/{job}/candidates/{cid}/evaluation", json=EVALUATION)
+    await mock_db.applications.update_one({"job_id": job}, {"$unset": {"resume": ""}})
+    await _upload(mock_db, job, "p2", FIRST)
+    assert (await _row(client, job))["interview_outdated"] is False  # the same resume again
+    await mock_db.applications.update_one({"job_id": job}, {"$unset": {"resume": ""}})
+    await _upload(mock_db, other, "p3", SECOND)  # even through another job
+    assert (await _row(client, job))["interview_outdated"] is True

@@ -419,7 +419,12 @@ async def _parse_and_store(filename: str, task_id: str, owner_uid: str | None = 
                     "companies": parsed.get("company") or [],
                     "skills_embedding": skills_embedding
                 }
-                await db.candidates.update_one({"candidate_id": real_candidate_id}, {"$set": latest})
+                old = await db.candidates.find_one_and_update({"candidate_id": real_candidate_id}, {"$set": latest})
+                if old and app_resume.version(app_resume.snapshot(old)) != app_resume.version(app_resume.snapshot(latest)):
+                    # Applications without their own resume copy (from before copies) show the candidate
+                    # record, so this upload just replaced their resume: earlier evaluations are outdated
+                    await db.applications.update_many({"candidate_id": real_candidate_id, "resume": None},
+                                                      {"$set": {"resume_replaced_at": latest["uploaded_at"]}})
                 # Update task with resolved candidate ID so other operations can track it
                 await db.tasks.update_one(
                     claimed(task_id),
