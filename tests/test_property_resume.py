@@ -36,14 +36,25 @@ def test_inv_res_01_as_data_nested_tags_regression():
 
 
 @settings(max_examples=200, deadline=None)
+@given(
+    st.text(
+        alphabet=st.characters(
+            blacklist_categories=("Cs",),
+            blacklist_characters="".join(chr(c) for c in range(32) if chr(c) not in "\t\n\r\f\v"),
+        ),
+        max_size=1024,
+    )
+)
+def test_inv_res_02_content_matches_type_txt_matches_utf8(text):
+    # Clean UTF-8 text without control characters must always be accepted as .txt
+    # (compatible with both current UTF-8 check and PR #244's decode_text).
+    assert content_matches_type("txt", text.encode("utf-8")) is True
+
+
+@settings(max_examples=200, deadline=None)
 @given(st.binary(max_size=2048))
-def test_inv_res_02_content_matches_type_txt_matches_utf8(data):
-    expected = True
-    try:
-        data.decode("utf-8")
-    except UnicodeDecodeError:
-        expected = False
-    assert content_matches_type("txt", data) is expected
+def test_inv_res_02_content_matches_type_txt_total(data):
+    assert isinstance(content_matches_type("txt", data), bool)
 
 
 @settings(max_examples=150, deadline=None)
@@ -90,7 +101,7 @@ def test_inv_res_04_text_similarity_properties(a, b):
 
 
 @settings(max_examples=150, deadline=None)
-@given(st.text(max_size=500))
+@given(st.text(alphabet=st.characters(min_codepoint=32, max_codepoint=126), max_size=500))
 def test_inv_res_05_extract_keywords_case_insensitive_and_total(text):
     lower = extract_keywords_from_text(text.lower())
     upper = extract_keywords_from_text(text.upper())

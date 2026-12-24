@@ -45,10 +45,16 @@ def test_inv_scr_01_cosine_similarity_mismatched_lengths(u, v):
         assert cosine_similarity(u, v) == 0.0
 
 
+@pytest.mark.xfail(
+    raises=OverflowError,
+    strict=False,
+    reason="R-20: huge finite floats overflow a ** 2 until PR #228 merges",
+)
 def test_inv_scr_01_cosine_similarity_extreme_float_overflow():
-    # Hypothesis/numerical edge check: huge finite floats overflow a ** 2 in cosine_similarity
-    with pytest.raises(OverflowError):
-        cosine_similarity([1e200, 1e200], [1e200, 1e200])
+    # Once PR #228 scales vectors before squaring, identical huge vectors return 1.0
+    score = cosine_similarity([1e200, 1e200], [1e200, 1e200])
+    assert math.isfinite(score)
+    assert 0.0 <= score <= 1.0
 
 
 @settings(max_examples=200, deadline=None)
