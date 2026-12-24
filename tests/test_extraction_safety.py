@@ -90,6 +90,16 @@ class TestPdfHiddenText:
         doc = extract_document("r.pdf", make_pdf(line(700, b"Jane Doe, SQL.") + stream))
         assert doc.text == "Jane Doe, SQL." and "Kubernetes" in doc.hidden
 
+    @pytest.mark.parametrize("hide", [b"1 1 1 rg", b"0.95 0.95 0.95 rg", b"3 Tr"])
+    def test_hidden_text_joined_to_a_visible_letter(self, hide):
+        for stream in (b"(X) Tj " + hide + b" (Kubernetes) Tj", hide + b" (Kubernetes) Tj 0 Tr 0 0 0 rg (X) Tj"):
+            doc = extract_document("r.pdf", make_pdf(line(700, b"Jane Doe, SQL.") + b"BT /F1 12 Tf 72 600 Td " + stream + b" ET"))
+            assert "ubernete" in doc.hidden and "ubernete" not in doc.text and "X" in doc.text
+
+    def test_word_half_covered_by_a_box(self):
+        doc = extract_document("r.pdf", make_pdf(line(700, b"XKubernetes") + b"1 1 1 rg 81 690 200 30 re f"))
+        assert "ubernetes" in doc.hidden and "ubernetes" not in doc.text
+
     def test_pale_but_readable_text_is_kept(self):
         doc = extract_document("r.pdf", make_pdf(line(700, b"i. l - Jane | SQL", pre=b"0.6 0.6 0.6 rg", size=b"7")))
         assert doc.hidden == "" and "Jane | SQL" in doc.text

@@ -168,7 +168,7 @@ def _font_size(tp, i, matrix) -> float:
 
 
 def _scan_pdf_page(page) -> tuple[str, str]:
-    """(visible text, hidden text) of one page: judged per character, and per word for contrast."""
+    """(visible text, hidden text) of one page: judged per character."""
     images = [o.get_bounds() for o in page.get_objects(max_depth=1) if o.type == pdfium_c.FPDF_PAGEOBJ_IMAGE]
     contrast = _drawn(page)
     crop = page.get_cropbox()
@@ -177,9 +177,12 @@ def _scan_pdf_page(page) -> tuple[str, str]:
     matrix = pdfium_c.FS_MATRIX()
 
     def end_word():
-        # The word's best character decides: a full stop or thin stroke alone has little contrast
-        seen = max((c for _, c in word), default=0) >= MIN_CONTRAST
-        (visible if seen else hidden).extend(ch for ch, _ in word)
+        # A thin stroke or full stop has less contrast than the rest of a pale word, so characters are
+        # compared with the word's best one, but a readable character never vouches for unreadable ones
+        best = max((c for _, c in word), default=0)
+        needed = min(MIN_CONTRAST, 1 + (best - 1) * 0.2) if best >= MIN_CONTRAST else MIN_CONTRAST
+        for ch, contrast_here in word:
+            (visible if contrast_here >= needed else hidden).append(ch)
         word.clear()
 
     try:
