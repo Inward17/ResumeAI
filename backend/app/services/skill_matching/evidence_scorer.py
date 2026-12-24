@@ -87,7 +87,7 @@ _CLAUSE_END = re.compile(
     r"|,\s*(?=(?:strong|expert|proficient|skilled|experienced|built|used|worked|now)\b)", re.IGNORECASE)
 # "no experience with X", "interested in learning X": said before the skill, in the same statement
 _DENIED_BEFORE = re.compile(
-    r"\b(?:no|not|never|without|lack(?:s|ed|ing)?|zero|little|limited|haven['’]?t|hasn['’]?t|don['’]?t|didn['’]?t)\b"
+    r"\b(?:no|not(?!\s+(?:only|just|merely|simply)\b)|never|without|lack(?:s|ed|ing)?|zero|little|limited|haven['’]?t|hasn['’]?t|don['’]?t|didn['’]?t)\b"
     r"(?:\s+[\w-]+){0,3}?\s+(?:experience|experienced|knowledge|exposure|expertise|familiar(?:ity)?|background|skills?|know|used?|"
     r"using|worked|work|touched|learn(?:ed|t)?)\b"
     r"|\binterest(?:ed)?\s+in\b"
@@ -231,7 +231,8 @@ async def score_skill(
 
     # ── Evidence per section: literal mention, else calibrated similarity ──
     terms = list(dict.fromkeys([skill.strip(), canonical, *other_names(canonical)]))
-    known = [t for name in [skill, *(job_skills or [])] for t in (name.strip(), normalize_skill(name)) if t]
+    known = [t for name in [skill, *(job_skills or [])]
+             for t in (name.strip(), normalize_skill(name), *other_names(normalize_skill(name))) if t]
     section_evidence = {}
     for sec, sim in section_sims.items():
         written = _mention_evidence(sec, (section_texts or {}).get(sec, ""), terms, known)

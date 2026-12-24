@@ -32,6 +32,7 @@ async def test_denied_or_wished_for_skills_score_nothing(line):
 @pytest.mark.parametrize("line", [
     "SRE at Acme - no downtime while moving 40 services to Kubernetes on AWS with Terraform",
     "SRE at Acme - not only ran Kubernetes on AWS but wrote every Terraform module",
+    "SRE at Acme - not only used Kubernetes, AWS and Terraform but also maintained production clusters",
     "SRE at Acme - used machine learning to size Kubernetes clusters on AWS through Terraform",
     "SRE at Acme - cut costs without changing the Kubernetes, AWS and Terraform setup",
 ])
@@ -66,3 +67,25 @@ async def test_short_forms_count_as_the_skill():
     # The same letters as ordinary words, or with another meaning, don't
     line = "Nurse at Acme (RN) - looked after the rest of the ward, wrote my CV for a PG diploma"
     assert set((await _score({"skills": "Care", "experience": [line]}, ["REST API", "Computer Vision", "React Native", "PostgreSQL"])).values()) == {0.0}
+
+
+@pytest.mark.parametrize("second", ["Used Terraform to provision production infrastructure",
+                                    "built Terraform modules for production infrastructure"])
+async def test_a_line_break_ends_a_denial(second):
+    for parsed in ({"experience": ["Engineer at Acme\nNo experience with Kubernetes\n" + second]},
+                   {"projects": [{"name": "Lab", "description": "No experience with Kubernetes\n" + second}]}):
+        scores = await _score({"skills": "Excel", **parsed})
+        assert scores["Kubernetes"] == 0 and scores["Terraform"] > 5
+
+
+@pytest.mark.parametrize("entry", ["Clerk at Acme\nNo experience with\nKubernetes", "Clerk at Acme\nNo hands-on\nexperience with Kubernetes",
+                                   "Clerk at Acme\nNo experience with Docker,\nKubernetes"])
+async def test_a_wrapped_line_keeps_its_denial(entry):
+    assert (await _score({"skills": "Excel", "experience": [entry]}))["Kubernetes"] == 0
+
+
+async def test_a_list_of_short_forms_is_only_a_list():
+    skills = ["Machine Learning", "Natural Language Processing", "Amazon Web Services", "Kubernetes"]
+    short = await _score({"skills": "Excel", "experience": ["ML, NLP, AWS, K8s"]}, skills)
+    full = await _score({"skills": "Excel", "experience": [", ".join(skills)]}, skills)
+    assert short == full and max(short.values()) < 5
