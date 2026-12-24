@@ -8,7 +8,7 @@ import JobModal from './JobModal';
 import { ConfirmDialog } from './Modal';
 import { useToast } from '../hooks/use-toast';
 import {
-  Card, PageContainer, PageHeader, JobStatusPill, EmptyState, Button, IconButton, Menu, Segmented, SearchInput, Tag, Skeleton, RelativeDate,
+  Card, PageContainer, PageHeader, JobStatusPill, EmptyState, Button, IconButton, Menu, Segmented, SearchInput, Tag, Skeleton, RelativeDate, LoadFailed,
 } from './common';
 import { usePermissions } from '../lib/permissions';
 import { SkeletonRegion, CardGridSkeleton } from './ui/skeleton';
@@ -82,6 +82,7 @@ const JobCard = ({ job, onEdit, onToggleClosed, onDelete }) => {
 const JobPostings = () => {
   const [jobs, setJobs] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
   const [filter, setFilter] = useState('All');
   const [query, setQuery] = useState('');
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -94,12 +95,13 @@ const JobPostings = () => {
     try {
       setLoading(true);
       setJobs(await getJobs());
-    } catch (err) {
-      toast({ title: 'Could not load jobs', description: err.message, variant: 'destructive' });
+      setFailed(false);
+    } catch {
+      setFailed(true);
     } finally {
       setLoading(false);
     }
-  }, [toast]);
+  }, []);
 
   useEffect(() => { fetchJobs(); }, [fetchJobs]);
 
@@ -178,6 +180,8 @@ const JobPostings = () => {
 
       {loading ? (
         <SkeletonRegion label="Loading jobs"><CardGridSkeleton count={3} /></SkeletonRegion>
+      ) : failed ? (
+        <Card><LoadFailed what="your jobs" onRetry={fetchJobs} /></Card>
       ) : filteredJobs.length === 0 ? (
         <Card>
           {jobs.length === 0 ? (

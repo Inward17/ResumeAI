@@ -12,7 +12,7 @@ from email.message import EmailMessage
 from typing import Iterable, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
-from app.services.integrations import api
+from app.services.integrations import ProviderError, api, can_send_mail
 
 GOOGLE_CAL = "https://www.googleapis.com/calendar/v3"
 GRAPH = "https://graph.microsoft.com/v1.0"
@@ -82,19 +82,27 @@ def free_slots(busy: Iterable[Interval], start_date: date, end_date: date, tz: s
 
 
 async def busy(conn: dict, start: datetime, end: datetime) -> List[Interval]:
-    """Busy intervals on the connected user's primary calendar."""
+    """Busy intervals on the connected user's primary calendar.
+
+    ProviderError when the provider answers 200 but couldn't read the calendar: that must not look free.
+    """
     if conn["provider"] == "google":
         data = await api(conn, "POST", f"{GOOGLE_CAL}/freeBusy", "read free/busy",
                          json={"timeMin": iso(start), "timeMax": iso(end), "items": [{"id": "primary"}]})
-        cal = (data.get("calendars") or {}).get("primary") or {}
+        cal = (data.get("calendars") or {}).get("primary")
+        if not cal or cal.get("errors"):
+            raise ProviderError("Google couldn't read this calendar. Try again.")
         return [(_parse(b["start"]), _parse(b["end"])) for b in cal.get("busy", [])]
     data = await api(conn, "POST", f"{GRAPH}/me/calendar/getSchedule", "read free/busy",
                      headers={"Prefer": 'outlook.timezone="UTC"'},
                      json={"schedules": [conn["email"]], "availabilityViewInterval": 15,
                            "startTime": {"dateTime": naive(start).isoformat(), "timeZone": "UTC"},
                            "endTime": {"dateTime": naive(end).isoformat(), "timeZone": "UTC"}})
-    items = ((data.get("value") or [{}])[0]).get("scheduleItems", [])
-    return [(_parse(i["start"]["dateTime"]), _parse(i["end"]["dateTime"])) for i in items if i.get("status") != "free"]
+    schedule = (data.get("value") or [{}])[0]
+    if schedule.get("error") or schedule.get("scheduleItems") is None:
+        raise ProviderError("Microsoft couldn't read this calendar. Try again.")
+    return [(_parse(i["start"]["dateTime"]), _parse(i["end"]["dateTime"]))
+            for i in schedule["scheduleItems"] if i.get("status") != "free"]
 
 
 def _graph_time(dt: datetime) -> dict:
@@ -148,6 +156,8 @@ async def cancel_event(conn: dict, event_id: str) -> None:
 
 async def send_mail(conn: dict, to: str, subject: str, text: str) -> None:
     """Plain-text email from the connected account (Gmail API or Graph sendMail)."""
+    if not can_send_mail(conn):
+        raise ProviderError("Your Google connection doesn't allow sending email. Reconnect it in Settings > Integrations and allow Gmail.")
     subject = " ".join(subject.splitlines())
     if conn["provider"] == "google":
         msg = EmailMessage()

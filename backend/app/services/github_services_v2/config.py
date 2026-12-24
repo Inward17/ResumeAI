@@ -196,10 +196,6 @@ EMBEDDING_LRU_MAX_SIZE: int = 4096
 # GITHUB SEARCH CACHE
 # ═══════════════════════════════════════════════════════════════════
 
-SEARCH_CACHE_DIR: str = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)),
-    ".cache", "github_search",
-)
 SEARCH_CACHE_TTL_HOURS: int = 48
 
 

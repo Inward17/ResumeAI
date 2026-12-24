@@ -21,7 +21,7 @@ for _stream in (sys.stdout, sys.stderr):
         _stream.reconfigure(encoding="utf-8", errors="replace")
 
 from app.auth import AUTH_DISABLED, AuthUser, get_current_user
-from app.services import provider_keys, resume_pipeline, retention
+from app.services import embedding_service, provider_keys, resume_pipeline, retention
 from app.database import client, ensure_indexes, ping_database
 from app.services import audit
 from app.services.task_queue import RESUME_WORKERS, task_queue
@@ -61,6 +61,7 @@ async def lifespan(app: FastAPI):
     if await ping_database():
         await ensure_indexes()
         await audit.ensure_retention()
+    embedding_service.warm_up()
     # RESUME_WORKERS=0 runs an API-only process (pair it with `python -m app.worker`)
     task_queue.start(resume_pipeline.process_resume_task, RESUME_WORKERS)
     # Workspace retention policies; every instance runs it, a Mongo lease lets one act per interval

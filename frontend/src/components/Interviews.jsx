@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { mailto } from '../lib/utils';
 import { CalendarCheck, CalendarPlus, Briefcase, Mail, ArrowRight, Search } from 'lucide-react';
 import { useToast } from '../hooks/use-toast';
 import { getJobs, getJobCandidates, updateCandidateStatus } from '../services/jobService';
@@ -8,7 +9,7 @@ import { loadPreferences } from '../lib/preferences';
 import CandidateModal from './CandidateModal';
 import { ScheduleDialog, UpcomingInterviews } from './Scheduling';
 import {
-  Card, PageContainer, PageHeader, Initials, EmptyState, Button, StatStrip, ScoreBar, Segmented, SearchInput, StatusSelect, Skeleton,
+  Card, PageContainer, PageHeader, Initials, EmptyState, LoadFailed, Button, StatStrip, ScoreBar, Segmented, SearchInput, StatusSelect, Skeleton,
 } from './common';
 import { usePermissions } from '../lib/permissions';
 import { SkeletonRegion, CardGridSkeleton } from './ui/skeleton';
@@ -29,12 +30,12 @@ const InterviewCard = ({ candidate, job, prefs, onView, onStart, onMove, onSched
     </div>
 
     <dl className="mt-4 grid grid-cols-2 gap-4 text-xs">
-      <div><dt className="mb-1 text-ink-3">Role match</dt><dd><ScoreBar value={candidate.jdMatchScore} strong={prefs.matchThreshold} /></dd></div>
-      <div><dt className="mb-1 text-ink-3">Credibility</dt><dd><ScoreBar value={candidate.verificationScore} strong={prefs.verificationThreshold} /></dd></div>
+      <div><dt className="mb-1 text-ink-3">Role match</dt><dd><ScoreBar value={candidate.jdMatchScore} strong={prefs.matchThreshold} label="Role match" /></dd></div>
+      <div><dt className="mb-1 text-ink-3">Credibility</dt><dd><ScoreBar value={candidate.verificationScore} strong={prefs.verificationThreshold} label="Credibility" /></dd></div>
     </dl>
 
     {candidate.email && (
-      <a href={`mailto:${candidate.email}`} className="mt-3 flex min-w-0 items-center gap-1.5 text-xs text-ink-3 hover:text-primary-text">
+      <a href={mailto(candidate.email)} className="mt-3 flex min-w-0 items-center gap-1.5 text-xs text-ink-3 hover:text-primary-text">
         <Mail className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /><span className="truncate">{candidate.email}</span>
       </a>
     )}
@@ -65,6 +66,8 @@ const Interviews = () => {
   const prefs = useMemo(loadPreferences, []);
   const [entries, setEntries] = useState([]); // [{candidate, job}]
   const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false); // at least one job's candidates couldn't be loaded
+  const [attempt, setAttempt] = useState(0);
   const [search, setSearch] = useState('');
   const [filterStatus, setFilterStatus] = useState('All');
   const [selected, setSelected] = useState(null); // {candidateId, jobId}
@@ -75,6 +78,8 @@ const Interviews = () => {
 
   useEffect(() => {
     const load = async () => {
+      let missed = false;
+      setLoading(true);
       try {
         const jobs = await getJobs();
         const lists = await Promise.all(jobs.map(async (job) => {
@@ -82,18 +87,20 @@ const Interviews = () => {
             const candidates = await getJobCandidates(job.id);
             return candidates.filter((c) => INTERVIEW_STATUSES.includes(c.status)).map((candidate) => ({ candidate, job }));
           } catch {
+            missed = true;
             return [];
           }
         }));
         setEntries(lists.flat().sort((a, b) => (b.candidate.jdMatchScore ?? -1) - (a.candidate.jdMatchScore ?? -1)));
-      } catch (err) {
-        toast({ title: 'Could not load interviews', description: err.message, variant: 'destructive' });
+      } catch {
+        missed = true;
       } finally {
+        setFailed(missed);
         setLoading(false);
       }
     };
     load();
-  }, [toast]);
+  }, [attempt]);
 
   // Candidates moved out of the interview track stay visible (with their new status)
   // until the next visit, so a mis-click can be undone from the same card.
@@ -140,6 +147,13 @@ const Interviews = () => {
         ]} />
       </div>
 
+      {failed && !loading && total > 0 && (
+        <p role="alert" className="mb-5 rounded-md border border-warning/30 bg-warning-soft p-3 text-sm text-warning">
+          Some jobs couldn&apos;t be loaded, so this list is incomplete.{' '}
+          <button type="button" className="font-medium underline" onClick={() => setAttempt((n) => n + 1)}>Try again</button>
+        </p>
+      )}
+
       <UpcomingInterviews refreshKey={refreshKey} />
 
       {total > 0 && (
@@ -152,6 +166,8 @@ const Interviews = () => {
 
       {loading ? (
         <SkeletonRegion label="Loading interview candidates"><CardGridSkeleton count={3} avatar /></SkeletonRegion>
+      ) : failed && total === 0 ? (
+        <Card><LoadFailed what="interview candidates" onRetry={() => setAttempt((n) => n + 1)} /></Card>
       ) : filtered.length === 0 ? (
         <Card>
           {total === 0 ? (
