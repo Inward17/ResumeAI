@@ -147,3 +147,35 @@ async def test_public_page_says_when_the_database_is_down(anon_client, monkeypat
     resp = await anon_client.get("/api/public/schedule/abc")
     assert resp.status_code == 503 and "temporarily unavailable" in resp.json()["detail"]
     assert "cluster0" not in resp.text
+
+
+@pytest.mark.parametrize("step", ["create", "move"])
+async def test_a_booking_slower_than_its_lock_gives_the_time_up(client, two, fake, mock_db, monkeypatch, step):
+    """While one booking waits for the calendar, its lock runs out and someone else books the interviewer."""
+    from app.services import scheduling
+    first = (await client.post(two["base"], json=body(at(MON, 9)))).json()["interview"] if step == "move" else None
+    real, moves = getattr(scheduling, f"{step}_event"), []
+
+    async def slow(*args):
+        moves.append(args)
+        if len(moves) == 1:
+            await mock_db.interviewer_locks.update_one({"_id": "ben"}, {"$set": {"token": "someone else"}})
+        return await real(*args)
+    monkeypatch.setattr(scheduling, f"{step}_event", slow)
+    taken_back = []
+    real_cancel = scheduling.cancel_event
+
+    async def cancel(conn, event_id):
+        taken_back.append(event_id)
+        return await real_cancel(conn, event_id)
+    monkeypatch.setattr(scheduling, "cancel_event", cancel)
+
+    if step == "create":
+        resp = await client.post(two["base"], json=body(at(MON, 10)))
+        assert await mock_db.interviews.count_documents({}) == 0 and len(taken_back) == 1
+    else:
+        resp = await client.patch(f"/api/interviews/{first['id']}", json={"start": z(at(MON, 10))})
+        assert len(moves) == 2 and z(moves[1][2]) == z(at(MON, 9))  # the event is put back
+        assert (await mock_db.interviews.find_one({}))["start"] == at(MON, 9).replace(tzinfo=None)
+    assert resp.status_code == 409 and "took too long" in resp.json()["detail"]
+    assert (await mock_db.interviewer_locks.find_one({"_id": "ben"}))["token"] == "someone else"

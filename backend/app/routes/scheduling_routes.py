@@ -175,22 +175,36 @@ async def _require_open(job_id: str, candidate_id: str) -> None:
         raise HTTPException(409, reason)
 
 
+LOST_TIME = "Booking took too long and the time may be taken now. Please try again."
+
+
 @contextlib.asynccontextmanager
 async def _hold(uids: List[str]):
     """Hold these interviewers while a time is checked and booked, so two bookings can't both find it free.
 
     One ``interviewer_locks`` document per person, taken in a fixed order (no deadlock). A lock left
-    by a crash runs out with the booking claim it protected."""
+    by a crash runs out with the booking claim it protected.
+
+    Yields ``still_held()``: renews the locks, and is False when one ran out and someone else took it.
+    The time may then be booked by them, so check it right before saving a booking."""
     token = secrets.token_hex(8)
+    people = sorted(set(uids))
+
+    def until() -> datetime:
+        return datetime.utcnow() + timedelta(seconds=scheduling.BOOKING_CLAIM_TIMEOUT)
+
+    async def still_held() -> bool:
+        renewed = await db.interviewer_locks.update_many({"_id": {"$in": people}, "token": token}, {"$set": {"until": until()}})
+        return renewed.matched_count == len(people)
     give_up = datetime.utcnow() + timedelta(seconds=LOCK_WAIT_SECONDS)
     try:
-        for uid in sorted(set(uids)):
+        for uid in people:
             while True:
                 now = datetime.utcnow()
                 try:
                     await db.interviewer_locks.update_one(
                         {"_id": uid, "until": {"$lt": now}},
-                        {"$set": {"token": token, "until": now + timedelta(seconds=scheduling.BOOKING_CLAIM_TIMEOUT)}},
+                        {"$set": {"token": token, "until": until()}},
                         upsert=True)
                     break
                 except DuplicateKeyError:  # someone else holds it
@@ -198,7 +212,7 @@ async def _hold(uids: List[str]):
                         raise HTTPException(409, "Another interview with these interviewers is being booked right now. "
                                                  "Try again in a moment.")
                     await asyncio.sleep(0.1)
-        yield
+        yield still_held
     finally:
         await db.interviewer_locks.delete_many({"token": token})
 
@@ -460,9 +474,10 @@ async def _take_back_event(conn: dict, event_id: str, iv: dict) -> None:
         await erasure.keep_unsaved_event(iv, conn, event_id, "booking_not_saved")
 
 
-async def _book(iv: dict, start: datetime, user: Optional[AuthUser], tz: Optional[str] = None) -> dict:
+async def _book(iv: dict, start: datetime, user: Optional[AuthUser], still_held, tz: Optional[str] = None) -> dict:
     """Create the calendar event for an interview doc, mark it scheduled, email + Slack, move the candidate.
 
+    ``still_held`` comes from _hold: without the interviewers, the booking is taken back.
     ``user`` is the organizer booking it, or None when the candidate picked a time through the link."""
     by = user.uid if user else None
     end = start + timedelta(minutes=iv["duration_minutes"])
@@ -474,6 +489,8 @@ async def _book(iv: dict, start: datetime, user: Optional[AuthUser], tz: Optiona
         attendees.append({"email": iv["candidate_email"], "name": iv.get("candidate_name")})
     summary = f"Interview: {iv['candidate_name']} for {iv['job_title']}"
     description = f"{iv['org_name']} interview for {iv['job_title']}, scheduled with HireCert."
+    if not await still_held():
+        raise HTTPException(409, LOST_TIME)
     event = await scheduling.create_event(conn, summary, description, start, end, attendees,
                                           iv["location_type"], iv.get("location_text", ""))
     update = {"status": "scheduled", "start": naive(start), "end": naive(end), "provider": conn["provider"],
@@ -483,6 +500,8 @@ async def _book(iv: dict, start: datetime, user: Optional[AuthUser], tz: Optiona
     claim = {"_id": iv["_id"], "status": "booking", "booking_started_at": iv.get("booking_started_at")}
     saved = None
     try:
+        if not await still_held():
+            raise HTTPException(409, LOST_TIME)
         saved = await db.interviews.find_one_and_update(
             claim, {"$set": update, "$unset": {"booking_started_at": ""}, **_history("scheduled", by)},
             return_document=ReturnDocument.AFTER)
@@ -576,7 +595,7 @@ async def book(job_id: str, candidate_id: str, body: BookIn,
     await _require_open(job_id, candidate_id)
     people = await _interviewers(m["org_id"], body.interviewer_uids)
     # The booking lease keeps a candidate removal from crossing this booking (app.services.erasure)
-    async with _hold([p["uid"] for p in people]), erasure.booking(job_id, candidate_id):
+    async with _hold([p["uid"] for p in people]) as still_held, erasure.booking(job_id, candidate_id):
         try:
             busy = await _conflicts(m["org_id"], people, start, start + timedelta(minutes=body.duration_minutes))
         except ProviderError as exc:
@@ -585,7 +604,7 @@ async def book(job_id: str, candidate_id: str, body: BookIn,
             raise HTTPException(409, f"That time is no longer free for {', '.join(busy)}")
         iv = await _new_interview(job, candidate_id, body, m, user, "booking")
         try:
-            return await _book(iv, start, user)
+            return await _book(iv, start, user, still_held)
         except BaseException as exc:
             # Only while still 'booking': once _book saved the event the interview stands
             await db.interviews.delete_one({"_id": iv["_id"], "status": "booking"})
@@ -669,7 +688,7 @@ async def reschedule(interview_id: str, body: RescheduleIn, user: AuthUser = Dep
     if iv["status"] != "scheduled":
         raise HTTPException(409, "Only scheduled interviews can be moved")
     start = _bookable(body.start)
-    async with _hold([i["uid"] for i in iv["interviewers"]]), await _calendar_change(iv):
+    async with _hold([i["uid"] for i in iv["interviewers"]]) as still_held, await _calendar_change(iv):
         iv = await _current(iv, ("scheduled",), "Only scheduled interviews can be moved")
         duration = body.duration_minutes or iv["duration_minutes"]
         end = start + timedelta(minutes=duration)
@@ -680,7 +699,12 @@ async def reschedule(interview_id: str, body: RescheduleIn, user: AuthUser = Dep
             busy = await _conflicts(m["org_id"], iv["interviewers"], start, end, moving=iv)
             if busy:
                 raise HTTPException(409, f"That time isn't free for {', '.join(busy)}")
+            if not await still_held():
+                raise HTTPException(409, LOST_TIME)
             await scheduling.move_event(conn, iv["provider_event_id"], start, end)
+            if not await still_held():
+                await scheduling.move_event(conn, iv["provider_event_id"], utc(iv["start"]), utc(iv["end"]))
+                raise HTTPException(409, LOST_TIME)
         except ProviderError as exc:
             raise _provider_error(exc)
         iv = await db.interviews.find_one_and_update(
@@ -807,12 +831,12 @@ async def public_pick(token: str, body: PickIn, request: Request):
         mine = {"_id": iv["_id"], "status": "booking", "booking_started_at": started}
         try:
             await provider_keys.use_org(iv["org_id"])  # Composio fallback email uses the workspace's key
-            async with _hold(iv["interviewer_uids"]):
+            async with _hold(iv["interviewer_uids"]) as still_held:
                 busy = await _conflicts(iv["org_id"], iv["interviewers"], start, start + timedelta(minutes=iv["duration_minutes"]))
                 if busy:
                     await db.interviews.update_one(mine, {"$pull": {"offered_slots": naive(start)}})
                     raise HTTPException(409, "That time was just taken. Please pick another.")
-                result = await _book(claimed, start, None, body.timezone)
+                result = await _book(claimed, start, None, still_held, body.timezone)
         except BaseException as exc:
             # Give the link back while our claim still holds. Once _book saved the event the status is
             # 'scheduled', so this matches nothing and the booking stands.
