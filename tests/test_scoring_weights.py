@@ -229,6 +229,63 @@ async def test_a_rescore_never_replaces_a_newer_result(client, mock_db, org_id):
     assert (await details(mock_db, job_id))["overall_score"] == 99
 
 
+async def test_a_rescore_overtaken_by_a_verify_run_and_other_weights_keeps_the_newer_result(client, mock_db, org_id):
+    """While one re-score runs, the job moves to other weights and a Verify run finishes under them."""
+    job_id = await add_job(mock_db, org_id)
+    await add_candidate(mock_db, job_id)
+    await client.put("/api/org/scoring", json=CUSTOM)
+    other = {**CUSTOM, "credibility": {"github": 100, "linkedin": 0, "web": 0}}
+    newer, real = {"overall_score": 99, "weights": other}, resume_pipeline.run_unified_skill_scoring
+
+    async def overtaken(**kw):
+        await mock_db.jobs.update_one({"_id": ObjectId(job_id)}, {"$set": {"scoring": other}})
+        await mock_db.applications.update_one({"job_id": job_id}, {"$set": {"score_details": newer}})
+        return await real(**kw)
+
+    with patch("app.services.resume_pipeline.run_unified_skill_scoring", overtaken):
+        await client.post(f"/api/jobs/{job_id}/rescore")
+    assert await details(mock_db, job_id) == newer
+
+
+async def test_weights_that_keep_changing_do_not_loop_for_ever(mock_db, org_id):
+    job_id = await add_job(mock_db, org_id)
+    real, runs = resume_pipeline.run_unified_skill_scoring, []
+
+    async def changes_every_time(**kw):
+        runs.append(1)
+        github = len(runs)
+        await mock_db.jobs.update_one({"_id": ObjectId(job_id)}, {"$set": {"scoring": {
+            **CUSTOM, "credibility": {"github": github, "linkedin": 0, "web": 100 - github}}}})
+        return await real(**kw)
+
+    with patch("app.services.resume_pipeline.run_unified_skill_scoring", changes_every_time):
+        await add_candidate(mock_db, job_id)
+    assert len(runs) == 3
+
+
+async def test_an_outage_never_scores_custom_weights_with_the_keyword_matcher(client, mock_db, org_id, _embeddings):
+    """Python is only in the skills list, which counts for nothing here."""
+    only_experience = {**CUSTOM, "role_match": {"github": 0, "experience": 100, "projects": 0, "skills": 0}}
+    await client.put("/api/org/scoring", json=only_experience)
+    job_id = await add_job(mock_db, org_id, scoring=only_experience)
+    working = _embeddings.side_effect
+    _embeddings.side_effect = EmbeddingUnavailable("down")
+    out = await add_candidate(mock_db, job_id, skills="Python", experience=["Cook"])
+    assert out["jd_match_score"] is None and "Re-score" in out["score_note"] and out["missing_required_skills"] == []
+
+    # Down again just after a re-score began: reported as failed, the stored score stays
+    def fails_after_the_check(text):
+        if text != "ready":
+            raise EmbeddingUnavailable("down")
+        return working(text)
+    _embeddings.side_effect = fails_after_the_check
+    r = (await client.post(f"/api/jobs/{job_id}/rescore")).json()
+    assert (r["rescored"], r["failed"]) == (0, 1) and await details(mock_db, job_id) == out
+    _embeddings.side_effect = working
+    assert await rescore(client, job_id) == 1
+    assert (await details(mock_db, job_id))["jd_match_score"] == 0
+
+
 async def test_the_keyword_matcher_does_not_undo_custom_weights(mock_db, org_id):
     only_experience = {**CUSTOM, "role_match": {"github": 0, "experience": 100, "projects": 0, "skills": 0}}
     job_id = await add_job(mock_db, org_id, scoring=only_experience)

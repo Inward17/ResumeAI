@@ -17,6 +17,7 @@ from app.database import db
 from app.services.parser import parse_resume
 from app.services.unified_verification import unified_verification_service
 from app.services.coding_profiles import detect_claims, extract_coding_profiles
+from app.services.embedding_service import EmbeddingUnavailable
 from app.services import portfolios as portfolio_checks
 from app.services.project_reviews import from_resume as project_links_from_resume
 from app.utils.file_utils import (MAX_DOCUMENT_PAGES, UnreadableDocument, extract_document_bounded, hidden_text_flag)
@@ -721,6 +722,7 @@ class CandidateRemoved(Exception):
 
 UNCHECKED_SCORE_NOTE = ("Not scored: the check for hidden text in this file couldn't run, so read the resume "
                         "itself before deciding.")
+MATCHER_DOWN_NOTE = "Role match isn't available: skill matching was down. Re-score the job in Settings > Scoring to try again."
 NOTHING_COUNTED_NOTE = ("Role match isn't available: the resume has none of the evidence this job's scoring weights count. "
                         "This says nothing about the candidate's skills.")
 
@@ -728,7 +730,7 @@ NOTHING_COUNTED_NOTE = ("Role match isn't available: the resume has none of the 
 @telemetry.traced("resume.score")
 async def _create_application(candidate_id: str, job_id: str, verification_data: dict = None, *,
                               not_checked: bool = False, existing_only: bool = False,
-                              resume: dict | None = None, rescore: bool = False) -> dict | None:
+                              resume: dict | None = None, rescore: bool = False, _tries: int = 3) -> dict | None:
     """Create application record linking candidate to job with scores; returns its score_details.
 
     Raises JobDeleted, and leaves no application behind, when the job no longer exists.
@@ -756,8 +758,9 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
     candidate_doc = await db.candidates.find_one({"candidate_id": candidate_id})
     if not candidate_doc:
         raise CandidateRemoved(candidate_id)
-    own = resume if resume is not None else ((await db.applications.find_one(
-        {"candidate_id": candidate_id, "job_id": job_id}, {"resume": 1})) or {}).get("resume")
+    stored = await db.applications.find_one({"candidate_id": candidate_id, "job_id": job_id},
+                                            {"resume": 1, "score_details": 1}) or {}
+    own = resume if resume is not None else stored.get("resume")
     candidate_doc = {**candidate_doc, **(own or {})}
 
     # ── Step 1: Get verification data ──────────────────────────────────
@@ -831,7 +834,12 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
     # evidence (such as the skills list) this workspace chose not to count
     no_score = jd_match_score is None or (jd_match_score == 0 and weights["role_match"] == scoring.DEFAULTS["role_match"])
     not_available = scoring_result.get("not_available", False)
-    if no_score and all_skills and not unchecked and not not_available:
+    matcher_down = jd_match_score is None and bool(all_skills) and not unchecked and not not_available
+    if matcher_down and rescore:
+        raise EmbeddingUnavailable("Skill matching is unavailable")  # keep the score there is; it can be tried again
+    # The keyword matcher ignores weights, so with its own ones a job's candidate stays unscored
+    matcher_down = matcher_down and weights["role_match"] != scoring.DEFAULTS["role_match"]
+    if no_score and all_skills and not unchecked and not not_available and not matcher_down:
         fallback_results = compute_skill_matches(all_skills, parsed_resume)
         if fallback_results:
             skill_scores = fallback_results
@@ -854,8 +862,11 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
         "missing_required_skills": missing_required,
         # Sources the credibility was computed from
         "sources_used": match_score.get("sourcesUsed") or [],
-        "weights": weights,
+        # Left out when these weights couldn't be applied, so Re-score finds this candidate
+        **({} if matcher_down else {"weights": weights}),
     }
+    if matcher_down:
+        score_details["score_note"] = MATCHER_DOWN_NOTE
     if not_available:
         score_details["score_note"] = NOTHING_COUNTED_NOTE
     if unchecked:
@@ -870,7 +881,8 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
         {"candidate_id": candidate_id, "job_id": job_id,
          # A re-score must not put details back on an application being anonymised
          **({"anonymized_at": None, "anonymize_pending": None} if existing_only else {}),
-         **({"score_details.weights": scoring.not_on(weights)} if rescore else {})},
+         # ... nor replace a result saved since this one started
+         **({"score_details": stored.get("score_details")} if rescore else {})},
         {
             "$set": {"score_details": score_details, "updated_at": now,
                      **({"resume": resume} if resume is not None else {})},
@@ -887,9 +899,18 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
     if not job_now:
         await db.applications.delete_one({"candidate_id": candidate_id, "job_id": job_id})
         raise JobDeleted(job_id)
-    if scoring.weights_of(job_now.get("scoring")) != weights:
-        # The job moved to other weights while this ran, and its re-score may already have passed this one
-        return await _create_application(candidate_id, job_id, verification, existing_only=True, not_checked=not_checked)
+    if scoring.weights_of(job_now.get("scoring")) != weights and _tries > 1:
+        # The job moved to other weights while this ran, and its re-score may already have passed this one.
+        # Weights that keep changing leave it on the ones it was scored with: Re-score picks it up.
+        try:
+            again = await _create_application(
+                candidate_id, job_id, await _current_verification(candidate_id, candidate_doc) or verification,
+                existing_only=True, not_checked=not_checked, rescore=True, _tries=_tries - 1)
+            if again:
+                return again
+        except EmbeddingUnavailable:
+            if rescore:
+                raise
     # Verification and scoring are the AI's work, not a person's. Status words and counts only:
     # discrepancies quote the resume, and audit events never hold candidate text.
     vstatus = (verification or {}).get("verificationStatus") or {}
