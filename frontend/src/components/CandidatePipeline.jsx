@@ -19,7 +19,7 @@ import { CANDIDATE_STATUSES } from '../lib/statuses';
 import { loadPreferences } from '../lib/preferences';
 import { cn } from '../lib/utils';
 import {
-  Card, CardHeader, PageContainer, PageHeader, ScoreBar, ScoreRing, Initials, EmptyState, JobStatusPill, Button,
+  Card, CardHeader, PageContainer, PageHeader, ScoreBar, ScoreRing, Initials, EmptyState, LoadFailed, JobStatusPill, Button,
   Segmented, SearchInput, Tag, Skeleton, StatusSelect, IconButton,
 } from './common';
 import { SkeletonRegion, RowsSkeleton } from './ui/skeleton';
@@ -103,6 +103,7 @@ const CandidatePipeline = () => {
   // Cover letters in an upload that matched no resume: { count, files }
   const [unpairedLetters, setUnpairedLetters] = useState({ count: 0, files: [] });
   const [dismissedLetters, setDismissedLetters] = useState(() => readDismissed(jobId, dismissedLettersKey));
+  const [listFailed, setListFailed] = useState(false);
   const lastFinished = useRef(null);
   const fileInputRef = useRef(null);
   const dragDepth = useRef(0);
@@ -111,26 +112,34 @@ const CandidatePipeline = () => {
   const selectedCandidate = candidates.find((c) => c.id === selectedId) || null;
   const blind = useBlindScreening(job);
 
+  const loadJob = useCallback(() => {
+    setJobError(null);
+    getJob(jobId).then(setJob).catch(setJobError);
+  }, [jobId]);
+
   useEffect(() => {
     setDismissedFailures(readDismissed(jobId));
     setDismissedLetters(readDismissed(jobId, dismissedLettersKey));
     setJob(null);
-    setJobError(null);
-    getJob(jobId).then(setJob).catch((err) => setJobError(err.message));
-  }, [jobId]);
+    loadJob();
+  }, [jobId, loadJob]);
+
+  useEffect(() => { if (job?.title) document.title = `${job.title} — HireCert`; }, [job?.title]);
 
   const fetchCandidates = useCallback(async (silent = false) => {
     try {
       if (!silent) setLoading(true);
       setCandidates(await getJobCandidates(jobId));
+      setListFailed(false);
       // Only an indicator: the list still works if this fails
       getScorecardCounts(jobId).then(setScorecardCounts).catch(() => {});
-    } catch (err) {
-      if (!silent) toast({ title: 'Could not load candidates', description: err.message, variant: 'destructive' });
+    } catch {
+      // A failed refresh keeps the list that is already shown
+      if (!silent) setListFailed(true);
     } finally {
       if (!silent) setLoading(false);
     }
-  }, [jobId, toast]);
+  }, [jobId]);
 
   useEffect(() => { fetchCandidates(); }, [fetchCandidates]);
 
@@ -255,15 +264,17 @@ const CandidatePipeline = () => {
     return (
       <PageContainer>
         <Card>
-          <EmptyState icon={Briefcase} title="Job not found" description="It may have been deleted, or it belongs to another account."
-            action={<Button onClick={() => navigate('/jobs')}>Back to jobs</Button>} />
+          {jobError.notFound ? (
+            <EmptyState heading="h1" icon={Briefcase} title="Job not found" description="It may have been deleted, or it belongs to another account."
+              action={<Button onClick={() => navigate('/jobs')}>Back to jobs</Button>} />
+          ) : <LoadFailed heading="h1" what="this job" onRetry={() => { loadJob(); fetchCandidates(); }} />}
         </Card>
       </PageContainer>
     );
   }
 
   const chooseFiles = () => fileInputRef.current?.click();
-  const showBigDropzone = canUpload && !loading && candidates.length === 0 && activeTasks === 0 && !uploading;
+  const showBigDropzone = canUpload && !loading && !listFailed && candidates.length === 0 && activeTasks === 0 && !uploading;
 
   return (
     <div className="relative min-h-full" {...(canUpload ? dragProps : {})}>
@@ -379,6 +390,8 @@ const CandidatePipeline = () => {
 
               {loading ? (
                 <SkeletonRegion label="Loading candidates"><RowsSkeleton rows={5} avatar /></SkeletonRegion>
+              ) : listFailed ? (
+                <LoadFailed what="the candidates" onRetry={() => fetchCandidates()} />
               ) : candidates.length === 0 ? (
                 <EmptyState icon={FileText} title="No candidates yet"
                   description={canUpload ? 'Resumes are being screened — candidates appear here as each one finishes.'
@@ -389,16 +402,17 @@ const CandidatePipeline = () => {
               ) : (
                 <>
                   {/* Desktop table */}
-                  <div className="hidden animate-fade-in overflow-x-auto md:block">
-                  <table className="w-full min-w-[680px] text-sm">
+                  <div className="relative hidden animate-fade-in overflow-x-auto md:block" role="region" aria-label="Candidates" tabIndex={0}>
+                  {/* Fixed columns: a long name is cut, never the score or status columns */}
+                  <table className="w-full min-w-[760px] table-fixed text-sm">
                     <thead className="border-b border-line text-left text-xs uppercase tracking-[0.08em] text-ink-3">
                       <tr>
                         <th scope="col" className="w-12 py-2.5 pl-5 pr-1 font-medium">#</th>
                         <SortHeader id="name" label="Candidate" sort={sort} setSort={setSort} />
-                        <SortHeader id="match" label="Role match" sort={sort} setSort={setSort} className="w-[22%]" />
-                        <SortHeader id="credibility" label="Credibility" sort={sort} setSort={setSort} className="w-[22%]" />
-                        <th scope="col" className="w-36 px-3 py-2.5 font-medium">Status</th>
-                        <th scope="col" className="w-8"><span className="sr-only">Open</span></th>
+                        <SortHeader id="match" label="Role match" sort={sort} setSort={setSort} className="w-[19%]" />
+                        <SortHeader id="credibility" label="Credibility" sort={sort} setSort={setSort} className="w-[19%]" />
+                        <th scope="col" className="w-40 px-3 py-2.5 font-medium">Status</th>
+                        <th scope="col" className="w-20"><span className="sr-only">Open</span></th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-line">
@@ -409,7 +423,7 @@ const CandidatePipeline = () => {
                             <div className="flex min-w-0 items-center gap-3">
                               <Initials name={c.name} className="h-8 w-8" />
                               <div className="min-w-0">
-                                <button type="button" onClick={(e) => { e.stopPropagation(); openCandidate(c); }}
+                                <button type="button" title={c.name} onClick={(e) => { e.stopPropagation(); openCandidate(c); }}
                                   className="block max-w-full truncate rounded text-left font-medium text-ink hover:text-primary-text">
                                   {c.name}
                                 </button>
@@ -444,28 +458,26 @@ const CandidatePipeline = () => {
                   <ul className="animate-fade-in divide-y divide-line md:hidden">
                     {visible.map((c) => (
                       <li key={c.id} className="space-y-3 p-4">
-                        <div className="flex items-start justify-between gap-3">
-                          <button type="button" onClick={() => openCandidate(c)} className="flex min-w-0 items-center gap-3 text-left">
+                          <button type="button" onClick={() => openCandidate(c)} className="flex w-full min-w-0 items-center gap-3 text-left">
                             <Initials name={c.name} />
                             <div className="min-w-0">
-                              <p className="truncate text-sm font-medium text-ink">{c.name}</p>
+                              <p className="line-clamp-2 text-sm font-medium text-ink [overflow-wrap:anywhere]">{c.name}</p>
                               <p className="truncate text-xs text-ink-3">
                                 {c.identityHidden ? 'Identity hidden' : (c.email || 'No email on resume')}{c.hasCoverLetter && ' · Cover letter'}
                                 {scorecardCounts[c.id] && ` · Scorecards ${scorecardCounts[c.id].submitted}/${scorecardCounts[c.id].total}`}
                               </p>
                             </div>
                           </button>
-                          <div className="flex shrink-0 items-center gap-1">
-                            <StatusSelect candidate={c} onChange={handleStatusUpdate} disabled={!canMove} />
-                            {canDelete && (
-                              <IconButton label={`Remove ${c.name}`} onClick={() => setRemoving(c)} className="hover:text-danger">
-                                <Trash2 aria-hidden="true" />
-                              </IconButton>
-                            )}
-                          </div>
+                        <div className="flex items-center justify-between gap-3">
+                          <StatusSelect candidate={c} onChange={handleStatusUpdate} disabled={!canMove} />
+                          {canDelete && (
+                            <IconButton label={`Remove ${c.name}`} onClick={() => setRemoving(c)} className="shrink-0 hover:text-danger">
+                              <Trash2 aria-hidden="true" />
+                            </IconButton>
+                          )}
                         </div>
                         <div className="grid grid-cols-2 gap-4 text-xs text-ink-3">
-                          <div><p className="mb-1">Role match</p><ScoreBar value={c.jdMatchScore} strong={prefs.matchThreshold} /></div>
+                          <div><p className="mb-1">Role match</p><ScoreBar value={c.jdMatchScore} strong={prefs.matchThreshold} label="Role match" /></div>
                           <div><p className="mb-1">Credibility</p><CredibilityCell candidate={c} prefs={prefs} /></div>
                         </div>
                       </li>

@@ -8,13 +8,16 @@ http://embeddings/v1/embeddings) and the model is never loaded here, so API-only
 can be built without the ML packages (docs/DOCKER.md#api-only-image-without-ml-packages).
 Set the same URL on the API and the worker so every vector comes from one model.
 """
+import logging
 import math
 import os
 import threading
 from typing import List, Optional
-from math import sqrt
+from math import isfinite, sqrt
 
 import httpx
+
+logger = logging.getLogger(__name__)
 
 EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 DIMENSIONS = 384
@@ -48,6 +51,24 @@ def _get_model():
                         "No embedding model: set EMBEDDING_SERVICE_URL or install the ML packages") from e
                 _embedding_model = TextEmbedding(model_name=EMBEDDING_MODEL)
     return _embedding_model
+
+
+def warm_up() -> None:
+    """Load the local model in the background at startup, so the first saved job doesn't wait for it.
+
+    Does nothing with EMBEDDING_SERVICE_URL. A failure is only logged: the next use tries again.
+    """
+    if EMBEDDING_SERVICE_URL:
+        return
+
+    def load():
+        try:
+            _embed(["warm up"])
+        except Exception as e:
+            logger.warning("Embedding model not loaded at startup (%s); it loads on first use instead", type(e).__name__)
+
+    # A daemon thread: a slow first download must not hold up shutdown
+    threading.Thread(target=load, name="embedding-warm-up", daemon=True).start()
 
 
 # One pooled client: concurrent skill scoring reuses connections instead of a TLS handshake per call
@@ -154,10 +175,15 @@ def cosine_similarity(vec1: List[float], vec2: List[float]) -> float:
     if not vec1 or not vec2 or len(vec1) != len(vec2):
         return 0.0
     
-    # Check for zero vectors
-    if all(v == 0 for v in vec1) or all(v == 0 for v in vec2):
+    if not all(isfinite(x) for x in vec1) or not all(isfinite(x) for x in vec2):
         return 0.0
-    
+    # Scale each vector by its largest component first: squaring very large finite values
+    # (above ~1e154) would otherwise overflow. Cosine similarity doesn't change with scale.
+    m1, m2 = max(abs(a) for a in vec1), max(abs(b) for b in vec2)
+    if m1 == 0 or m2 == 0:  # zero vector
+        return 0.0
+    vec1, vec2 = [a / m1 for a in vec1], [b / m2 for b in vec2]
+
     dot_product = sum(a * b for a, b in zip(vec1, vec2))
     norm1 = sqrt(sum(a ** 2 for a in vec1))
     norm2 = sqrt(sum(b ** 2 for b in vec2))

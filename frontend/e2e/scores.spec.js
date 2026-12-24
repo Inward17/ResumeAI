@@ -55,7 +55,7 @@ test('reports: missing values show "—" and survive a filter change', async ({ 
   };
   await check();
 
-  await page.getByLabel('Job').selectOption('job-1');
+  await page.getByLabel('Job', { exact: true }).selectOption('job-1');
   await expect.poll(() => api.calls.some((c) => c.path === '/api/reports/overview' && c.query.includes('job_id=job-1'))).toBe(true);
   await check();
 });

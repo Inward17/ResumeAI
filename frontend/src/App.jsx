@@ -47,6 +47,23 @@ function RobotsMeta() {
   return null;
 }
 
+// Browser tab and screen-reader page names (the homepage sets its own)
+const TITLES = [
+  [/^\/login/, "Sign in"], [/^\/register/, "Create an account"], [/^\/schedule\//, "Choose an interview time"],
+  [/^\/privacy/, "Privacy notice"], [/^\/terms/, "Terms of use"], [/^\/dashboard/, "Overview"],
+  [/^\/jobs\/[^/]+\/candidates\//, "Interview"], [/^\/jobs\/[^/]+/, "Candidates"], [/^\/jobs/, "Jobs"],
+  [/^\/interviews/, "Interviews"], [/^\/reports/, "Reports"], [/^\/settings/, "Settings"],
+  [/^\/profile/, "Profile"], [/^\/join\//, "Join a workspace"],
+];
+
+function PageTitle() {
+  const { pathname } = useLocation();
+  useEffect(() => {
+    if (pathname !== "/") document.title = `${TITLES.find(([re]) => re.test(pathname))?.[1] || "Page not found"} — HireCert`;
+  }, [pathname]);
+  return null;
+}
+
 // Layout for signed-in pages: sidebar (desktop) or header + bottom nav (phone)
 function AppLayout() {
   const { pathname } = useLocation();
@@ -87,6 +104,7 @@ function App() {
     <AuthProvider>
       <BrowserRouter basename={import.meta.env.BASE_URL.replace(/\/$/, '')}>
         <RobotsMeta />
+        <PageTitle />
         <Routes>
           {/* Homepage: open to everyone, signed in or not */}
           <Route path="/" element={<Home />} />
