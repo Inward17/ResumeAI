@@ -45,6 +45,8 @@ def _names_skill(skill: str, text: str) -> bool:
 
     A version ("html5") or, from three letters, a plural ("apis") may follow; ".net" may end a word ("asp.net").
     """
+    if not skill:
+        return False
     before = r"(?<![\w+#])" if skill[0].isalnum() else ""
     after = r"(?:\d+|s)?" if len(skill) > 2 else r"\d*"
     return bool(re.search(rf"{before}{re.escape(skill)}{after}(?![\w+#])", text))

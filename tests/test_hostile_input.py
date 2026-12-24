@@ -169,3 +169,8 @@ class TestTextWrappers:
     @pytest.mark.parametrize("text", ["=1+1", " =1+1", "\n=1+1", "\r\n=1+1", "\t=1+1", "\u00a0@x", "\nplain"])
     def test_formula_after_leading_space(self, text):
         assert safe_cell(text) == "'" + text
+
+
+def test_an_empty_skill_name_matches_nothing():
+    from app.services.resume_pipeline import _names_skill
+    assert _names_skill("", "python") is False
