@@ -12,7 +12,7 @@ import math
 import os
 import threading
 from typing import List, Optional
-from math import sqrt
+from math import isfinite, sqrt
 
 import httpx
 
@@ -154,10 +154,15 @@ def cosine_similarity(vec1: List[float], vec2: List[float]) -> float:
     if not vec1 or not vec2 or len(vec1) != len(vec2):
         return 0.0
     
-    # Check for zero vectors
-    if all(v == 0 for v in vec1) or all(v == 0 for v in vec2):
+    if not all(isfinite(x) for x in vec1) or not all(isfinite(x) for x in vec2):
         return 0.0
-    
+    # Scale each vector by its largest component first: squaring very large finite values
+    # (above ~1e154) would otherwise overflow. Cosine similarity doesn't change with scale.
+    m1, m2 = max(abs(a) for a in vec1), max(abs(b) for b in vec2)
+    if m1 == 0 or m2 == 0:  # zero vector
+        return 0.0
+    vec1, vec2 = [a / m1 for a in vec1], [b / m2 for b in vec2]
+
     dot_product = sum(a * b for a, b in zip(vec1, vec2))
     norm1 = sqrt(sum(a ** 2 for a in vec1))
     norm2 = sqrt(sum(b ** 2 for b in vec2))

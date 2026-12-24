@@ -477,7 +477,7 @@ export const generateJobDescription = async ({ title, seniority, location, emplo
     }
     const d = await response.json();
     return {
-        description: d.job_description,
+        description: d.job_description || '',
         requiredSkills: d.required_skills || [],
         preferredSkills: d.preferred_skills || [],
         inclusiveLanguageNotes: d.inclusive_language_notes || [],
