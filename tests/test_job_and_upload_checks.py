@@ -63,3 +63,26 @@ async def test_check_of_another_jobs_resume_is_not_shown(client, mock_db):
     assert (await client.get(path)).json()["data"]["resumeVersion"] == "v2"
     _sign_in_as(_user("iv"))
     assert (await client.get(path)).json()["data"]["resumeVersion"] == "v1"
+
+
+@pytest.mark.parametrize("versioned", [True, False])
+async def test_application_without_its_own_resume_reads_the_check_of_the_candidate_record(client, mock_db, versioned):
+    from app.services import app_resume
+    await client.get("/api/org")
+    job = await create_owned_job(mock_db, org_id=(await mock_db.users.find_one({}))["org_id"])
+    person = {"candidate_id": "old", "parsed": {"skills": "Python"}}
+    await mock_db.candidates.insert_one(dict(person))
+    await mock_db.applications.insert_one({"job_id": job, "candidate_id": "old"})
+    await mock_db.verification_data.insert_one({"candidateId": "old", "updatedAt": 1,
+                                                **({"resumeVersion": app_resume.version(person)} if versioned else {})})
+    found = (await client.get("/api/v1/verification/verification-status/old")).json()
+    assert found["status"] == "found"
+
+
+def test_heading_search_is_fast_on_blank_lines():
+    import time
+    from app.services.parser import _require_one_person
+    found = [SimpleNamespace(extraction_class=c, extraction_text=t) for c, t in ASHA + BEN]
+    started = time.perf_counter()
+    _require_one_person("\n " * 60_000 + "x", found, {"full_name": "Asha Example"})
+    assert time.perf_counter() - started < 1  # used to grow with the square of the length

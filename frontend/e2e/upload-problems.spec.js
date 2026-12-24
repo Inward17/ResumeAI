@@ -26,3 +26,20 @@ test('a closed job offers no upload', async ({ page }) => {
   await expect(page.getByRole('row', { name: /Asha Example/ })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Upload resumes' })).toHaveCount(0);
 });
+
+test('a new failure shows after an earlier one was dismissed and retried', async ({ page }) => {
+  let failed = [];
+  await page.route(`${API_URL}/api/v1/jobs/*/tasks`, (r) => json(r, {
+    counts: { queued: 0, processing: 0, done: 0, failed: failed.length, total: failed.length }, unpaired_cover_letters: 0,
+    tasks: failed.map((name) => ({ task_id: `id-${name}`, status: 'failed', original_filename: name, error: 'It looks scanned.' })),
+  }));
+  failed = ['old.pdf', 'second.pdf'];
+  await page.goto('/jobs/job-1');
+  await page.getByRole('button', { name: 'Dismiss' }).click();
+  await expect(page.getByText('old.pdf')).toHaveCount(0);
+  failed = ['new.pdf', 'second.pdf']; // same number as before: old.pdf is gone, new.pdf failed since
+  await page.reload();
+  await expect(page.getByText('1 resume could not be processed.')).toBeVisible();
+  await expect(page.getByText('new.pdf: It looks scanned.')).toBeVisible();
+  await expect(page.getByText('second.pdf')).toHaveCount(0);
+});

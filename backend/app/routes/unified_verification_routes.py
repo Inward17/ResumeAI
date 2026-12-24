@@ -20,7 +20,12 @@ async def _latest(candidate_id: str, user: AuthUser) -> dict | None:
     apps = await db.applications.find({"candidate_id": candidate_id}, {"job_id": 1, "resume": 1}).to_list(None)
     ids = [ObjectId(a["job_id"]) for a in apps if ObjectId.is_valid(a["job_id"])]
     jobs = {str(j["_id"]) async for j in db.jobs.find({"_id": {"$in": ids}, **job_filter(await access(user))}, {"_id": 1})}
-    versions = [app_resume.version(a["resume"]) if a.get("resume") else None for a in apps if a["job_id"] in jobs]
+    visible = [a.get("resume") for a in apps if a["job_id"] in jobs]
+    versions = [app_resume.version(r) for r in visible if r]
+    if not all(visible):
+        # From before applications kept a resume: they show the candidate record, whose checks may
+        # have been stored with or without a version
+        versions += [None, app_resume.version(await db.candidates.find_one({"candidate_id": candidate_id}))]
     return await db.verification_data.find_one({"candidateId": candidate_id, "resumeVersion": {"$in": versions}},
                                                sort=[("updatedAt", -1)])
 

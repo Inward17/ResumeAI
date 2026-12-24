@@ -124,10 +124,13 @@ def _require_one_person(text: str, extractions, data: dict) -> None:
         raise UnreadableDocument("This doesn't look like a resume: no name, work history, education or projects were found in it.")
     values = {c: {" ".join(e.extraction_text.lower().split()) for e in extractions if e.extraction_class == c and e.extraction_text.strip()}
               for c in ("full_name", "email")}
-    # Two names and two addresses can also be a referee; repeated sections mean a second resume
-    sections = [len(re.findall(rf"(?im)^\W*(?:{words})\W*$", text)) for words in (
+    if len(values["full_name"]) < 2 or len(values["email"]) < 2:
+        return
+    # Two names and two addresses can also be a referee; repeated sections mean a second resume.
+    # A heading is matched within its line, so blank lines can't make the search slow
+    sections = [len(re.findall(rf"(?im)^[^\w\n]*(?:{words})[^\w\n]*$", text)) for words in (
         r"(?:work |professional )?experience|employment(?: history)?|work history", r"education(?:al background)?", r"(?:technical |key )?skills")]
-    if len(values["full_name"]) > 1 and len(values["email"]) > 1 and sum(n > 1 for n in sections) >= 2:
+    if sum(n > 1 for n in sections) >= 2:
         raise UnreadableDocument("This file seems to hold more than one person's resume. Upload each one as its own file.")
 
 

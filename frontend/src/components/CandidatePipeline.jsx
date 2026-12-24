@@ -37,11 +37,27 @@ const FileReasons = ({ files, limit = 10 }) => (
   </ul>
 );
 
-// Failed uploads stay in the task log, so remember how many the user already dismissed
+// Failed uploads stay in the task log, so remember which ones the user already dismissed:
+// { ids, older }, where older counts those past the end of the task list, which have no id here
 const dismissedKey = (jobId) => `resumeai:dismissed-failures:${jobId}`;
 const dismissedLettersKey = (jobId) => `resumeai:dismissed-unpaired-letters:${jobId}`;
+const NONE_DISMISSED = { ids: [], older: 0 };
 const readDismissed = (jobId, key = dismissedKey) => {
-  try { return Number(localStorage.getItem(key(jobId))) || 0; } catch { return 0; }
+  try {
+    const saved = JSON.parse(localStorage.getItem(key(jobId)));
+    return Array.isArray(saved?.ids) ? saved : NONE_DISMISSED;
+  } catch { return NONE_DISMISSED; }
+};
+/** What of `listed` (tasks with an id) and of the `total` in the log wasn't dismissed yet. */
+const undismissed = (listed, total, dismissed) => {
+  const ids = new Set(listed.map((t) => t.id));
+  // Not in the list any more, but dismissed when they were
+  const unlisted = Math.max(0, total - listed.length - dismissed.ids.filter((id) => !ids.has(id)).length);
+  const items = listed.filter((t) => !dismissed.ids.includes(t.id));
+  return {
+    items, count: items.length + Math.max(0, unlisted - dismissed.older),
+    all: { ids: [...new Set([...dismissed.ids, ...ids])], older: unlisted },
+  };
 };
 
 const SORTS = {
@@ -109,7 +125,7 @@ const CandidatePipeline = () => {
   const [statusFilter, setStatusFilter] = useState(() => (CANDIDATE_STATUSES.includes(searchParams.get('status')) ? searchParams.get('status') : 'All'));
   const [sort, setSort] = useState('match');
   const [showFullDescription, setShowFullDescription] = useState(false);
-  const [failedFiles, setFailedFiles] = useState([]); // newest first: { name (null in blind jobs), error }
+  const [failedFiles, setFailedFiles] = useState([]); // newest first: { id, name (null in blind jobs), error }
   const [skippedFiles, setSkippedFiles] = useState([]); // { filename, reason } left out of the last upload
   const [dismissedFailures, setDismissedFailures] = useState(() => readDismissed(jobId));
   // Cover letters in an upload that matched no resume: { count, files }
@@ -152,10 +168,10 @@ const CandidatePipeline = () => {
   const pollTasks = useCallback(async (signal) => {
     const { counts, unpaired_cover_letters: unpaired = 0, tasks = [] } = await getJobTasks(jobId, { signal });
     setTaskCounts(counts);
-    setFailedFiles(tasks.filter((t) => t.status === 'failed').map((t) => ({ name: t.original_filename, error: t.error })));
+    setFailedFiles(tasks.filter((t) => t.status === 'failed').map((t) => ({ id: t.task_id, name: t.original_filename, error: t.error })));
     setUnpairedLetters({
       count: unpaired,
-      files: tasks.filter((t) => t.status === 'cover_letter_unpaired').map((t) => t.original_filename).filter(Boolean),
+      files: tasks.filter((t) => t.status === 'cover_letter_unpaired').map((t) => ({ id: t.task_id, name: t.original_filename })),
     });
     const finished = counts.done + counts.failed;
     if (lastFinished.current !== null && finished !== lastFinished.current) fetchCandidates(true);
@@ -229,16 +245,17 @@ const CandidatePipeline = () => {
   };
 
   const activeTasks = taskCounts ? taskCounts.queued + taskCounts.processing : 0;
-  const newFailures = taskCounts ? Math.max(0, taskCounts.failed - dismissedFailures) : 0;
-  const newUnpaired = Math.max(0, unpairedLetters.count - dismissedLetters);
-  const dismissUnpaired = () => {
-    setDismissedLetters(unpairedLetters.count);
-    try { localStorage.setItem(dismissedLettersKey(jobId), String(unpairedLetters.count)); } catch { /* storage blocked */ }
+  const failures = undismissed(failedFiles, taskCounts?.failed || 0, dismissedFailures);
+  const newFailures = failures.count;
+  const unpaired = undismissed(unpairedLetters.files, unpairedLetters.count, dismissedLetters);
+  const newUnpaired = unpaired.count;
+  const unpairedNames = unpaired.items.map((f) => f.name).filter(Boolean);
+  const dismiss = (key, set, all) => {
+    set(all);
+    try { localStorage.setItem(key(jobId), JSON.stringify(all)); } catch { /* storage blocked: hides until reload */ }
   };
-  const dismissFailures = () => {
-    setDismissedFailures(taskCounts.failed);
-    try { localStorage.setItem(dismissedKey(jobId), String(taskCounts.failed)); } catch { /* storage blocked: hides until reload */ }
-  };
+  const dismissUnpaired = () => dismiss(dismissedLettersKey, setDismissedLetters, unpaired.all);
+  const dismissFailures = () => dismiss(dismissedKey, setDismissedFailures, failures.all);
   const processingPct = (() => {
     if (!taskCounts || activeTasks === 0) return 100;
     if (batch) {
@@ -350,7 +367,7 @@ const CandidatePipeline = () => {
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
                 <div className="min-w-0 flex-1">
                   <p>{newFailures} resume{newFailures === 1 ? '' : 's'} could not be processed.</p>
-                  <FileReasons files={failedFiles.slice(0, newFailures).map((f) => ({ name: f.name || 'A resume (name hidden)', reason: f.error }))} />
+                  <FileReasons files={failures.items.map((f) => ({ name: f.name || 'A resume (name hidden)', reason: f.error }))} />
                 </div>
                 <Button variant="ghost" size="sm" onClick={dismissFailures}>Dismiss</Button>
               </div>
@@ -370,7 +387,7 @@ const CandidatePipeline = () => {
                 <FileText className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
                 <p className="flex-1">
                   {newUnpaired} cover letter{newUnpaired === 1 ? '' : 's'} had no matching resume
-                  {unpairedLetters.files.length > 0 && `: ${unpairedLetters.files.slice(0, newUnpaired).join(', ')}`}.
+                  {unpairedNames.length > 0 && `: ${unpairedNames.join(', ')}`}.
                   {' '}Open the candidate and attach it under Cover letter.
                 </p>
                 <Button variant="ghost" size="sm" onClick={dismissUnpaired}>Dismiss</Button>
