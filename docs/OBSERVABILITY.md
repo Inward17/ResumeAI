@@ -132,7 +132,7 @@ The app can show the dashboard under **Settings > Observability** (an iframe in 
 **The gate only hides the tab.** The iframe loads Grafana directly in the browser, so Grafana decides who sees the data:
 
 - The local compose file turns on anonymous read-only access (`GF_AUTH_ANONYMOUS_ENABLED`, role Viewer, `GF_USERS_VIEWERS_CAN_EDIT` so Explore works without saving) and embedding (`GF_SECURITY_ALLOW_EMBEDDING`), with the ports bound to 127.0.0.1. Never use those settings on a reachable Grafana.
-- A deployed Grafana (Grafana Cloud or your own) must require its own login. Embedding then needs `allow_embedding = true` and a session cookie the iframe can send (Grafana on the same site as the app, or `cookie_samesite = none` over HTTPS); otherwise use the "Open in Grafana" link.
+- A deployed Grafana (Grafana Cloud or your own) must require its own login. Embedding then needs `allow_embedding = true` and a session cookie the iframe can send (Grafana on the same site as the app, or `cookie_samesite = none` over HTTPS); otherwise use the "Open in Grafana" link. It must also be on HTTPS or on localhost: the page's content security policy blocks other plain HTTP frames.
 
 ## Hosted backends (free tiers)
 
