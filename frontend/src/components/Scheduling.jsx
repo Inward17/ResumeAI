@@ -366,7 +366,10 @@ export const UpcomingInterviews = ({ jobId, refreshKey }) => {
           </label>
         )} />
       {error ? (
-        <p className="p-5 text-sm text-danger" role="alert">Couldn't load interviews: {error}</p>
+        <p className="p-5 text-sm text-danger" role="alert">
+          Couldn&apos;t load interviews. {error}{' '}
+          <button type="button" className="font-medium underline" onClick={load}>Try again</button>
+        </p>
       ) : !items ? (
         <div className="p-5"><Skeleton className="h-12" /></div>
       ) : items.length === 0 ? (
