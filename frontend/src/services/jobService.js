@@ -34,6 +34,8 @@ const transformJobFromAPI = (job) => ({
     // Blind screening override: true/false, or null to follow the workspace setting
     blindScreening: job.blind_screening ?? null,
     isSample: !!job.is_sample,
+    // Sent back when saving, so an edit can't overwrite one made after this was loaded
+    version: job.version ?? null,
 });
 
 /* ─────────────────────────────────────────────────────────────
@@ -78,31 +80,40 @@ export const getJob = async (jobId) => {
     return transformJobFromAPI(await response.json());
 };
 
+// The last job sent without an answer. Sending the same form again reuses its key, so the
+// backend returns the job it may already have made instead of making a second one.
+let unanswered = null;
+// Not crypto.randomUUID: that needs https, and self-hosted setups can be plain http
+const newKey = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+
 /** Create a new job (POST /api/jobs) */
 export const createJob = async (jobData) => {
+    const body = JSON.stringify(transformJobToAPI(jobData));
+    if (unanswered?.body !== body) unanswered = { body, key: newKey() };
     const response = await apiFetch('/api/jobs', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(transformJobToAPI(jobData)),
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': unanswered.key },
+        body,
     });
     if (!response.ok) {
         const err = await response.json().catch(() => ({}));
         throw new Error(errorDetail(err.detail) || 'Failed to create job');
     }
     const rawJob = await response.json();
+    unanswered = null;
     return transformJobFromAPI(rawJob);
 };
 
-/** Update an existing job (PUT /api/jobs/:id) */
+/** Update an existing job (PUT /api/jobs/:id); `jobData.version` makes it fail (`conflict`) if someone else saved since */
 export const updateJob = async (jobId, jobData) => {
     const response = await apiFetch(`/api/jobs/${jobId}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(transformJobToAPI(jobData)),
+        body: JSON.stringify({ ...transformJobToAPI(jobData), version: jobData.version ?? null }),
     });
     if (!response.ok) {
         const err = await response.json().catch(() => ({}));
-        throw new Error(errorDetail(err.detail) || 'Failed to update job');
+        throw Object.assign(new Error(errorDetail(err.detail) || 'Failed to update job'), { conflict: response.status === 409 });
     }
     const rawJob = await response.json();
     return transformJobFromAPI(rawJob);

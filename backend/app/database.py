@@ -94,6 +94,9 @@ _INDEXES = [
       "partialFilterExpression": {"candidateId": {"$exists": True}}}),
     ("verification_data", [("candidate_id", ASCENDING)], {}),
     ("jobs", [("owner_uid", ASCENDING), ("posted_at", DESCENDING)], {}),
+    # The same "create job" request sent twice makes one job (Idempotency-Key, app/routes/job_routes.py)
+    ("jobs", [("org_id", ASCENDING), ("owner_uid", ASCENDING), ("create_key", ASCENDING)],
+     {"unique": True, "name": "one_job_per_create_request", "partialFilterExpression": {"create_key": {"$exists": True}}}),
     ("users", [("uid", ASCENDING)], {"unique": True}),
     ("jobs", [("org_id", ASCENDING), ("posted_at", DESCENDING)], {}),
     # One "Try a sample pipeline" job per workspace (app/routes/onboarding_routes.py)
@@ -108,6 +111,9 @@ _INDEXES = [
     ("calendar_tombstones", [("next_try_at", ASCENDING)], {}),
     ("invites", [("token", ASCENDING)], {"unique": True}),
     ("invites", [("org_id", ASCENDING), ("status", ASCENDING)], {}),
+    # One working invite per address, even when several are created at once
+    ("invites", [("org_id", ASCENDING), ("email", ASCENDING)],
+     {"unique": True, "name": "one_pending_invite_per_email", "partialFilterExpression": {"status": "pending"}}),
     ("api_keys", [("key_hash", ASCENDING)], {"unique": True}),
     ("api_keys", [("org_id", ASCENDING)], {}),
     ("usage_quotas", [("expires_at", ASCENDING)], {"expireAfterSeconds": 0}),
@@ -131,8 +137,24 @@ _INDEXES = [
 ]
 
 
+async def _revoke_repeated_invites():
+    """Keep only the newest pending invite per address: older versions could leave several,
+    which would stop the one_pending_invite_per_email index from building."""
+    async for row in db.invites.aggregate([
+        {"$match": {"status": "pending"}},
+        {"$sort": {"created_at": -1}},
+        {"$group": {"_id": {"org_id": "$org_id", "email": "$email"}, "ids": {"$push": "$_id"}, "n": {"$sum": 1}}},
+        {"$match": {"n": {"$gt": 1}}},
+    ]):
+        await db.invites.update_many({"_id": {"$in": row["ids"][1:]}, "status": "pending"}, {"$set": {"status": "revoked"}})
+
+
 async def ensure_indexes():
     """Create indexes idempotently. Failures (e.g. legacy duplicates) are logged, not fatal."""
+    try:
+        await _revoke_repeated_invites()
+    except PyMongoError as exc:
+        logger.warning("Could not check for repeated invites: %s", exc)
     for collection, keys, options in _INDEXES:
         try:
             await db[collection].create_index(keys, **options)

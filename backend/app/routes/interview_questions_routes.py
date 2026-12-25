@@ -2,6 +2,9 @@
 Interview Questions Routes — API endpoint for generating AI-powered interview questions.
 Uses Groq API, caches results in the applications collection.
 """
+import asyncio
+from datetime import datetime, timedelta
+
 from fastapi import APIRouter, Depends, HTTPException
 from app.auth import AuthUser, get_current_user, refuse_sample, require_job_action
 from app.org import ensure_org
@@ -13,6 +16,32 @@ from app.services import app_resume, blind
 from app.services.interview_questions_service import generate_interview_questions
 
 router = APIRouter(prefix="/jobs", tags=["interview-questions"])
+
+# One run per candidate and job at a time; a run whose server died frees the next one after this long.
+# Longer than the AI calls can take (services/llm.py: 30 s and 60 s, two attempts each).
+RUN_LIMIT = timedelta(minutes=4)
+WAIT_STEP_SECONDS = 1
+RUNNING = "interview_questions_run_at"
+AI_DOWN = "The AI service is down, so interview questions can't be generated right now. Try again later."
+
+
+async def _claim_run(application: dict) -> datetime | None:
+    """Reserve the AI run for this application, or None while another request has it."""
+    now = datetime.utcnow().replace(microsecond=0)
+    claimed = await db.applications.update_one(
+        {"_id": application["_id"], "$or": [{RUNNING: None}, {RUNNING: {"$lt": now - RUN_LIMIT}}]},
+        {"$set": {RUNNING: now}})
+    return now if claimed.modified_count else None
+
+
+async def _wait_for_run(application_id) -> dict | None:
+    """The application once the other request's run is over (None if the candidate was removed meanwhile)."""
+    for _ in range(int(RUN_LIMIT.total_seconds() / WAIT_STEP_SECONDS)):
+        await asyncio.sleep(WAIT_STEP_SECONDS)
+        application = await db.applications.find_one({"_id": application_id})
+        if not application or not application.get(RUNNING):
+            return application
+    raise HTTPException(503, AI_DOWN)
 
 
 @router.get("/{job_id}/candidates/{candidate_id}/interview-questions", dependencies=[Depends(require_job_action("interview.questions"))])
@@ -69,27 +98,44 @@ async def get_interview_questions(job_id: str, candidate_id: str, regenerate: bo
     # Only uncached requests reach Groq, so only they count against the daily quota
     refuse_sample(application.get("is_sample"))
     org_id = await ensure_org(user)
-    await use_quota(org_id, "ai_call", feature="interview_questions", user=user)
-    print(f"[InterviewQ] Generating questions for candidate={candidate_id}, job={job_id}...")
+    run = await _claim_run(application)
+    # A repeated click, a second tab or a colleague: take the answer already on its way, so it's paid for once.
+    # Re-read after claiming too, for a run that ended between the first read and the claim.
     try:
-        questions = await generate_interview_questions(
-            job=dict(job),
-            candidate=hide(dict(candidate)),
-            verification=dict(verification) if verification else None,
-            cover_letter=letter.get("analysis") if letter_at else None,
-        )
-    except Exception:
-        await refund_quota(org_id, "ai_call", feature="interview_questions")
-        raise
+        now = await (db.applications.find_one({"_id": application["_id"]}) if run else _wait_for_run(application["_id"]))
+        if not now:
+            raise HTTPException(404, "Candidate not found")
+        fresh = now.get("interview_questions")
+        if fresh and fresh != cached:
+            return {"status": "success", "questions": hide(fresh), "cached": True,
+                    "stale": now.get("interview_questions_cover_letter_at") != letter_at}
+        if not run:
+            raise HTTPException(503, AI_DOWN)  # the run we waited for failed
 
-    if questions:
-        # ── 4. Cache on the existing application (never create one) ──────
-        await db.applications.update_one(
-            {"_id": application["_id"]},
-            {"$set": {"interview_questions": questions, "interview_questions_cover_letter_at": letter_at}},
-        )
-        print(f"[InterviewQ] ✅ Cached {len(questions)} questions for {candidate_id}")
-        return {"status": "success", "questions": hide(questions), "cached": False, "stale": False}
-    # No made-up fallback: the interviewer should know the AI part isn't working
-    await refund_quota(org_id, "ai_call", feature="interview_questions")
-    raise HTTPException(503, "The AI service is down, so interview questions can't be generated right now. Try again later.")
+        await use_quota(org_id, "ai_call", feature="interview_questions", user=user)
+        print(f"[InterviewQ] Generating questions for candidate={candidate_id}, job={job_id}...")
+        try:
+            questions = await generate_interview_questions(
+                job=dict(job),
+                candidate=hide(dict(candidate)),
+                verification=dict(verification) if verification else None,
+                cover_letter=letter.get("analysis") if letter_at else None,
+            )
+        except Exception:
+            await refund_quota(org_id, "ai_call", feature="interview_questions")
+            raise
+
+        if questions:
+            # ── 4. Cache on the existing application (never create one) ──────
+            await db.applications.update_one(
+                {"_id": application["_id"]},
+                {"$set": {"interview_questions": questions, "interview_questions_cover_letter_at": letter_at}},
+            )
+            print(f"[InterviewQ] ✅ Cached {len(questions)} questions for {candidate_id}")
+            return {"status": "success", "questions": hide(questions), "cached": False, "stale": False}
+        # No made-up fallback: the interviewer should know the AI part isn't working
+        await refund_quota(org_id, "ai_call", feature="interview_questions")
+        raise HTTPException(503, AI_DOWN)
+    finally:
+        if run:  # only our own claim: a run that took too long may have been replaced
+            await db.applications.update_one({"_id": application["_id"], RUNNING: run}, {"$unset": {RUNNING: ""}})
