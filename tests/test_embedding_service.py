@@ -215,3 +215,12 @@ def test_warm_up_failure_is_only_logged(monkeypatch, caplog):
     with patch.object(es, "_get_model", side_effect=es.EmbeddingUnavailable("no model")):
         _warm_up_and_wait()
     assert "loads on first use" in caplog.text
+
+
+def test_local_model_uses_one_thread_per_call(monkeypatch):
+    """ONNX Runtime's default pool busy-waits on every core between short calls."""
+    fastembed = pytest.importorskip("fastembed")
+    monkeypatch.setattr(es, "_embedding_model", None)
+    with patch.object(fastembed, "TextEmbedding") as model:
+        es._get_model()
+    assert model.call_args.kwargs["threads"] == 1

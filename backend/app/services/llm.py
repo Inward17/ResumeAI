@@ -27,6 +27,10 @@ GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent"
 
+# Loaded once: httpx otherwise reads the CA bundle again for every new client, which blocks
+# the event loop (every other request waits) for ~150 ms per AI call
+_SSL_CONTEXT = httpx.create_ssl_context()
+
 
 class AIServiceUnavailable(Exception):
     """The provider is unreachable, not configured, or gave no usable answer."""
@@ -49,7 +53,7 @@ async def groq_chat(system: str, user: str, temperature: float = 0.3, *, json_mo
     }
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with httpx.AsyncClient(timeout=timeout, verify=_SSL_CONTEXT) as client:
             resp = await with_retry(lambda: client.post(GROQ_URL, json=payload, headers=headers), attempts=2)
     except Exception as e:
         logger.error("Groq call failed: %s", type(e).__name__)
@@ -82,7 +86,7 @@ async def gemini_generate(parts: list, temperature: float = 0.2, *, json_mode: b
                "generationConfig": {"temperature": temperature,
                                     **({"responseMimeType": "application/json"} if json_mode else {})}}
     own = client is None
-    client = client or httpx.AsyncClient()
+    client = client or httpx.AsyncClient(verify=_SSL_CONTEXT)
     try:
         try:
             resp = await with_retry(lambda: client.post(GEMINI_URL.format(GEMINI_MODEL), json=payload,
