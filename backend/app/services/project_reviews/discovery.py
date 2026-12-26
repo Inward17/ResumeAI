@@ -48,7 +48,7 @@ def normalize(url: str) -> str:
 
 
 def project_id(url: str) -> str:
-    return hashlib.sha1(normalize(url).encode()).hexdigest()[:12]
+    return hashlib.sha1(normalize(url).encode(), usedforsecurity=False).hexdigest()[:12]
 
 
 def classify(url) -> Optional[dict]:

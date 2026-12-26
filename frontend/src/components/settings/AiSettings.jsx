@@ -50,7 +50,7 @@ const HistoryChart = ({ history }) => {
         )}
         <details className="mt-3 text-sm">
           <summary className="cursor-pointer text-ink-3 hover:text-ink">Show as table</summary>
-          <div className="mt-2 max-h-64 overflow-y-auto">
+          <div className="mt-2 max-h-64 overflow-y-auto" role="region" aria-label="Daily usage" tabIndex={0}>
             <table className="w-full text-left text-sm">
               <caption className="sr-only">AI calls and resume uploads per day, last 30 days</caption>
               <thead className="text-xs text-ink-3">

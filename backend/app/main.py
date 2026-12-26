@@ -12,6 +12,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
 from dotenv import load_dotenv
+from pymongo.errors import ConnectionFailure
 
 # Load environment variables before app modules read them
 load_dotenv()
@@ -23,8 +24,8 @@ for _stream in (sys.stdout, sys.stderr):
         _stream.reconfigure(encoding="utf-8", errors="replace")
 
 from app.auth import AUTH_DISABLED, AuthUser, get_current_user
-from app.services import provider_keys, resume_pipeline, retention
-from app.database import client, ensure_indexes, ping_database
+from app.services import embedding_service, provider_keys, resume_pipeline, retention
+from app.database import STRICT_INDEXES, IndexSetupError, client, ensure_indexes, ping_database
 from app.services import audit
 from app.services.task_queue import RESUME_WORKERS, task_queue
 from app import mcp_server, telemetry
@@ -63,6 +64,10 @@ async def lifespan(app: FastAPI):
     if await ping_database():
         await ensure_indexes()
         await audit.ensure_retention()
+    elif STRICT_INDEXES:
+        # Index creation isn't tried again later, so starting now could serve writes without those guarantees
+        raise IndexSetupError("STRICT_INDEXES=true and MongoDB can't be reached, so the unique indexes can't be checked")
+    embedding_service.warm_up()
     # RESUME_WORKERS=0 runs an API-only process (pair it with `python -m app.worker`)
     task_queue.start(resume_pipeline.process_resume_task, RESUME_WORKERS)
     # Workspace retention policies; every instance runs it, a Mongo lease lets one act per interval
@@ -142,6 +147,13 @@ async def security_headers(request, call_next):
 
 # CORS
 CORS_ORIGINS = os.getenv("CORS_ORIGINS", "http://localhost:3000,http://localhost:8000")
+@app.exception_handler(ConnectionFailure)
+async def _database_down(request, exc):
+    """The database can't be reached: say so, instead of a bare 500 (public pages show the message)."""
+    logging.getLogger(__name__).error("Database unreachable: %s", type(exc).__name__)
+    return JSONResponse({"detail": "The service is temporarily unavailable. Try again in a minute."}, status_code=503)
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[o.strip() for o in CORS_ORIGINS.split(",") if o.strip()],
