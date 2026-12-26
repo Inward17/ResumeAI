@@ -170,6 +170,7 @@ const Reports = () => {
   const [report, setReport] = useState(null);
   const [error, setError] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     getJobs().then((data) => setJobs(data || [])).catch(() => {});
@@ -187,7 +188,7 @@ const Reports = () => {
       })
       .finally(() => live && setLoading(false));
     return () => { live = false; };
-  }, [filters, toast]);
+  }, [filters, attempt, toast]);
 
   const set = (key) => (e) => setFilters((f) => ({ ...f, [key]: e.target.value }));
   const r = report;
@@ -218,7 +219,8 @@ const Reports = () => {
       </Card>
 
       {error && !r ? (
-        <Card><EmptyState icon={AlertTriangle} title="Reports are unavailable" description={error} /></Card>
+        <Card><EmptyState icon={AlertTriangle} title="Reports are unavailable" description={error}
+          action={<Button variant="secondary" disabled={loading} onClick={() => setAttempt((n) => n + 1)}>{loading ? 'Loading…' : 'Try again'}</Button>} /></Card>
       ) : !r ? (
         <div className="space-y-6" aria-busy="true">{[1, 2, 3].map((i) => <Skeleton key={i} className="h-40" />)}</div>
       ) : (

@@ -410,7 +410,8 @@ export const updateCandidateStatus = async (jobId, candidateId, status) => {
  */
 export const getInterviewQuestions = async (jobId, candidateId, regenerate = false) => {
     const response = await apiFetch(
-        `/api/jobs/${jobId}/candidates/${candidateId}/interview-questions${regenerate ? '?regenerate=true' : ''}`
+        `/api/jobs/${jobId}/candidates/${candidateId}/interview-questions${regenerate ? '?regenerate=true' : ''}`,
+        { timeout: 150_000 }, // the AI writes them during this request
     );
     if (!response.ok) {
         const err = await response.json().catch(() => ({}));
