@@ -23,7 +23,7 @@ def _resume(skills, email, github):
 
 
 FIRST = _resume("Python, FastAPI", "jane.a@example.com", "jane-first")
-SECOND = _resume("Rust, Embedded C", "jane.b@example.com", "jane-second")
+SECOND = _resume("Rust, Embedded C", "Jane.A@example.com", "jane-second")
 
 
 async def _scoring(required_skills, preferred_skills, parsed, github_v2_data):
@@ -68,7 +68,7 @@ async def test_earlier_job_keeps_its_resume_and_scores(client, mock_db):
     assert a["skills"] == ["Python", "FastAPI"] and a["email"] == "jane.a@example.com"
     assert a["github_url"] == "https://github.com/jane-first" and a["filename"] == "t1.txt"
     assert a["jd_match_score"] == 90.0
-    assert b["skills"] == ["Rust", "Embedded C"] and b["email"] == "jane.b@example.com" and b["jd_match_score"] == 10.0
+    assert b["skills"] == ["Rust", "Embedded C"] and b["email"] == "Jane.A@example.com" and b["jd_match_score"] == 10.0
     # The person record holds the latest upload (for matching the next one)
     assert (await mock_db.candidates.find_one({"candidate_id": cid}))["parsed"]["skills"] == "Rust, Embedded C"
 
@@ -135,8 +135,7 @@ async def test_blind_masking_hides_every_uploads_details(client, mock_db):
     await mock_db.orgs.update_one({"_id": ObjectId(org_id)}, {"$set": {"blind_screening": True}})
     from app.services import blind
     masker = await blind.masker(job_a, cid)
-    assert masker.text("jane.a@example.com jane.b@example.com jane-first jane-second") == \
-        "[hidden] [hidden] [hidden] [hidden]"
+    assert masker.text("jane.a@example.com jane-first jane-second") == "[hidden] [hidden] [hidden]"
     assert (await _row(client, job_a))["email"] is None
 
 
@@ -248,3 +247,73 @@ async def test_application_from_before_copies_still_reads_a_result_from_before_v
                                            "application_date": datetime.utcnow(), "score_details": {}})
     await mock_db.verification_data.insert_one({"candidateId": "old", "updatedAt": datetime.utcnow(), **LEGACY_RESULT})
     assert (await _row(client, job))["verification_status"]["checked"] == "legacy"
+
+
+EVALUATION = {"questions": [{"question_id": 1, "question": "Q", "total_tags": 10, "selected_tags": list("abcdefghi"), "score": 0.9}],
+              "total_score": 90, "total_selected": 9, "total_possible": 10}
+
+
+async def test_same_name_and_phone_with_another_email_stays_a_separate_candidate(client, mock_db):
+    job = await create_owned_job(mock_db)
+    await client.get("/api/org")
+    first = await _upload(mock_db, job, "p1", FIRST)
+    await client.post(f"/api/jobs/{job}/candidates/{first}/evaluation", json=EVALUATION)
+    other = _resume("Rust, Embedded C", "someone.else@example.com", "jane-second")
+    second = await _upload(mock_db, job, "p2", other)
+    assert second != first
+    rows = {r["candidate_id"]: r for r in (await client.get(f"/api/v1/jobs/{job}/candidates")).json()["candidates"]}
+    assert rows[first]["skills"] == ["Python", "FastAPI"] and rows[first]["interview_score"] == 90
+    assert rows[second]["interview_score"] is None and rows[second]["possible_duplicate"] is True
+    assert rows[first]["interview_outdated"] is False
+
+
+async def test_phone_format_or_a_missing_phone_does_not_duplicate_a_person(client, mock_db):
+    job = await create_owned_job(mock_db)
+    await client.get("/api/org")
+    first = await _upload(mock_db, job, "p1", FIRST)
+    for n, (name, phone, email) in enumerate([("jane  DOE", "(555) 987-6543", None), ("Jane Doe", None, "jane.a@example.com"),
+                                              ("Jane Doe", "15559876543", "JANE.A@example.com")]):
+        again = copy.deepcopy(FIRST)
+        again["personal_info"].update(full_name=name, phone_number=phone, email=email)
+        assert await _upload(mock_db, job, f"q{n}", again) == first
+        await _upload(mock_db, job, f"r{n}", FIRST)  # the record holds the latest upload's contact details
+
+
+async def test_evaluation_is_marked_when_the_resume_changes(client, mock_db):
+    job = await create_owned_job(mock_db)
+    await client.get("/api/org")
+    cid = await _upload(mock_db, job, "p1", FIRST)
+    await client.post(f"/api/jobs/{job}/candidates/{cid}/evaluation", json=EVALUATION)
+    await _upload(mock_db, job, "p2", FIRST)
+    assert (await _row(client, job))["interview_outdated"] is False  # the same resume again
+    await _upload(mock_db, job, "p3", SECOND)
+    row = await _row(client, job)
+    assert row["interview_outdated"] is True and row["interview_score"] == 90
+
+
+async def test_evaluation_of_an_application_without_its_own_resume_copy_is_marked_too(client, mock_db):
+    """Applications from before resume copies show the candidate record, which the next upload replaces."""
+    job, other = await create_owned_job(mock_db), await create_owned_job(mock_db)
+    await client.get("/api/org")
+    cid = await _upload(mock_db, job, "p1", FIRST)
+    await client.post(f"/api/jobs/{job}/candidates/{cid}/evaluation", json=EVALUATION)
+    await mock_db.applications.update_one({"job_id": job}, {"$unset": {"resume": ""}})
+    await _upload(mock_db, job, "p2", FIRST)
+    assert (await _row(client, job))["interview_outdated"] is False  # the same resume again
+    await mock_db.applications.update_one({"job_id": job}, {"$unset": {"resume": ""}})
+    await _upload(mock_db, other, "p3", SECOND)  # even through another job
+    assert (await _row(client, job))["interview_outdated"] is True
+
+
+async def test_no_email_and_two_people_with_that_name_and_phone_is_a_new_record(client, mock_db):
+    job = await create_owned_job(mock_db)
+    await client.get("/api/org")
+    first = await _upload(mock_db, job, "p1", FIRST)
+    other, unknown = copy.deepcopy(FIRST), copy.deepcopy(FIRST)
+    other["personal_info"]["email"] = "another.jane@example.com"
+    unknown["personal_info"]["email"] = None
+    second = await _upload(mock_db, job, "p2", other)
+    third = await _upload(mock_db, job, "p3", unknown)
+    assert len({first, second, third}) == 3
+    rows = {r["candidate_id"]: r for r in (await client.get(f"/api/v1/jobs/{job}/candidates")).json()["candidates"]}
+    assert rows[third]["possible_duplicate"] is True

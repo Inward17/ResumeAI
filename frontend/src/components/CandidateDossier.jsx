@@ -483,12 +483,16 @@ const CandidateDossier = ({ candidate, job, prefs = DEFAULT_PREFERENCES, compact
             <p className="mt-1 text-xs leading-relaxed">These entries don’t count in the role match. It may be a typing mistake: ask the candidate.</p>
           </section>
         )}
-        {candidate.scoreNote && (
-          <p className="flex items-start gap-2 rounded-lg bg-warning-soft px-3 py-2.5 text-sm text-warning ring-1 ring-inset ring-warning/25">
+        {[
+          candidate.scoreNote,
+          candidate.possibleDuplicate && 'Another candidate in this workspace has the same name and phone number but a different email. Check whether they are the same person.',
+          candidate.interviewOutdated && 'The resume was replaced after this candidate was evaluated. The interview score is about the earlier resume.',
+        ].filter(Boolean).map((note) => (
+          <p key={note} className="flex items-start gap-2 rounded-lg bg-warning-soft px-3 py-2.5 text-sm text-warning ring-1 ring-inset ring-warning/25">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-            {candidate.scoreNote}
+            {note}
           </p>
-        )}
+        ))}
 
         <section>
           <h3 className="mb-2.5 text-sm font-semibold text-ink">Verification</h3>
