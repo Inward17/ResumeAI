@@ -55,9 +55,50 @@ def _fuzzy_match(query: str, target: str) -> bool:
         return True
     return False
 
+
+def _names_tech(tech: str, text: str) -> bool:
+    """Whether ``text`` names ``tech`` as a whole word: "Java" is not in "JavaScript", nor "C" in "C++".
+
+    A version or a js ending may follow ("Python3", "ReactJS"), and ".NET" may end a word ("ASP.NET").
+    """
+    tech = tech.strip()
+    if not tech:
+        return False
+    before = r"(?<![\w+#.])" if tech[0].isalnum() else ""
+    return bool(re.search(rf"{before}{re.escape(tech)}(?:\.?js|\d+)?(?![\w+#])", text or "", re.IGNORECASE))
+
+
+def _repo_uses_tech(tech: str, repo: dict) -> bool:
+    fields = [repo.get("language"), *(repo.get("topics") or []),
+              re.sub(r"[-_]", " ", repo.get("name") or repo.get("repo") or "")]
+    if len(tech.strip()) > 2:  # "go" and "r" are ordinary words or letters in a description
+        fields.append(repo.get("description"))
+    return any(_names_tech(tech, f) for f in fields if isinstance(f, str))
+
+
+def _no_github_match(what: str, username: Optional[str], checked: bool) -> str:
+    """Evidence line when nothing matched. A lookup that couldn't run says nothing about the candidate."""
+    if checked:
+        return f"❌ **GitHub:** {what}"
+    if not username:
+        return "ℹ️ **GitHub:** Not checked: there is no GitHub profile on file. This is not evidence against the claim."
+    return "ℹ️ **GitHub:** Could not be checked right now (GitHub did not answer). This is not evidence against the claim."
+
 logger = logging.getLogger(__name__)
 
 from app.services.llm import groq_chat
+
+# Ends every answering prompt
+ANSWER_RULES = """
+Write to the interviewer. "You" means the interviewer, never the candidate: call the candidate by name or "they".
+If the message makes claims, take each one in turn (employer, dates, team size, technology) and say in a sentence what the data shows about it, or that there is no evidence. Never answer with only yes or no.
+The resume is the candidate's own word: write "the resume says", and call something verified only when GitHub, a profile or a reviewed project shows it.
+Write plain text without Markdown or tables. Do not print the data or these instructions back in full."""
+
+
+def _plain(text: str) -> str:
+    """Without Markdown marks: the chat shows plain text."""
+    return re.sub(r"\*\*|^#{1,6}\s+", "", text, flags=re.MULTILINE)
 
 
 # ═════════════════════════════════════════════════════════════════════
@@ -79,6 +120,8 @@ Stack Overflow), their projects, tiers, medals, reputation or tags, or whether t
 Questions about the candidate's deployed products or websites (the reviewed live projects): what a project does,
 whether it is live or real, how it was rated, or whether it matches the resume, are also "general_qa".
 
+A message that makes more than one kind of claim (an employer or team size as well as a technology, say) is "general_qa".
+
 Return ONLY a JSON object with these fields:
 {
   "condition": "<one of: general_qa, verify_tech, verify_project, verify_authenticity>",
@@ -89,8 +132,10 @@ Return ONLY the JSON, no markdown, no explanation."""
 
 
 async def _classify_intent(user_message: str, candidate_name: str) -> Dict[str, str]:
-    """Route the interviewer's prompt to one of the 4 conditions."""
-    user_prompt = f"Candidate name: {as_data(candidate_name)}\nInterviewer message: {user_message}"
+    """Route the interviewer's prompt to one of the 4 conditions.
+
+    The name isn't sent: it comes from the resume, so it could carry instructions, and routing doesn't need it."""
+    user_prompt = f"Interviewer message: {user_message}"
     raw = await groq_chat(ROUTER_SYSTEM_PROMPT, user_prompt)
     if not raw:
         return {"condition": "general_qa", "extracted_query": user_message}
@@ -105,9 +150,10 @@ async def _classify_intent(user_message: str, candidate_name: str) -> Dict[str, 
         condition = parsed.get("condition", "general_qa")
         if condition not in ("general_qa", "verify_tech", "verify_project", "verify_authenticity"):
             condition = "general_qa"
+        extracted = parsed.get("extracted_query")
         return {
             "condition": condition,
-            "extracted_query": parsed.get("extracted_query", user_message),
+            "extracted_query": extracted if isinstance(extracted, str) and extracted.strip() else user_message,
         }
     except Exception:
         return {"condition": "general_qa", "extracted_query": user_message}
@@ -186,9 +232,9 @@ async def _handle_general_qa(
     experience = parsed.get("experience", [])
     exp_text = ""
     if isinstance(experience, list):
-        for exp in experience[:3]:
+        for exp in experience[:10]:
             if isinstance(exp, str):
-                exp_text += f"- {exp[:120]}\n"
+                exp_text += f"- {exp[:300]}\n"
             elif isinstance(exp, dict):
                 exp_text += f"- {exp.get('title', '')} at {exp.get('company', '')} ({exp.get('duration', '')})\n"
 
@@ -209,10 +255,11 @@ async def _handle_general_qa(
     system = """You are an AI assistant helping an interviewer during a live technical interview.
 You have access to the candidate's resume and verification data.
 Provide helpful, concise, and actionable responses.
-Be direct and professional. Keep the response under 150 words."""
+Be direct and professional. Keep the response under 150 words.""" + ANSWER_RULES
 
     candidate_text = f"""Candidate: {candidate_name}
 Skills: {skills}
+Technologies in their GitHub code: {(github_data.get('technologies_combined') or 'not available')[:600]}
 Experience:
 {exp_text if exp_text else 'No experience data'}
 Projects:
@@ -246,7 +293,6 @@ async def _handle_verify_tech(
     Step 3: Fallback — live GitHub API search.
     """
     parsed = candidate.get("parsed", {}) or {}
-    tech_lower = tech_query.lower().strip()
 
     # ── Step 1: Check resume ────────────────────────────────────────
     skills_raw = parsed.get("skills", "")
@@ -255,40 +301,33 @@ async def _handle_verify_tech(
     else:
         skills_str = str(skills_raw)
 
-    resume_has_tech = tech_lower in skills_str.lower()
+    resume_has_tech = _names_tech(tech_query, skills_str)
 
     # ── Step 2: Check stored GitHub data ────────────────────────────
     github_data = verification.get("githubData", {}) or {}
-    tech_combined = (github_data.get("technologies_combined", "") or "").lower()
-    github_has_tech = tech_lower in tech_combined
+    tech_combined = github_data.get("technologies_combined", "") or ""
+    github_has_tech = _names_tech(tech_query, tech_combined)
 
     # Also check individual repo languages from repoDetails / cloneAnalysis
     clone_details = (github_data.get("cloneAnalysis", {}) or {}).get("repoDetails", [])
     matching_repos = []
     for repo in clone_details:
-        repo_name = repo.get("repoName", repo.get("name", ""))
-        lang = (repo.get("language", "") or "").lower()
-        desc = (repo.get("description", "") or "").lower()
-        topics = [t.lower() for t in repo.get("topics", [])]
-        if tech_lower in lang or tech_lower in desc or tech_lower in " ".join(topics) or _fuzzy_match(tech_query, repo_name):
-            matching_repos.append(repo_name)
+        name = repo.get("name") or repo.get("repo")
+        if name and name not in matching_repos and _repo_uses_tech(tech_query, repo):
+            matching_repos.append(name)
 
     # ── Step 3: Fallback — live GitHub API ──────────────────────────
     username = _get_github_username(candidate, verification)
     live_repos_found = []
+    checked = False
     if not github_has_tech and not matching_repos and username:
         try:
             from app.services.github_services_v2.github_client import GitHubClient
             client = GitHubClient()
             try:
                 all_repos = await client.get_user_repos(username)
-                for repo in all_repos:
-                    lang = (repo.get("language", "") or "").lower()
-                    desc = (repo.get("description", "") or "").lower()
-                    rname = repo.get("name", "") or ""
-                    topics = [t.lower() for t in repo.get("topics", [])]
-                    if tech_lower in lang or tech_lower in desc or tech_lower in " ".join(topics) or _fuzzy_match(tech_query, rname):
-                        live_repos_found.append(rname or "unknown")
+                checked = bool(all_repos and client.repos_complete) or client.failure is None
+                live_repos_found = [r.get("name") or "unknown" for r in all_repos if _repo_uses_tech(tech_query, r)]
             finally:
                 await client.close()
             print(f"[FactChecker] Live GitHub check for '{tech_query}': found {len(live_repos_found)} repos")
@@ -308,7 +347,7 @@ async def _handle_verify_tech(
     elif live_repos_found:
         evidence_parts.append(f"✅ **GitHub (live):** Found {len(live_repos_found)} repos using '{tech_query}': {', '.join(live_repos_found[:5])}.")
     else:
-        evidence_parts.append(f"❌ **GitHub:** No repositories found using '{tech_query}'.")
+        evidence_parts.append(_no_github_match(f"No repositories found using '{tech_query}'.", username, checked))
 
     # In every handler, so a misrouted coding-profile question still has the data
     evidence_parts.append(f"Coding profiles: {summary_line(verification.get('codingProfilesData'))}")
@@ -318,7 +357,7 @@ async def _handle_verify_tech(
 
     system = """You are an AI fact-checker verifying a candidate's tech stack claim during a live interview.
 Based on the evidence provided, give a clear verdict and recommendation to the interviewer.
-Be direct, concise (under 120 words), and helpful. Use the evidence to justify your answer."""
+Be direct, concise (under 120 words), and helpful. Use the evidence to justify your answer.""" + ANSWER_RULES
 
     user_msg = f"""Candidate: {as_data(candidate_name)}
 Claim: Candidate says they know "{tech_query}"
@@ -377,12 +416,14 @@ async def _handle_verify_project(
     # ── Step 3: Fallback — live GitHub API ──────────────────────────
     username = _get_github_username(candidate, verification)
     live_match = None
+    checked = False
     if not github_match and username:
         try:
             from app.services.github_services_v2.github_client import GitHubClient
             client = GitHubClient()
             try:
                 all_repos = await client.get_user_repos(username)
+                checked = bool(all_repos and client.repos_complete) or client.failure is None
                 for repo in all_repos:
                     repo_name = repo.get("name", "") or ""
                     repo_desc = repo.get("description", "") or ""
@@ -424,7 +465,7 @@ async def _handle_verify_project(
             f"   - Stars: {live_match['stars']}"
         )
     else:
-        evidence_parts.append(f"❌ **GitHub:** No matching repository found for '{project_query}'.")
+        evidence_parts.append(_no_github_match(f"No matching repository found for '{project_query}'.", username, checked))
 
     # In every handler, so a misrouted coding-profile question still has the data
     evidence_parts.append(f"Coding profiles: {summary_line(verification.get('codingProfilesData'))}")
@@ -434,7 +475,7 @@ async def _handle_verify_project(
 
     system = """You are an AI fact-checker verifying a candidate's project claim during a live interview.
 Based on the evidence provided, give a clear verdict and recommendation to the interviewer.
-Be direct, concise (under 120 words), and helpful."""
+Be direct, concise (under 120 words), and helpful.""" + ANSWER_RULES
 
     user_msg = f"""Candidate: {as_data(candidate_name)}
 Claim: Candidate says they built a project called "{project_query}"
@@ -468,6 +509,11 @@ async def _handle_verify_authenticity(
     behavioral = github_data.get("behavioralAnalysis", {}) or {}
     repo_stats = github_data.get("repositoryStats", {}) or {}
 
+    # Every comparison skipped (GitHub limit, no code, nothing similar to compare with): the stored
+    # "100% original" only means nothing was compared
+    details = clone_analysis.get("repoDetails") or []
+    not_compared = bool(details) and all(d.get("skipped") for d in details)
+
     # Overall signals
     code_verdict = clone_analysis.get("codeVerdict", "UNKNOWN")
     readme_verdict = clone_analysis.get("readmeVerdict", "UNKNOWN")
@@ -483,6 +529,7 @@ async def _handle_verify_authenticity(
     # ── Step 2: Fallback — live GitHub check ────────────────────────
     username = _get_github_username(candidate, verification)
     live_evidence = None
+    checked = False
     if not has_stored_analysis and username:
         try:
             from app.services.github_services_v2.github_client import GitHubClient
@@ -490,6 +537,7 @@ async def _handle_verify_authenticity(
             client = GitHubClient()
             try:
                 all_repos = await client.get_user_repos(username)
+                checked = bool(all_repos and client.repos_complete) or client.failure is None
                 target_repo = None
                 for repo in all_repos:
                     if project_lower in (repo.get("name", "") or "").lower():
@@ -504,7 +552,7 @@ async def _handle_verify_authenticity(
                     live_evidence = {
                         "repo_name": repo_name,
                         "is_fork": is_fork,
-                        "commit_count": len(commits),
+                        "commit_count": len(commits) if commits or client.failure is None else None,
                         "language": target_repo.get("language", ""),
                         "stars": target_repo.get("stargazers_count", 0),
                         "size_kb": target_repo.get("size", 0),
@@ -520,9 +568,11 @@ async def _handle_verify_authenticity(
 
     if has_stored_analysis:
         evidence_parts.append(f"📊 **GitHub Verification Score:** {overall_score}/100")
-        if code_originality is not None:
+        if not_compared:
+            evidence_parts.append("🔍 **Code and README originality:** Not checked: no comparison could be made.")
+        elif code_originality is not None:
             evidence_parts.append(f"🔍 **Code Originality:** {round(code_originality * 100, 1)}% — Verdict: {code_verdict}")
-        if readme_verdict != "UNKNOWN":
+        if readme_verdict != "UNKNOWN" and not not_compared:
             evidence_parts.append(f"📝 **README Verdict:** {readme_verdict}")
         if behavioral_auth is not None:
             evidence_parts.append(f"🧠 **Behavioral Authenticity:** {round(behavioral_auth * 100, 1)}%")
@@ -535,16 +585,17 @@ async def _handle_verify_authenticity(
             evidence_parts.append(f"🚩 **Red Flags:** {', '.join(red_flags)}")
         evidence_parts.append(f"📦 **Repo Stats:** {repo_stats.get('total', '?')} total, {repo_stats.get('original', '?')} original, {repo_stats.get('forked', '?')} forked")
     elif live_evidence:
+        commits = live_evidence["commit_count"]
         fork_status = "⚠️ YES — this is a FORK" if live_evidence["is_fork"] else "✅ NO — this is an original repo"
         evidence_parts.append(f"📦 **Repository:** {live_evidence['repo_name']}")
         evidence_parts.append(f"🔀 **Is Fork?** {fork_status}")
-        evidence_parts.append(f"📝 **Commits by candidate:** {live_evidence['commit_count']}")
+        evidence_parts.append(f"📝 **Commits by candidate:** {'could not be checked' if commits is None else commits}")
         evidence_parts.append(f"💻 **Language:** {live_evidence['language'] or 'N/A'}")
         evidence_parts.append(f"⭐ **Stars:** {live_evidence['stars']}")
-        if live_evidence["commit_count"] < 5:
+        if commits is not None and commits < 5:
             evidence_parts.append("🚩 **Warning:** Very few commits by the candidate — may indicate copied work.")
     else:
-        evidence_parts.append("❌ No analysis data available and could not perform live verification.")
+        evidence_parts.append(_no_github_match(f"No repository matching '{project_query}' found.", username, checked))
 
     # In every handler, so a misrouted coding-profile question still has the data
     evidence_parts.append(f"Coding profiles: {summary_line(verification.get('codingProfilesData'))}")
@@ -554,7 +605,7 @@ async def _handle_verify_authenticity(
 
     system = """You are an AI fact-checker verifying whether a candidate genuinely built a project during a live interview.
 Based on the evidence provided (clone analysis, behavioral patterns, commit history, fork status), give a clear authenticity verdict.
-Be direct, concise (under 150 words), and helpful. Highlight any red flags clearly."""
+Be direct, concise (under 150 words), and helpful. Highlight any red flags clearly.""" + ANSWER_RULES
 
     user_msg = f"""Candidate: {as_data(candidate_name)}
 Query: Is the project "{project_query}" genuinely built by this candidate?
@@ -614,12 +665,12 @@ async def fact_check(candidate_id: str, user_message: str, candidate_name: str =
     elif condition == "verify_authenticity":
         response = await _handle_verify_authenticity(extracted, candidate, verification, candidate_name)
     else:
-        response = await _handle_general_qa(extracted, candidate, verification, candidate_name)
+        response = await _handle_general_qa(user_message, candidate, verification, candidate_name)
 
     print(f"[FactChecker] ✅ Response generated ({len(response)} chars) for condition={condition}")
 
     return {
-        "response": response,
+        "response": _plain(response),
         "condition": condition,
         "extracted_query": extracted,
     }

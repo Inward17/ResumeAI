@@ -151,15 +151,15 @@ class TestUploadResumes:
         resp = await client.post(f"/api/v1/jobs/{owned_job_id}/upload", files=files)
         assert resp.status_code == 400
 
-    async def test_upload_unsupported_file_rejects_whole_batch(self, client, mock_db, owned_job_id):
-        """A bad file must not leave the valid files of the batch queued."""
+    async def test_upload_unsupported_file_is_left_out(self, client, mock_db, owned_job_id):
+        """A bad file is reported; the valid files of the batch are still queued."""
         files = [
             ("files", ("good.pdf", b"%PDF-1.4", "application/pdf")),
             ("files", ("bad.xyz", b"content", "application/octet-stream")),
         ]
         resp = await client.post(f"/api/v1/jobs/{owned_job_id}/upload", files=files)
-        assert resp.status_code == 400
-        assert await mock_db.tasks.count_documents({}) == 0
+        assert resp.status_code == 200 and resp.json()["skipped"] == [{"filename": "bad.xyz", "reason": "Unsupported file type: xyz"}]
+        assert await mock_db.tasks.count_documents({}) == 1
 
     async def test_upload_multiple_files(self, client, mock_db, owned_job_id):
         files = [

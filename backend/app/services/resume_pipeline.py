@@ -31,6 +31,7 @@ from app.services import audit
 from app.services import app_resume
 from urllib.parse import urlparse
 from app.utils.institutions import institution_from_education
+from app.utils.work_dates import without_impossible_jobs
 
 logger = logging.getLogger(__name__)
 
@@ -798,7 +799,7 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
     )
 
     # ── Step 3: Load candidate resume + job requirements ──────────────
-    parsed_resume = candidate_doc.get("parsed", {})
+    parsed_resume = without_impossible_jobs(candidate_doc.get("parsed") or {})  # for every way of scoring below
     job_doc = await db.jobs.find_one({"_id": ObjectId(job_id)})
     if not job_doc:
         raise JobDeleted(job_id)

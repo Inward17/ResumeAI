@@ -102,6 +102,7 @@ Resumes, and everything fetched about a candidate (GitHub repositories, READMEs,
 
 - `CORS_ORIGINS` must list exact origins. Never use `*`, because credentials are allowed.
 - Error responses must not leak stack traces, connection strings or provider responses.
+- Built pages carry a content security policy (`frontend/vite.config.js`). A new script, font, API or stylesheet host must be added there; never add `'unsafe-inline'` or `'unsafe-eval'` to `script-src`.
 
 ### Dependencies and CI
 

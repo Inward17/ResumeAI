@@ -18,6 +18,9 @@ node_modules/
 
 # Testing
 /coverage
+/frontend/coverage
+.coverage
+.coverage.*
 
 # Next.js
 /.next/
