@@ -268,19 +268,17 @@ async def _same_person(info: dict, candidate_id: str, org_id: str, owner_uid: st
         "candidate_id": {"$ne": candidate_id},
         "$or": [{"org_id": org_id}, {"org_id": {"$exists": False}, "owner_uid": owner_uid}],
     }, {"candidate_id": 1, "parsed.personal_info": 1}).sort("uploaded_at", 1)
-    by_phone, conflict = None, False
+    by_phone, emails = None, {email} - {""}
     async for record in records:
         theirs = (record.get("parsed") or {}).get("personal_info") or {}
         their_email = str(theirs.get("email") or "").strip().lower()
         if email and email == their_email:
             return record, False
         if phone and phone == _phone_key(theirs.get("phone_number")):
-            if email and their_email:
-                conflict = True
-            else:
-                by_phone = by_phone or record
-    # With a conflict the phone alone can't tell which of them this is
-    return (None, True) if conflict else (by_phone, False)
+            by_phone = by_phone or record
+            emails |= {their_email} - {""}
+    # With two emails among them the phone alone can't tell which person this is
+    return (None, True) if by_phone and len(emails) > 1 else (by_phone, False)
 
 
 @telemetry.traced("resume.parse")

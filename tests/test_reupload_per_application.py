@@ -303,3 +303,17 @@ async def test_evaluation_of_an_application_without_its_own_resume_copy_is_marke
     await mock_db.applications.update_one({"job_id": job}, {"$unset": {"resume": ""}})
     await _upload(mock_db, other, "p3", SECOND)  # even through another job
     assert (await _row(client, job))["interview_outdated"] is True
+
+
+async def test_no_email_and_two_people_with_that_name_and_phone_is_a_new_record(client, mock_db):
+    job = await create_owned_job(mock_db)
+    await client.get("/api/org")
+    first = await _upload(mock_db, job, "p1", FIRST)
+    other, unknown = copy.deepcopy(FIRST), copy.deepcopy(FIRST)
+    other["personal_info"]["email"] = "another.jane@example.com"
+    unknown["personal_info"]["email"] = None
+    second = await _upload(mock_db, job, "p2", other)
+    third = await _upload(mock_db, job, "p3", unknown)
+    assert len({first, second, third}) == 3
+    rows = {r["candidate_id"]: r for r in (await client.get(f"/api/v1/jobs/{job}/candidates")).json()["candidates"]}
+    assert rows[third]["possible_duplicate"] is True
