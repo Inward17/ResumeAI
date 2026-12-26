@@ -304,3 +304,17 @@ async def test_no_counted_evidence_is_not_available_never_zero(client, mock_db, 
     out = await add_candidate(mock_db, job_id, verification=None, skills="Python")
     assert out["jd_match_score"] is None and out["missing_required_skills"] == [] and out["skill_matches"] == []
     assert "isn't available" in out["score_note"]
+
+
+async def test_unscored_during_an_outage_is_still_found_after_going_back_to_the_defaults(client, mock_db, org_id, _embeddings):
+    job_id = await add_job(mock_db, org_id, scoring=CUSTOM)
+    working = _embeddings.side_effect
+    _embeddings.side_effect = EmbeddingUnavailable("down")
+    assert (await add_candidate(mock_db, job_id))["jd_match_score"] is None
+    _embeddings.side_effect = working
+    jobs = (await client.get("/api/org/scoring")).json()["jobs"]  # the workspace is on the defaults
+    assert [(j["id"], j["outdated"]) for j in jobs] == [(job_id, 1)]
+    assert await rescore(client, job_id) == 1
+    after = await details(mock_db, job_id)
+    assert after["jd_match_score"] is not None and after["weights"] == scoring.DEFAULTS
+    assert (await client.get("/api/org/scoring")).json()["jobs"] == []

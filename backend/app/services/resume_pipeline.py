@@ -862,8 +862,8 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
         "missing_required_skills": missing_required,
         # Sources the credibility was computed from
         "sources_used": match_score.get("sourcesUsed") or [],
-        # Left out when these weights couldn't be applied, so Re-score finds this candidate
-        **({} if matcher_down else {"weights": weights}),
+        # When these weights couldn't be applied, Re-score finds this candidate whatever the weights are by then
+        "weights": scoring.NOT_SCORED if matcher_down else weights,
     }
     if matcher_down:
         score_details["score_note"] = MATCHER_DOWN_NOTE

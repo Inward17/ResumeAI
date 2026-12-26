@@ -7,7 +7,8 @@ and ``credibility`` (the external checks). Kept on ``orgs.scoring``; unset means
 Everyone in a job is scored by the same rules: a job copies the workspace's weights when it is
 created (``jobs.scoring``; unset, as on older jobs, means DEFAULTS) and keeps them when the
 workspace's change, until an owner or admin re-scores that job (app.routes.scoring_routes).
-Each application records the weights it was scored with (``score_details.weights``).
+Each application records the weights it was scored with (``score_details.weights``; NOT_SCORED when
+its scoring has to be tried again).
 """
 from typing import Optional
 
@@ -21,6 +22,8 @@ DEFAULTS = {
     "role_match": {name: round(weight * 100) for name, weight in SECTION_WEIGHTS.items()},
     "credibility": {"github": 50, "linkedin": 20, "web": 30},
 }
+# In place of an application's weights when skill matching was down: not the weights of any job, nor "none recorded"
+NOT_SCORED = "not_scored"
 # Verification calls the web check "webCheck"
 _SOURCE_WEIGHT = {"github": "github", "linkedin": "linkedin", "webCheck": "web"}
 # The web check only shows the organisations exist, not that the candidate worked or
