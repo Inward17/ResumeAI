@@ -59,6 +59,12 @@ async def set_status(job_id: str, candidate_id: str, status: str, actor, *, sour
             await db.applications.update_one(
                 {"_id": before["_id"], "identity_revealed": None},
                 {"$set": {"identity_revealed": {"by": by, "at": now, "reason": f"Moved to {status}"}}})
+        elif status in EARLY_STATUSES:
+            # Back to screening: a name shown only because of the move to Interview is hidden again
+            # (an owner's or admin's own "Reveal identity" stays)
+            await db.applications.update_one(
+                {"_id": before["_id"], "identity_revealed.reason": {"$regex": "^Moved to "}},
+                {"$unset": {"identity_revealed": ""}})
         if not before.get("status_history") and before.get("status"):
             # Predates status tracking: keep the stage it had reached, marked legacy so
             # reports still know the earlier history is missing

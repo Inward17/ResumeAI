@@ -576,6 +576,7 @@ async def reveal_identity(job_id: str, candidate_id: str, user: AuthUser = Depen
         {"job_id": job_id, "candidate_id": candidate_id, "identity_revealed": None},
         {"$set": {"identity_revealed": record}}, projection={"_id": 1})
     if app:
+        await audit.record(user, "candidate.revealed", target={"job_id": job_id, "candidate_id": candidate_id})
         return {"status": "revealed", "identity_revealed": record}
     existing = await db.applications.find_one({"job_id": job_id, "candidate_id": candidate_id}, {"identity_revealed": 1})
     if not existing:

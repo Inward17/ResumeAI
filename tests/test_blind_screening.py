@@ -356,3 +356,58 @@ class TestOtherSurfaces:
         _, job_id = await _setup(client, mock_db, org_blind=False)
         await mock_db.orgs.insert_one({"name": "Other", "blind_screening": True})
         assert (await _row(client, job_id))[1]["identity_hidden"] is False
+
+
+class TestTextVariants:
+    """The identity however it is typed, and nothing of the work itself."""
+
+    def _masker(self, name="Neha Sharma", **info):
+        from app.services.blind import Masker
+        return Masker("c", {"parsed": {"personal_info": {"full_name": name, "phone_number": "+91 90000 00001", **info},
+                                       "university": ["Delhi Technological University"]}})
+
+    def test_hidden(self):
+        m = self._masker()
+        for text in ("NEHA SHARMA", "neha built it", "Ms sharma", "nehasharma.dev", "neha_sharma", "9000000001", "+91-90000-00001",
+                     "090000 00001", "https://code.example.org/me", "www.me.example", "other@mail.example", "Studied at DTU", "tell us about Delhi",
+                     "Delhi Technological University", "Stanford University", "IIT Bombay", "Mother of two boys", "married",
+                     "Age: 34", "34 years old", "aged 47", "Age 47", "Gender: female", "Date of birth: 1 May 1990"):
+            out = m.text(text).lower()
+            assert "hidden" in out or "candidate" in out, text
+            for part in ("neha", "sharma", "90000", "dtu", "delhi", "stanford", "bombay", "two", "34", "female", "1990", "example"):
+                assert part not in out, (text, out)
+
+    def test_work_stays(self):
+        from app.services.blind import Masker
+        m = self._masker("Will Page")
+        for text in ("I will build a web page in Python", "Managed two teams of 40 people for 5 years", "MIT License",
+                     "Father of the design system is Ana", "Improved page load by 30%", "Order 1234567890123 shipped"):
+            assert m.text(text) == text
+        indian = Masker("c", {"parsed": {"university": ["Indian Institute of Example"]}})
+        assert indian.text("Indian market research") == "Indian market research"
+        assert "Will" not in m.text("Will wrote this") and "PAGE" not in m.text("WILL PAGE")
+
+
+async def test_moving_back_from_interview_hides_the_name_again(client, mock_db):
+    _, job_id = await _setup(client, mock_db)
+    path = f"/api/v1/jobs/{job_id}/candidates/cand-1/status"
+    _sign_in_as(_user("rec"))
+    await client.put(path, json={"status": "Interview"})
+    assert (await _row(client, job_id))[1]["identity_hidden"] is False
+    await client.put(path, json={"status": "Under Review"})
+    assert (await _row(client, job_id))[1]["identity_hidden"] is True
+    _sign_in_as(_user("adm"))  # an admin's own reveal stays, and is in the log
+    await client.post(f"/api/v1/jobs/{job_id}/candidates/cand-1/reveal")
+    await client.put(path, json={"status": "Interview"})
+    await client.put(path, json={"status": "Under Review"})
+    assert (await _row(client, job_id))[1]["identity_hidden"] is False
+    assert await mock_db.audit_events.count_documents({"action": "candidate.revealed"}) == 1
+
+
+@pytest.mark.parametrize("text", ["a " * 10_000, "a" * 20_000, "A." * 10_000, "Aa " * 7_000, "mother of " + "the " * 5_000])
+def test_masking_repetitive_text_is_fast(text):
+    import time
+    from app.services.blind import Masker
+    started = time.perf_counter()
+    Masker("c", {}).text(text)
+    assert time.perf_counter() - started < 1  # used to grow with the square of the length

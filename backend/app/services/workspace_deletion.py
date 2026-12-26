@@ -8,7 +8,9 @@ from fastapi import HTTPException
 from pydantic import BaseModel, Field
 from bson import ObjectId
 from app.database import db
+from app.org import cancel_invites
 from app.services import erasure, integrations, provider_keys
+from app.services.quota import carry_usage
 from app.services.task_queue import IN_PROGRESS_STATUSES
 
 logger = logging.getLogger(__name__)
@@ -16,7 +18,15 @@ logger = logging.getLogger(__name__)
 
 async def drop_membership(org_id: str, uid: str) -> None:
     """Take a person out of a workspace: leaving, removal, or deleting their account (auth_routes)."""
-    await db.org_members.delete_one({"org_id": org_id, "uid": uid})
+    member = await db.org_members.find_one({"org_id": org_id, "uid": uid}) or {}
+    if member.get("former_owner"):
+        # What the workspace used since they handed it over counts too, for their next new workspace
+        await carry_usage(org_id, uid)
+    # Not if the workspace was handed to them a moment ago: it would be left without an owner
+    if not (await db.org_members.delete_one({"org_id": org_id, "uid": uid, "role": {"$ne": "owner"}})).deleted_count \
+            and await db.org_members.find_one({"org_id": org_id, "uid": uid}, {"_id": 1}):
+        raise HTTPException(409, "This person now owns the workspace. Make someone else the owner first.")
+    await cancel_invites(org_id, uid, member.get("email"))
     # Their keys for this workspace stop working with them
     await db.api_keys.update_many({"org_id": org_id, "created_by": uid, "revoked_at": None},
                                   {"$set": {"revoked_at": datetime.utcnow()}})
@@ -135,6 +145,9 @@ async def erase_workspace(org_id: str) -> dict:
         except Exception:  # unreadable token: nothing to revoke
             pass
     await db.slack_connections.delete_many({"org_id": org_id})
+    by = ((await db.orgs.find_one({"_id": ObjectId(org_id)}, {"deleting": 1}) or {}).get("deleting") or {}).get("by")
+    if by:
+        await carry_usage(org_id, by)
     for coll in ("invites", "api_keys", "provider_keys", "audit_events", "usage_quotas", "oauth_states", "calendar_tombstones",
                  "org_members"):
         await db[coll].delete_many({"org_id": org_id})

@@ -12,8 +12,8 @@ Organizations: every user works inside one active organization.
   or is no longer an owner or admin.
 - Roles and what they may do: PERMISSIONS below.
 
-ponytail: one active org per user (users.org_id); add an org switcher if
-people need to belong to several at once.
+People can belong to several workspaces and work in one at a time (users.org_id,
+changed by POST /api/org/switch or by accepting an invite).
 """
 import hashlib
 import html
@@ -33,7 +33,7 @@ from app import telemetry
 from app.database import db
 from app.services import audit
 from app.services.provider_keys import key_for
-from app.services.quota import quota_limit, refund_quota, use_quota
+from app.services.quota import quota_limit, refund_quota, start_with_carried_usage, use_quota
 
 logger = logging.getLogger(__name__)
 
@@ -133,6 +133,7 @@ async def _personal_org(user) -> str:
         try:
             org_id = str((await db.orgs.insert_one({"name": f"{label}'s workspace", "created_by": user.uid,
                                                     "created_at": now, "personal_owner_uid": user.uid})).inserted_id)
+            await start_with_carried_usage(org_id, user.uid)
         except DuplicateKeyError:
             existing = await db.orgs.find_one({"personal_owner_uid": user.uid}, {"_id": 1, "created_at": 1})
             if not existing:
@@ -245,14 +246,25 @@ async def user_for_api_key(raw: str):
                     provider="api_key", org_id=key["org_id"], api_key_prefix=key.get("prefix"))
 
 
+async def cancel_invites(org_id: str, uid: str, email: Optional[str]) -> None:
+    """Pending invites a person sent, or that are addressed to them, stop working when they are removed
+    or can no longer invite: otherwise an old one is a way back in."""
+    mine = [{"invited_by": uid}] + ([{"email": email.lower()}] if email else [])
+    await db.invites.update_many({"org_id": org_id, "status": "pending", "$or": mine}, {"$set": {"status": "revoked"}})
+
+
 async def set_member_role(actor, org_id: str, member: dict, role: str, **audit_details) -> int:
     """Change a member's role, revoke their workspace API keys if the new role can't create keys,
     and record it. Returns how many keys were revoked."""
-    await db.org_members.update_one({"_id": member["_id"]}, {"$set": {"role": role}})
+    # Not if the workspace was handed to them a moment ago: it would be left without an owner
+    if not (await db.org_members.update_one({"_id": member["_id"], "role": {"$ne": "owner"}}, {"$set": {"role": role}})).matched_count:
+        raise HTTPException(409, "This member's role changed or they left. Refresh and try again.")
     revoked = 0
     if role not in MANAGER_ROLES:  # only owners and admins create keys (org_routes.create_api_key)
         revoked = (await db.api_keys.update_many({"org_id": org_id, "created_by": member["uid"], "revoked_at": None},
                                                  {"$set": {"revoked_at": datetime.utcnow()}})).modified_count
+        if member["role"] in MANAGER_ROLES:
+            await cancel_invites(org_id, member["uid"], member.get("email"))
     await audit.record(actor, "member.role_changed", org_id, target={"uid": member["uid"]},
                        details={"from": member["role"], "to": role, "api_keys_revoked": revoked, **audit_details})
     return revoked

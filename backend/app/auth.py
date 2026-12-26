@@ -27,13 +27,14 @@ from typing import Dict, Optional, Tuple
 
 import httpx
 from bson import ObjectId
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from google.auth import exceptions as google_auth_exceptions
 from google.auth import jwt as google_jwt
 
 from app.database import db
 from app.org import API_KEY_PREFIX, access, job_filter, require_action, user_for_api_key
+from app.services.quota import rate_limit
 
 logger = logging.getLogger(__name__)
 
@@ -157,6 +158,7 @@ async def verify_id_token(token: str) -> AuthUser:
 
 async def get_current_user(
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
+    request: Request = None,
 ) -> AuthUser:
     """FastAPI dependency: the authenticated user, or 401."""
     if AUTH_DISABLED:
@@ -165,6 +167,8 @@ async def get_current_user(
     if credentials is not None and credentials.credentials.startswith(API_KEY_PREFIX):
         user = await user_for_api_key(credentials.credentials)
         if not user:
+            # Only wrong keys are counted, so an integration's normal traffic is never slowed
+            await rate_limit(f"ip:{request.client.host if request and request.client else '?'}", "bad_api_key")
             raise _unauthorized("Invalid or revoked API key")
         return user
     if not FIREBASE_PROJECT_ID and not GOOGLE_OAUTH_CLIENT_IDS:

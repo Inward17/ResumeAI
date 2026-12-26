@@ -5,11 +5,11 @@ provider integrations (workspace keys) and plan & usage.
 import logging
 import secrets
 from datetime import datetime, timedelta, timezone
-from typing import Literal
+from typing import Annotated, Literal
 
 from pymongo.errors import DuplicateKeyError
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 from bson import ObjectId
 
 from app.auth import AuthUser, get_current_user
@@ -19,7 +19,7 @@ from app.org import (
     oid, reject_api_key, require_manager, send_invite_email, set_member_role, verification_settings,
 )
 from app.services import audit, provider_keys
-from app.services.quota import QUOTAS, quota_limit, rate_limit, require_verified_email
+from app.services.quota import QUOTAS, carry_usage, quota_limit, rate_limit, require_verified_email
 from app.services.usage_service import AI_PROVIDERS, INTEGRATION_PROVIDERS, PROVIDERS, check, provider_status
 from app.services.workspace_deletion import ConfirmDelete, begin_workspace_deletion, drop_membership, erase_workspace
 
@@ -29,8 +29,13 @@ router = APIRouter(tags=["organization"])
 INVITE_TTL = timedelta(days=14)
 
 
+def _name(limit: int):
+    """A name that isn't blank, without spaces around it."""
+    return Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=limit)]
+
+
 class OrgUpdate(BaseModel):
-    name: str = Field(min_length=1, max_length=80)
+    name: _name(80)
 
 
 class BlindScreeningUpdate(BaseModel):
@@ -56,7 +61,15 @@ class VerificationSettingsIn(BaseModel):
 
 
 class ApiKeyCreate(BaseModel):
-    name: str = Field(min_length=1, max_length=60)
+    name: _name(60)
+
+
+class SwitchOrg(BaseModel):
+    org_id: str = Field(max_length=40)
+
+
+class TransferOwnership(BaseModel):
+    uid: str = Field(max_length=128)
 
 
 class ProviderKeyIn(BaseModel):
@@ -64,14 +77,14 @@ class ProviderKeyIn(BaseModel):
     key: str = Field(min_length=8, max_length=512, pattern=r"^[!-~]+$")
 
 
-def _invite_out(inv: dict, include_link: bool) -> dict:
+def _invite_out(inv: dict, token: str = None) -> dict:
     out = {
         "id": str(inv["_id"]), "email": inv["email"], "role": inv["role"], "status": inv["status"],
         "invited_by": inv.get("invited_by_name"), "created_at": inv["created_at"], "expires_at": inv["expires_at"],
         "email_sent": inv.get("email_sent", False), "email_error": inv.get("email_error"),
     }
-    if include_link:
-        out["join_url"] = join_url(inv["token"])
+    if token:  # only when it is created: the database keeps a hash
+        out["join_url"] = join_url(token)
     return out
 
 
@@ -87,13 +100,18 @@ async def get_org(user: AuthUser = Depends(get_current_user)):
     reject_api_key(user)
     m = await membership(user, allow_deleting=True)  # the owner can still see it and retry a deletion
     org = await db.orgs.find_one({"_id": ObjectId(m["org_id"])})
-    members = await db.org_members.find({"org_id": m["org_id"]}, {"_id": 0}).sort("joined_at", 1).to_list(500)
+    members = await db.org_members.find({"org_id": m["org_id"]}, {"_id": 0, "former_owner": 0}).sort("joined_at", 1).to_list(500)
     pictures = {u["uid"]: u.get("picture") async for u in db.users.find({"uid": {"$in": [x["uid"] for x in members]}}, {"uid": 1, "picture": 1})}
     manager = m["role"] in ("owner", "admin")
     invites = []
     if manager:
-        invites = [_invite_out(i, True) async for i in db.invites.find({"org_id": m["org_id"], "status": "pending"}).sort("created_at", -1)]
+        invites = [_invite_out(i) async for i in db.invites.find({"org_id": m["org_id"], "status": "pending"}).sort("created_at", -1)]
+    mine = {x["org_id"]: x["role"] async for x in db.org_members.find({"uid": user.uid}, {"org_id": 1, "role": 1})}
+    names = {str(o["_id"]): o.get("name") async for o in
+             db.orgs.find({"_id": {"$in": [ObjectId(i) for i in mine if ObjectId.is_valid(i)]}}, {"name": 1})}
     return {
+        # Every workspace the caller belongs to; POST /org/switch changes the active one
+        "workspaces": [{"id": i, "name": n, "role": mine[i]} for i, n in names.items()],
         "id": m["org_id"], "name": org["name"] if org else "Workspace", "role": m["role"], "me": user.uid,
         # What the caller may do with jobs and candidates, so the UI can hide the rest (the API enforces it)
         "permissions": sorted(PERMISSIONS.get(m["role"], ())),
@@ -113,22 +131,73 @@ async def update_verification_settings(body: VerificationSettingsIn, user: AuthU
     m = await require_manager(user)
     settings = {"mode": body.mode, "threshold": body.threshold}
     await db.orgs.update_one({"_id": ObjectId(m["org_id"])}, {"$set": {"verification": settings}})
+    await audit.record(user, "workspace.verification_changed", m["org_id"], details=settings)
     return settings
 
 
 @router.patch("/org")
 async def rename_org(body: OrgUpdate, user: AuthUser = Depends(get_current_user)):
     m = await require_manager(user)
-    await db.orgs.update_one({"_id": ObjectId(m["org_id"])}, {"$set": {"name": body.name.strip()}})
-    await audit.record(user, "workspace.renamed", m["org_id"], details={"name": body.name.strip()})
-    return {"name": body.name.strip()}
+    await db.orgs.update_one({"_id": ObjectId(m["org_id"])}, {"$set": {"name": body.name}})
+    await audit.record(user, "workspace.renamed", m["org_id"], details={"name": body.name})
+    return {"name": body.name}
 
 
 @router.put("/org/blind-screening")
 async def set_blind_screening(body: BlindScreeningUpdate, user: AuthUser = Depends(get_current_user)):
     m = await require_manager(user)
     await db.orgs.update_one({"_id": ObjectId(m["org_id"])}, {"$set": {"blind_screening": body.enabled}})
+    await audit.record(user, "workspace.blind_changed", m["org_id"], details={"enabled": body.enabled})
     return {"blind_screening": body.enabled}
+
+
+@router.post("/org/switch")
+async def switch_org(body: SwitchOrg, user: AuthUser = Depends(get_current_user)):
+    """Work in another workspace the caller belongs to."""
+    reject_api_key(user)
+    if not await db.org_members.find_one({"org_id": body.org_id, "uid": user.uid}, {"_id": 1}):
+        raise HTTPException(404, "You're not a member of that workspace")
+    await db.users.update_one({"uid": user.uid}, {"$set": {"org_id": body.org_id}}, upsert=True)
+    return {"org_id": body.org_id}
+
+
+@router.post("/org/transfer")
+async def transfer_ownership(body: TransferOwnership, user: AuthUser = Depends(get_current_user)):
+    """The owner hands the workspace to another member and becomes an admin (who may then leave)."""
+    reject_api_key(user)
+    m = await membership(user)
+    # One transfer at a time: crossing ones could each demote the other's new owner. A crash frees it.
+    org, now, claim = {"_id": ObjectId(m["org_id"])}, datetime.utcnow(), secrets.token_hex(8)
+    if not (await db.orgs.update_one(
+            {**org, "$or": [{"transfer": None}, {"transfer.until": {"$lt": now}}]},
+            {"$set": {"transfer": {"id": claim, "until": now + timedelta(minutes=1)}}})).matched_count:
+        raise HTTPException(409, "The owner is being changed right now. Refresh and try again.")
+    try:
+        return await _transfer(m["org_id"], body, user)
+    finally:
+        await db.orgs.update_one({**org, "transfer.id": claim}, {"$unset": {"transfer": ""}})
+
+
+async def _transfer(org_id: str, body: TransferOwnership, user: AuthUser) -> dict:
+    m = await db.org_members.find_one({"org_id": org_id, "uid": user.uid}) or {}  # as it is now that nobody else can change it
+    if m.get("role") != "owner":
+        raise HTTPException(403, "Only the workspace owner can do this")
+    target = await db.org_members.find_one({"org_id": m["org_id"], "uid": body.uid})
+    if not target:
+        raise HTTPException(404, "Member not found")
+    if body.uid == user.uid:
+        raise HTTPException(400, "You already own this workspace")
+    # New owner first: stopping in between leaves two owners, never none. Conditional, so someone
+    # removed a moment ago isn't given the workspace
+    done = await db.org_members.update_one({"_id": target["_id"]}, {"$set": {"role": "owner"}})
+    if not done.matched_count:
+        raise HTTPException(404, "Member not found")
+    await db.org_members.update_one({"org_id": m["org_id"], "uid": user.uid}, {"$set": {"role": "admin", "former_owner": True}})
+    # No longer this person's personal workspace, and what it used today still counts for them
+    await db.orgs.update_one({"_id": ObjectId(m["org_id"]), "personal_owner_uid": user.uid}, {"$unset": {"personal_owner_uid": ""}})
+    await carry_usage(m["org_id"], user.uid)
+    await audit.record(user, "workspace.owner_changed", m["org_id"], target={"uid": body.uid}, details={"from_uid": user.uid})
+    return {"owner": body.uid}
 
 
 @router.patch("/org/members/{uid}")
@@ -155,7 +224,7 @@ async def remove_member(uid: str, user: AuthUser = Depends(get_current_user)):
     if not leaving and m["role"] not in ("owner", "admin"):
         raise HTTPException(403, "Only owners and admins can remove members")
     if target["role"] == "owner":
-        raise HTTPException(400, "The owner can't leave or be removed")
+        raise HTTPException(400, "The owner can't leave or be removed. Make someone else the owner first.")
     await drop_membership(m["org_id"], uid)
     await audit.record(user, "member.left" if leaving else "member.removed", m["org_id"], target={"uid": uid},
                        details={"role": target["role"]})
@@ -179,7 +248,7 @@ async def delete_org(body: ConfirmDelete, user: AuthUser = Depends(get_current_u
     if m["role"] != "owner":
         raise HTTPException(403, "Only the workspace owner can delete it")
     org = await db.orgs.find_one({"_id": ObjectId(m["org_id"])}, {"name": 1})
-    if not org or body.confirm.strip() != org["name"]:
+    if not org or not body.confirm.strip() or body.confirm.strip() != org["name"].strip():
         raise HTTPException(400, "Type the workspace name exactly to confirm")
     await begin_workspace_deletion(m["org_id"], user.uid)
     return await erase_workspace(m["org_id"])
@@ -209,15 +278,16 @@ async def create_invite(body: InviteCreate, user: AuthUser = Depends(get_current
     org = await db.orgs.find_one({"_id": ObjectId(m["org_id"])})
     now = datetime.utcnow()
     inviter = user.name or user.email or "A teammate"
+    token = secrets.token_urlsafe(24)
     invite = {
-        "org_id": m["org_id"], "email": email, "role": body.role, "token": secrets.token_urlsafe(24),
+        "org_id": m["org_id"], "email": email, "role": body.role, "token": hash_secret(token), "token_hashed": True,
         "status": "pending", "invited_by": user.uid, "invited_by_name": inviter,
         "created_at": now, "expires_at": now + INVITE_TTL,
     }
     if already_emailed:
         error = "An invitation email already went to this address today. Share the new link yourself."
     else:
-        error = await send_invite_email(email, org["name"] if org else "a workspace", join_url(invite["token"]),
+        error = await send_invite_email(email, org["name"] if org else "a workspace", join_url(token),
                                         org_id=m["org_id"], user=user)
         if error:  # nothing went out: free the address for a later try
             await db.invite_email_locks.delete_one({"_id": lock_id, "expires_at": lock_until})
@@ -225,7 +295,7 @@ async def create_invite(body: InviteCreate, user: AuthUser = Depends(get_current
     invite["_id"] = (await db.invites.insert_one(invite)).inserted_id
     await audit.record(user, "invite.created", m["org_id"], target={"invite_id": str(invite["_id"])},
                        details={"role": body.role, "email_sent": error is None})
-    return _invite_out(invite, True)
+    return _invite_out(invite, token)
 
 
 @router.delete("/org/invites/{invite_id}")
@@ -239,8 +309,12 @@ async def revoke_invite(invite_id: str, user: AuthUser = Depends(get_current_use
     return {"revoked": invite_id}
 
 
-async def _pending_invite(token: str) -> dict:
-    inv = await db.invites.find_one({"token": token})
+async def _pending_invite(token: str, user: AuthUser) -> dict:
+    await rate_limit(user.uid, "invite_code")
+    # Invites made before tokens were stored hashed keep working until they expire (14 days);
+    # a stored hash is never accepted as a token
+    inv = await db.invites.find_one({"$or": [{"token": hash_secret(token), "token_hashed": True},
+                                             {"token": token, "token_hashed": {"$ne": True}}]})
     if not inv or inv["status"] != "pending":
         raise HTTPException(404, "This invitation is no longer valid")
     if inv["expires_at"] < datetime.utcnow():
@@ -251,7 +325,7 @@ async def _pending_invite(token: str) -> dict:
 @router.get("/invites/{token}")
 async def preview_invite(token: str, user: AuthUser = Depends(get_current_user)):
     reject_api_key(user)
-    inv = await _pending_invite(token)
+    inv = await _pending_invite(token, user)
     org = await db.orgs.find_one({"_id": ObjectId(inv["org_id"])})
     return {"org_name": org["name"] if org else "Workspace", "email": inv["email"], "role": inv["role"],
             "invited_by": inv.get("invited_by_name"), "email_matches": user.email_verified and (user.email or "").lower() == inv["email"],
@@ -261,7 +335,7 @@ async def preview_invite(token: str, user: AuthUser = Depends(get_current_user))
 @router.post("/invites/{token}/accept")
 async def accept_invite(token: str, user: AuthUser = Depends(get_current_user)):
     reject_api_key(user)
-    inv = await _pending_invite(token)
+    inv = await _pending_invite(token, user)
     # The link alone isn't enough: it must be the invited person, with a verified address
     if (user.email or "").lower() != inv["email"]:
         raise HTTPException(403, f"This invitation is for {inv['email']}. Sign in with that email to accept it.")
@@ -306,7 +380,7 @@ async def create_api_key(body: ApiKeyCreate, user: AuthUser = Depends(get_curren
     # Keys spend quotas without the email check, so only verified people may create them
     require_verified_email(user)
     raw = new_api_key()
-    doc = {"org_id": m["org_id"], "name": body.name.strip(), "prefix": raw[:12], "key_hash": hash_secret(raw),
+    doc = {"org_id": m["org_id"], "name": body.name, "prefix": raw[:12], "key_hash": hash_secret(raw),
            "created_by": user.uid, "created_by_name": user.name or user.email, "created_at": datetime.utcnow(),
            "last_used_at": None, "revoked_at": None}
     doc["_id"] = (await db.api_keys.insert_one(doc)).inserted_id

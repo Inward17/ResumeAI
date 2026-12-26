@@ -11,6 +11,7 @@ from pydantic import AfterValidator, BaseModel, Field, StringConstraints
 from app.auth import AuthUser, get_current_user, require_job_action, visible_job
 from app.database import db
 from app.org import access, job_filter, reject_api_key, require_action
+from app.services.quota import rate_limit
 from app.services import audit
 from app.services.candidate_status import SHORTLISTED_STATUSES
 from app.services.job_deletion import remove_job
@@ -200,6 +201,7 @@ async def create_job(job: JobCreate, user: AuthUser = Depends(get_current_user))
     """Create a new job posting"""
     acc = await access(user)
     require_action(acc, "job.create")
+    await rate_limit(user.uid, "job_create")
     job_data = _sync_status(job.model_dump())
     _check_salary(job_data)
     job_data["owner_uid"] = user.uid
@@ -309,4 +311,6 @@ async def set_job_blind_screening(job_id: str, body: BlindUpdate, user: AuthUser
     """Owners and admins: turn blind screening on or off for this job, or (null) follow the workspace setting."""
     reject_api_key(user)
     await db.jobs.update_one({"_id": job["_id"]}, {"$set": {"blind_screening": body.blind_screening}})
+    await audit.record(user, "job.blind_changed", job["org_id"], target={"job_id": job_id},
+                       details={"enabled": body.blind_screening})  # null: follows the workspace
     return (await _with_candidate_counts([job_helper({**job, "blind_screening": body.blind_screening})]))[0]

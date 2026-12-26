@@ -36,6 +36,35 @@ NAME_KEYS = {"full_name", "candidate_name"}
 # Applications and candidates: what deciding and masking need
 CANDIDATE_FIELDS = {"candidate_id": 1, "parsed.personal_info": 1, "parsed.university": 1, "parsed.education": 1,
                     "github_username": 1, "linkedin_url": 1, "coding_profiles": 1, "portfolios": 1}
+# First names and surnames that are also everyday or technical words: hidden only as a name is written
+_ALSO_WORDS = {"will", "grace", "mark", "rose", "may", "june", "april", "august", "hope", "faith", "joy", "dawn", "art",
+               "bill", "rich", "frank", "jack", "sky", "summer", "amber", "ruby", "jade", "crystal", "dev", "case",
+               "young", "long", "short", "king", "cook", "baker", "carpenter", "miller", "page", "field", "banks", "best",
+               "price", "stone", "wood", "woods", "white", "black", "brown", "green", "gray", "grey", "day", "love", "power",
+               "powers", "bond", "chase", "drew", "hunter", "major", "max", "miles", "pat", "ray", "rob", "sandy", "sue",
+               "tag", "van", "ward", "wells", "west", "north", "java", "scala", "swift", "julia", "cobol"}
+# Every repeat below is bounded or can start only once, so no text makes masking slow
+_LINK = re.compile(r"(?i)(?:https?://|www\.)[^\s<>\"')\]]+|(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+# Schools however they are written, not only as the resume lists them
+_SCHOOL = re.compile(
+    r"\b(?:[A-Z][\w.&'’-]{0,40}\s{1,5}){1,5}(?:University|College|Institute|Polytechnic|Vidyalaya|Vishwavidyalaya)\b"
+    r"(?:\s+of(?:\s+(?:[A-Z][\w'-]*|and|&))+)?"
+    r"|\b(?:University|College|Institute)\s+of(?:\s+(?:[A-Z][\w'-]*|and|&))+"
+    r"|\b(?:IIT|NIT|IIIT|BITS)\b(?:[\s-]+[A-Z][a-z]+)?")
+# Family, age, gender, religion: who the person is, not what they can do
+_CHILD = r"(?:kid|child|son|daughter|boy|girl|twin|toddler|infant|baby)s?|children|babies"
+_PERSONAL = re.compile(
+    r"(?i)\b(?:(?:a|an|single|working|proud|new|devoted|busy|married)\s{1,5}){0,5}"
+    r"(?:mother|father|mom|mum|dad|parent|wife|husband)\s{1,5}(?:of|to)\s{1,5}(?:(?:an?|the|my|our|young|small|little|beautiful|lovely|twin|baby)\s{1,5}){0,5}"
+    r"(?:\d+|one|two|three|four|five|" + _CHILD + r")\b(?:\s+(?:and|an?|young|small|little|beautiful|lovely|\d+|one|two|three|" + _CHILD + r")\b)*"
+    r"|\b(?:un)?married\b|\b(?:maternity|paternity)\s+leave\b|\bpregnan(?:t|cy)\b"
+    r"|\b(?:gender|sex|marital status|religion|caste|nationality|date of birth|d\.?o\.?b\.?|age|father'?s name|mother'?s name|"
+    r"husband'?s name|spouse)\s*[:=-]\s*[^\n,;|]+"
+    r"|\b\d{2}[\s-]years?[\s-]old\b|\baged?\s+\d{2}\b")
+# First words of school names that say nothing alone
+_SCHOOL_WORDS = {"national", "indian", "international", "institute", "university", "college", "school", "department", "faculty",
+                 "government", "state", "central", "modern", "global", "technical", "north", "south", "east", "west", "northern",
+                 "southern", "eastern", "western", "saint", "royal", "open", "data", "design", "business", "army", "women"}
 _YEAR = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
 
 
@@ -54,6 +83,14 @@ def _alternation(terms: Iterable[str]) -> Optional[str]:
     return r"(?<!\w)(?:" + "|".join(re.escape(t) for t in terms) + r")(?!\w)" if terms else None
 
 
+def _phone(value) -> Optional[str]:
+    """A pattern for the number however it is spaced, with or without its country code."""
+    digits = re.sub(r"\D", "", str(value or ""))
+    if len(digits) < 7:
+        return None
+    return r"(?<!\d)(?:\+?\d{1,3}[\s().-]*)?" + r"[\s().-]*".join(digits[-10:]) + r"(?!\d)"
+
+
 def _compile(terms, flags=0):
     pattern = _alternation(terms)
     return re.compile(pattern, flags) if pattern else None
@@ -67,11 +104,12 @@ class Masker:
         Each upload can list other contact details: every one of them is hidden."""
         from app.utils.institutions import institution_from_education  # lazy: resume imports this module
         self.pseudonym = pseudonym(candidate_id)
-        names, others, self.schools = [], [], []
+        names, others, phones, self.schools = [], [], [], []
         for candidate in candidates:
             parsed = candidate.get("parsed") or {}
             info = parsed.get("personal_info") or {}
             names.append((info.get("full_name") or "").strip())
+            phones += [_phone(info.get("phone_number")), _phone(info.get("phone"))]
             email = (info.get("email") or "").strip()
             education = [e for e in parsed.get("education") or [] if isinstance(e, str)]
             schools = [u for u in parsed.get("university") or [] if isinstance(u, str)] + \
@@ -84,13 +122,26 @@ class Masker:
                        *handles, *schools]
         self._name = _compile(names, re.I)
         self._others = _compile([o for o in others if o], re.I)
-        # First/last names only as written (capitalised), so "Will" doesn't eat "will"
-        self._tokens = _compile([t for n in names for t in re.split(r"\s+", n) if t[:1].isupper()])
+        self._phones = re.compile("|".join(sorted({p for p in phones if p}))) if any(phones) else None
+        # First and last names in any case, unless they are ordinary words: "Will" must not eat "will"
+        tokens = {t for n in names for t in re.split(r"[\s.,]+", n) if len(t) >= 3}
+        self._tokens = _compile([t for t in tokens if t.lower() not in _ALSO_WORDS], re.I)
+        self._word_names = _compile([v for t in tokens if t.lower() in _ALSO_WORDS for v in (t.capitalize(), t.upper())])
+        # Joined, as in handles, files and domains: nehasharma, neha.sharma, neha_sharma
+        parts = [re.split(r"[\s.,]+", n) for n in names if len(n.split()) > 1]
+        self._joined = re.compile("|".join(r"[._-]?".join(map(re.escape, p)) for p in parts if len("".join(p)) >= 6) or r"(?!)", re.I)
+        # Short names of the schools: "DTU"
+        initials = {"".join(w[0] for w in re.findall(r"[A-Z]\w+", s)) for s in self.schools}
+        self._initials = _compile(i for i in initials if len(i) >= 3)
+        # and the word people use alone: "Harvard" for Harvard University
+        firsts = {w[0] for s in self.schools if (w := re.findall(r"[^\W\d_]+", s)) and len(w) > 1}
+        self._school_names = _compile(v for f in firsts if len(f) >= 4 and f.lower() not in _SCHOOL_WORDS for v in (f.capitalize(), f.upper()))
 
     def text(self, s: str) -> str:
         if self._name:
             s = self._name.sub(self.pseudonym, s)
-        for rx in (self._others, self._tokens):
+        s = _LINK.sub(HIDDEN, s)
+        for rx in (self._others, self._phones, self._joined, _SCHOOL, self._initials, self._school_names, self._tokens, self._word_names, _PERSONAL):
             if rx:
                 s = rx.sub(HIDDEN, s)
         return s
