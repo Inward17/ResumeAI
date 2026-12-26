@@ -83,8 +83,8 @@ def compute_skill_matches(
     Score table:
       10 — exact match in skills section
        8 — alias or near spelling in skills section (handles "ReactJS" vs "React")
-       7 — exact match in experience text
-       6 — exact match in project descriptions / names
+       7 — named in experience text (aliases included)
+       6 — named in project descriptions / names (aliases included)
        4 — near spelling anywhere in the resume
        0 — not found
 
@@ -139,14 +139,15 @@ def compute_skill_matches(
                             "match_location": "skills_section_fuzzy"})
             continue
 
-        # ── Priority 3: exact in experience ──────────────────────────────
-        if _names_skill(skill_lower, exp_text):
+        # ── Priority 3: named in experience, under any of its names ──────
+        names = {skill_lower, *_skill_aliases(skill_lower)}
+        if any(_names_skill(n, exp_text) for n in names):
             results.append({"skill": skill, "score": 7, "found": True,
                             "match_location": "experience"})
             continue
 
-        # ── Priority 4: exact in projects ─────────────────────────────────
-        if _names_skill(skill_lower, proj_text):
+        # ── Priority 4: named in projects ─────────────────────────────────
+        if any(_names_skill(n, proj_text) for n in names):
             results.append({"skill": skill, "score": 6, "found": True,
                             "match_location": "projects"})
             continue

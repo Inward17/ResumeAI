@@ -174,3 +174,35 @@ class TestTextWrappers:
 def test_an_empty_skill_name_matches_nothing():
     from app.services.resume_pipeline import _names_skill
     assert _names_skill("", "python") is False
+
+
+async def test_a_route_that_reads_its_own_body_keeps_its_limit(client):
+    """An endless upload is refused after the first bytes over the limit, not once all of it is in memory."""
+    sent = 0
+
+    async def endless():
+        nonlocal sent
+        for _ in range(200):
+            sent += 1
+            yield b"\\ud800" + b" " * 8192
+
+    response = await client.post("/api/client-errors", content=endless(), headers={"Content-Type": "application/json"})
+    assert response.status_code == 413 and sent < 10
+
+
+async def test_unsavable_text_in_a_pasted_letter(client, mock_db, owned_job_id):
+    await mock_db.applications.insert_one({"job_id": owned_job_id, "candidate_id": "c1"})
+    response = await client.post(f"/api/v1/jobs/{owned_job_id}/candidates/c1/cover-letter", content=b'{"text": "Hi \\ud800"}',
+                                 headers={"Content-Type": "application/json"})
+    assert response.status_code == 422
+
+
+def test_unevenly_spaced_school_is_still_masked():
+    masker = Masker("c1", {"parsed": {"education": ["B.Tech, Northfield  Institute of Technology, 2020"]}})
+    for school in ("Northfield  Institute of Technology", "Northfield Institute of\nTechnology"):
+        assert "Northfield" not in masker.redact(f"Studied at {school}.")
+
+
+def test_other_names_of_a_skill_count_in_experience_and_projects():
+    parsed = {"skills": "", "experience": ["Built services with Golang"], "projects": [{"name": "Shop", "description": "MySQL database"}]}
+    assert [(m["score"], m["match_location"]) for m in compute_skill_matches(["Go", "SQL"], parsed)] == [(7, "experience"), (6, "projects")]

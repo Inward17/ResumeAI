@@ -81,11 +81,12 @@ async def reject_unencodable_text(request: Request):
     """422 for JSON text with half a surrogate pair: neither MongoDB nor a JSON response can hold it.
 
     Pydantic lets it through because the body is parsed by json.loads. Only bodies that could contain
-    one (an escape, or its UTF-8 bytes) are checked.
+    one (an escape, or its UTF-8 bytes) are checked, and only those FastAPI has already read for the
+    route: one that reads its own body does so with its own size and rate limits, and checks the text itself.
     """
-    if "json" not in request.headers.get("content-type", ""):
+    body = getattr(request, "_body", None)  # Starlette's own cache of a body that has been read
+    if body is None or "json" not in request.headers.get("content-type", ""):
         return
-    body = await request.body()
     if b"\\ud" not in body.lower() and b"\xed" not in body:
         return
     try:

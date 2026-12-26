@@ -51,7 +51,8 @@ def is_revealed(app: dict) -> bool:
 
 def _alternation(terms: Iterable[str]) -> Optional[str]:
     terms = sorted({t.strip() for t in terms if isinstance(t, str) and len(t.strip()) >= 3}, key=len, reverse=True)
-    return r"(?<!\w)(?:" + "|".join(re.escape(t) for t in terms) + r")(?!\w)" if terms else None
+    # Any run of spaces or a line break between the words: resumes space names unevenly
+    return r"(?<!\w)(?:" + "|".join(r"\s+".join(map(re.escape, t.split())) for t in terms) + r")(?!\w)" if terms else None
 
 
 def _compile(terms, flags=0):
