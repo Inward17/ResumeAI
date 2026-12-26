@@ -30,6 +30,7 @@ const ACTIONS = {
   'job.deleted': 'Deleted job',
   'job.team_changed': 'Changed hiring team',
   'job.scorecard_updated': 'Edited scorecard template',
+  'job.rescored': 'Moved job to new scoring',
   'member.role_changed': 'Changed role',
   'member.removed': 'Removed member',
   'member.left': 'Left workspace',
@@ -44,6 +45,7 @@ const ACTIONS = {
   'slack.updated': 'Changed Slack settings',
   'slack.removed': 'Removed Slack',
   'workspace.renamed': 'Renamed workspace',
+  'scoring.updated': 'Changed scoring',
   'report.exported': 'Exported report',
   'audit.exported': 'Exported activity',
 };
@@ -65,6 +67,8 @@ const actorText = (a) => {
   return a.name || a.email || a.uid;
 };
 
+const weightsText = (set) => Object.entries(set || {}).map(([k, v]) => `${{ github: 'GitHub', linkedin: 'LinkedIn' }[k] || k} ${v}%`).join(', ');
+
 // One short line from the event's details; members and invites are looked up by the API
 const detailText = (e) => {
   const d = e.details || {};
@@ -75,6 +79,8 @@ const detailText = (e) => {
     case 'candidate.uploaded': return `${(d.task_ids || []).length} resume(s)`;
     case 'candidates.listed': return `${(d.candidate_ids || d.candidates || []).length} candidate(s)`;
     case 'job.updated': return (d.fields || []).join(', ');
+    case 'scoring.updated': case 'job.rescored': return `Role match: ${weightsText(d.to?.role_match)}. Credibility: ${weightsText(d.to?.credibility)}`;
+    case 'candidate.scored': return d.rescored ? 'Scores updated to the new weights; nothing was checked again' : '';
     case 'job.team_changed': return `${(d.team_uids || []).length} on the team`;
     case 'member.role_changed': return `${t.member}: ${ROLE_LABEL[d.from] || d.from} → ${ROLE_LABEL[d.to] || d.to}`;
     case 'member.removed': case 'member.left': return t.member;

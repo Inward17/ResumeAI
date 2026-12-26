@@ -166,7 +166,7 @@ def _pick(doc: dict, keys) -> dict:
 
 _APP_KEEP = ("_id", "job_id", "candidate_id", "status", "status_history", "application_date", "updated_at")
 _SCORE_KEEP = ("overall_score", "score_source", "jd_match_score", "skills_match_score", "experience_match_score",
-               "verification_bonus")
+               "verification_bonus", "weights")
 _EVAL_KEEP = ("_id", "job_id", "candidate_id", "total_score", "total_selected", "total_possible", "submitted_at")
 _CARD_KEEP = ("_id", "job_id", "candidate_id", "author_uid", "status", "recommendation", "submitted_at",
               "created_at", "updated_at")

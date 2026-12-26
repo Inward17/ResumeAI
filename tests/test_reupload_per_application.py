@@ -26,7 +26,7 @@ FIRST = _resume("Python, FastAPI", "jane.a@example.com", "jane-first")
 SECOND = _resume("Rust, Embedded C", "jane.b@example.com", "jane-second")
 
 
-async def _scoring(required_skills, preferred_skills, parsed, github_v2_data):
+async def _scoring(required_skills, preferred_skills, parsed, github_v2_data, weights=None):
     """Role match from the resume it is given: high for the Python resume, low otherwise."""
     return {"skill_scores": [], "jd_match_score": 9.0 if "Python" in parsed.get("skills", "") else 1.0}
 

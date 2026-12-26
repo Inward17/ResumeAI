@@ -49,6 +49,7 @@ async def run_unified_skill_scoring(
     parsed: Dict[str, Any],
     github_v2_data: Optional[Dict[str, Any]] = None,
     preferred_skills: Optional[List[str]] = None,
+    weights: Optional[Dict[str, float]] = None,
 ) -> Dict[str, Any]:
     """
     Run the full unified skill-evidence scoring pipeline.
@@ -77,6 +78,7 @@ async def run_unified_skill_scoring(
         parsed:           Parsed resume dict (from parser.py output).
         github_v2_data:   github_v2_data field from verification_data.githubData
                           (optional — pipeline degrades gracefully without it).
+        weights:          Section weights, when the job doesn't use the defaults.
 
     Returns:
         {
@@ -108,6 +110,10 @@ async def run_unified_skill_scoring(
             len(section_texts.get("github", "")),
         )
 
+        if weights and not any(text and weights.get(section) for section, text in section_texts.items()):
+            # Only GitHub counts, say, and there is no GitHub: that is unknown, not a 0
+            return {**_empty, "not_available": True}
+
         # ── Step 2: embed sections concurrently ────────────────────────────
         section_embeddings = await embed_sections(section_texts)
 
@@ -118,7 +124,7 @@ async def run_unified_skill_scoring(
             return _empty
 
         # ── Step 3: score each skill concurrently ──────────────────────────
-        skill_scores = await score_all_skills(all_skills, section_embeddings, section_texts)
+        skill_scores = await score_all_skills(all_skills, section_embeddings, section_texts, weights)
 
         # ── Step 4: aggregate ───────────────────────────────────────────────
         if not skill_scores:

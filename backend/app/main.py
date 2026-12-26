@@ -27,7 +27,7 @@ from app.database import STRICT_INDEXES, IndexSetupError, client, ensure_indexes
 from app.services import audit
 from app.services.task_queue import RESUME_WORKERS, task_queue
 from app import mcp_server, telemetry
-from app.routes import resume, unified_verification_routes, job_routes, interview_questions_routes, evaluation_routes, fact_checker_routes, auth_routes, org_routes, cover_letter_routes, project_review_routes, scorecard_routes, integration_routes, scheduling_routes, jd_routes, reports, retention_routes, activity_routes, onboarding_routes, client_error_routes, observability_routes
+from app.routes import resume, unified_verification_routes, job_routes, interview_questions_routes, evaluation_routes, fact_checker_routes, auth_routes, org_routes, cover_letter_routes, project_review_routes, scorecard_routes, integration_routes, scheduling_routes, jd_routes, reports, retention_routes, scoring_routes, activity_routes, onboarding_routes, client_error_routes, observability_routes
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger(__name__)
@@ -150,6 +150,7 @@ app.include_router(fact_checker_routes.router, prefix="/api", dependencies=authe
 app.include_router(org_routes.router, prefix="/api", dependencies=authenticated)
 app.include_router(activity_routes.router, prefix="/api", dependencies=authenticated)
 app.include_router(reports.router, prefix="/api", dependencies=authenticated)
+app.include_router(scoring_routes.router, prefix="/api", dependencies=authenticated)
 app.include_router(retention_routes.router, prefix="/api", dependencies=authenticated)
 app.include_router(onboarding_routes.router, prefix="/api", dependencies=authenticated)
 app.include_router(integration_routes.router, prefix="/api", dependencies=authenticated)
