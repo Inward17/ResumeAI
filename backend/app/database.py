@@ -131,10 +131,33 @@ _INDEXES = [
 ]
 
 
-async def ensure_indexes():
-    """Create indexes idempotently. Failures (e.g. legacy duplicates) are logged, not fatal."""
+# STRICT_INDEXES=true: refuse to start when a unique index can't be built (set it in production)
+STRICT_INDEXES = os.getenv("STRICT_INDEXES", "false").lower() == "true"
+
+
+class IndexSetupError(RuntimeError):
+    """A unique index could not be built, so duplicates could be stored."""
+
+
+async def ensure_indexes() -> list:
+    """Create indexes idempotently and return the unique ones that failed.
+
+    A plain index failing is a warning. A unique index failing (e.g. legacy duplicates)
+    means the app would run without that guarantee: logged as an error, and with
+    STRICT_INDEXES=true startup stops.
+    """
+    failed_unique = []
     for collection, keys, options in _INDEXES:
         try:
             await db[collection].create_index(keys, **options)
         except PyMongoError as exc:
-            logger.warning("Could not create index %s on %s: %s", keys, collection, exc)
+            if options.get("unique"):
+                name = options.get("name") or f"{collection}{keys}"
+                failed_unique.append(name)
+                logger.error("Could not create UNIQUE index %s on %s, duplicates are not prevented: %s",
+                             name, collection, exc)
+            else:
+                logger.warning("Could not create index %s on %s: %s", keys, collection, exc)
+    if failed_unique and STRICT_INDEXES:
+        raise IndexSetupError(f"Unique indexes missing: {', '.join(failed_unique)}")
+    return failed_unique
