@@ -23,6 +23,7 @@ from app.services import retention, upload_store
 from app.services.status_history import set_status
 from app.services import audit
 from app.services import app_resume
+from app.utils.work_dates import impossible_dates
 
 logger = logging.getLogger(__name__)
 
@@ -514,6 +515,8 @@ async def get_job_candidates(job_id: str, skip: int = 0, limit: int = 1000, afte
             "skills": _split_skills(parsed.get("skills")),
             "education": [e for e in parsed.get("education") or [] if isinstance(e, str)],
             "experience": [e for e in parsed.get("experience") or [] if isinstance(e, str)],
+            # Jobs that start in the future or end before they start: shown, and not counted in the scores
+            "date_problems": [p for e in parsed.get("experience") or [] for p in impossible_dates(e)],
             "github_url": f"https://github.com/{candidate['github_username']}" if candidate and candidate.get("github_username") else None,
             "linkedin_url": candidate.get("linkedin_url") if candidate else None,
             "filename": candidate.get("filename") if candidate else None,

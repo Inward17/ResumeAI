@@ -14,6 +14,9 @@ from datetime import datetime
 # Ensure backend app is importable
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "backend"))
 
+# With a developer's backend/.env, a missed mock would call the real AI services
+os.environ["GEMINI_API_KEY"] = os.environ["GROQ_API_KEY"] = ""
+
 # Point the real client at an unreachable address before any app module is
 # imported (load_dotenv() won't override these), so a db handle the patch
 # below misses fails fast instead of writing to a real database.
