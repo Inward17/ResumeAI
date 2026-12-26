@@ -145,6 +145,7 @@ class TestUploadValidation:
         assert content_matches_type("txt", "José".encode("cp1252"))
         assert content_matches_type("txt", "José".encode("utf-16"))
         assert not content_matches_type("txt", b"\x00\x01\x02binary")
+        assert not content_matches_type("txt", b"text then\x1b[0m") and content_matches_type("txt", b"a\tb\r\nc\x0c")
 
     async def test_missing_filename_is_400(self, mock_db, test_user):
         from app.routes.resume import upload_resumes

@@ -1,4 +1,5 @@
 """Cover letter attached to one application (job + candidate) from the candidate dossier."""
+import asyncio
 import json
 import os
 
@@ -47,7 +48,7 @@ async def _letter_from_request(request: Request) -> dict:
         content = await file.read(MAX_UPLOAD_MB * 1024 * 1024 + 1)
         if len(content) > MAX_UPLOAD_MB * 1024 * 1024:
             raise HTTPException(413, f"{name} is larger than {MAX_UPLOAD_MB} MB")
-        if not cl.content_matches_extension(ext, content):
+        if not await asyncio.to_thread(cl.content_matches_extension, ext, content):
             raise HTTPException(400, type_error(name, ext, content))
         # Read in memory: the upload never touches the disk
         try:

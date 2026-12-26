@@ -28,12 +28,14 @@ _MAGIC = {
     # Only .doc files that are really DOCX: nothing here reads the Word 97 format
     "doc": (b"PK\x03\x04",),
 }
+_CONTROL = re.compile(r"[\x00-\x08\x0e-\x1f]")
 _WORD_97 = b"\xD0\xCF\x11\xE0"
 
 SCANNED_PDF_MESSAGE = "This PDF looks scanned (images only). Upload a text PDF or DOCX."
 # Text a reader can't see: smaller than this (points), or with less contrast (WCAG ratio) against what is behind it
 TINY_TEXT_PT = 3.0
 MIN_CONTRAST = 1.3
+MIN_ALPHA = 25  # of 255: below this even black on white has less contrast than MIN_CONTRAST
 # Fewer letters/digits than this is noise (a stray dot or bullet), not worth a flag
 MIN_HIDDEN_CHARS = 3
 EXCERPT_CHARS = 200
@@ -80,7 +82,7 @@ def decode_text(content: bytes) -> str:
         except UnicodeDecodeError:
             text = content.decode("cp1252")
     # Binary data decodes as something too, but text has no control characters
-    if any(ord(c) < 32 and c not in "\t\n\r\f\v" for c in text):
+    if _CONTROL.search(text):
         raise ValueError("not a text file")
     return text
 
@@ -93,7 +95,10 @@ def type_error(name: str, ext: str, content: bytes) -> str:
 
 
 def content_matches_type(ext: str, content: bytes) -> bool:
-    """True if the bytes look like the file type its extension claims."""
+    """True if the bytes look like the file type its extension claims.
+
+    Reads a whole .txt file, so call it off the event loop (asyncio.to_thread).
+    """
     if ext == "txt":
         try:
             decode_text(content)
@@ -135,8 +140,8 @@ def _drawn(page):
 
     Looking at the picture covers every way to hide text at once: page-coloured, covered by a shape,
     clipped away, on a switched-off layer.
-    ponytail: a busy photo behind invisible text counts as contrast; draw the page without its text and
-    compare the two if that gets used.
+    ponytail: a busy photo behind page-coloured or covered text counts as contrast; draw the page without
+    its text and compare the two if that gets used. Transparent text is judged by its own opacity (_see_through).
     """
     scale = min(RENDER_SCALE, RENDER_MAX_PX / max(page.get_size()))
     bitmap = page.render(scale=scale, grayscale=True)
@@ -167,6 +172,17 @@ def _font_size(tp, i, matrix) -> float:
     return size
 
 
+def _see_through(tp, i, mode, rgba) -> bool:
+    """True when nothing of the character is painted: whatever is behind it is all a reader sees."""
+    paints = []
+    if mode not in (pdfium_c.FPDF_TEXTRENDERMODE_STROKE, pdfium_c.FPDF_TEXTRENDERMODE_STROKE_CLIP):
+        paints.append(pdfium_c.FPDFText_GetFillColor)
+    if mode in (pdfium_c.FPDF_TEXTRENDERMODE_STROKE, pdfium_c.FPDF_TEXTRENDERMODE_STROKE_CLIP,
+                pdfium_c.FPDF_TEXTRENDERMODE_FILL_STROKE, pdfium_c.FPDF_TEXTRENDERMODE_FILL_STROKE_CLIP):
+        paints.append(pdfium_c.FPDFText_GetStrokeColor)
+    return all(paint(tp, i, *rgba) and rgba[3].value < MIN_ALPHA for paint in paints)
+
+
 def _scan_pdf_page(page) -> tuple[str, str]:
     """(visible text, hidden text) of one page: judged per character."""
     images = [o.get_bounds() for o in page.get_objects(max_depth=1) if o.type == pdfium_c.FPDF_PAGEOBJ_IMAGE]
@@ -175,6 +191,7 @@ def _scan_pdf_page(page) -> tuple[str, str]:
     tp = page.get_textpage()
     visible, hidden, word = [], [], []
     matrix = pdfium_c.FS_MATRIX()
+    rgba = [ctypes.c_uint() for _ in range(4)]
 
     def end_word():
         # A thin stroke or full stop has less contrast than the rest of a pale word, so characters are
@@ -202,7 +219,7 @@ def _scan_pdf_page(page) -> tuple[str, str]:
                 # Invisible text over an image is a scan's OCR layer, which is the real content
                 end_word()
                 (visible if any(_inside(x, y, b) for b in images) else hidden).append(ch)
-            elif _font_size(tp, i, matrix) <= TINY_TEXT_PT or not _inside(x, y, crop):
+            elif _font_size(tp, i, matrix) <= TINY_TEXT_PT or not _inside(x, y, crop) or _see_through(tp, i, mode, rgba):
                 end_word()
                 hidden.append(ch)
             else:
@@ -350,14 +367,74 @@ def _box_fill(el):
     return None
 
 
-def _table_style_shaded(table, doc) -> bool:
-    """True when the table's style colours cells (which ones depends on banding, so the colour is unknown)."""
+def _number(parent, path: str, default: int) -> int:
+    """The w:val of the first element at ``path`` under ``parent``, as a number."""
+    el = parent.find("/".join(map(qn, path.split("/")))) if parent is not None else None
+    try:
+        return int(el.get(qn("w:val")))
+    except (AttributeError, TypeError, ValueError):
+        return default
+
+
+# w:tblLook flags: attribute, and its bit in the older w:val form
+_LOOK = {"firstRow": 0x20, "lastRow": 0x40, "firstColumn": 0x80, "lastColumn": 0x100, "noHBand": 0x200, "noVBand": 0x400}
+
+
+def _table_parts(cell, table, style_pr) -> list:
+    """The parts of a table style that apply to this cell, strongest first (ECMA-376 17.7.6)."""
     pr = table.find(qn("w:tblPr"))
-    style = pr.find(qn("w:tblStyle")) if pr is not None else None
-    if style is None:
-        return False
-    found = next((s for s in doc.styles.element.iter(qn("w:style")) if s.get(qn("w:styleId")) == style.get(qn("w:val"))), None)
-    return found is not None and any(_rgb(s.get(qn("w:fill"))) not in (None, WHITE) for s in found.iter(qn("w:shd")))
+    look = pr.find(qn("w:tblLook")) if pr is not None else None
+
+    def on(flag):
+        if look is None:
+            return False
+        if look.get(qn(f"w:{flag}")) is not None:
+            return look.get(qn(f"w:{flag}")) in ("1", "true", "on")
+        try:
+            return bool(int(look.get(qn("w:val")) or "0", 16) & _LOOK[flag])
+        except ValueError:
+            return False
+
+    rows = [r for r in table.iter(qn("w:tr")) if next(r.iterancestors(qn("w:tbl"))) is table]
+    tr = next(cell.iterancestors(qn("w:tr")))
+    cells = [c for c in tr.iter(qn("w:tc")) if next(c.iterancestors(qn("w:tr"))) is tr]
+    row, place = rows.index(tr), cells.index(cell)
+    column = _number(tr, "w:trPr/w:gridBefore", 0) + sum(_number(c, "w:tcPr/w:gridSpan", 1) for c in cells[:place])
+    first_row, last_row = on("firstRow") and row == 0, on("lastRow") and row == len(rows) - 1
+    first_col, last_col = on("firstColumn") and place == 0, on("lastColumn") and place == len(cells) - 1
+    parts = [name for name, here in (
+        ("nwCell", first_row and first_col), ("neCell", first_row and last_col),
+        ("swCell", last_row and first_col), ("seCell", last_row and last_col),
+        ("firstCol", first_col), ("lastCol", last_col), ("firstRow", first_row), ("lastRow", last_row)) if here]
+    if not on("noHBand") and not (first_row or last_row):
+        band = (row - on("firstRow")) // max(_number(style_pr, "w:tblStyleRowBandSize", 1), 1) % 2
+        parts.append(f"band{band + 1}Horz")
+    if not on("noVBand") and not (first_col or last_col):
+        band = (column - on("firstColumn")) // max(_number(style_pr, "w:tblStyleColBandSize", 1), 1) % 2
+        parts.append(f"band{band + 1}Vert")
+    return parts + ["wholeTable"]
+
+
+def _table_style_fill(cell, table, doc):
+    """What the table's style paints behind this cell: (r, g, b), "unknown", or None for nothing."""
+    pr = table.find(qn("w:tblPr"))
+    ref = pr.find(qn("w:tblStyle")) if pr is not None else None
+    by_id = {s.get(qn("w:styleId")): s for s in doc.styles.element.iter(qn("w:style"))} if ref is not None else {}
+    chain = []  # the style, then the ones it is based on
+    while ref is not None and (style := by_id.get(ref.get(qn("w:val")))) is not None and style not in chain:
+        chain.append(style)
+        ref = style.find(qn("w:basedOn"))
+    if not chain:
+        return None
+    style_pr = next((p for p in (s.find(qn("w:tblPr")) for s in chain) if p is not None), None)
+    for part in _table_parts(cell, table, style_pr):
+        for style in chain:
+            blocks = [b for b in style.iterchildren(qn("w:tblStylePr")) if b.get(qn("w:type")) == part]
+            for block in blocks + ([style] if part == "wholeTable" else []):
+                for props in (block.find(qn("w:pPr")), block.find(qn("w:tcPr"))):
+                    if props is not None and props.find(qn("w:shd")) is not None:
+                        return _shading(props)  # None: this part clears the ones under it
+    return None
 
 
 def _behind(run, para, doc):
@@ -375,11 +452,15 @@ def _behind(run, para, doc):
         if direct:
             return direct
         style = style.base_style
+    cell = None  # the cell whose table style still has a say
     for el in para._p.iterancestors():
         if el.tag == qn("w:tc"):
-            found = _shading(el.find(qn("w:tcPr")))
+            props = el.find(qn("w:tcPr"))
+            found = _shading(props)
+            # Shading set on the cell itself, even "none", replaces the style's
+            cell = el if props is None or props.find(qn("w:shd")) is None else None
         elif el.tag == qn("w:tbl"):
-            found = "unknown" if _table_style_shaded(el, doc) else None
+            found = _table_style_fill(cell, el, doc) if cell is not None else None
         else:
             found = _box_fill(el)
         if found:

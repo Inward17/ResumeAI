@@ -85,7 +85,7 @@ async def upload_resumes(
         await file.seek(0)
         if len(content) > max_bytes:
             raise HTTPException(413, f"{file.filename} is larger than {MAX_UPLOAD_MB} MB")
-        if not content_matches_type(ext, content):
+        if not await asyncio.to_thread(content_matches_type, ext, content):
             raise HTTPException(400, type_error(file.filename, ext, content))
 
     # The permission check loaded the job from the caller's workspace (and refused one being
