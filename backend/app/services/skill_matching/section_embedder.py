@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
@@ -24,6 +25,21 @@ logger = logging.getLogger(__name__)
 # ─────────────────────────────────────────────────────────────────────────────
 # Text extraction helpers
 # ─────────────────────────────────────────────────────────────────────────────
+
+# A line that ends with one of these goes on in the next one ("no experience with" / "Kubernetes")
+_UNFINISHED = re.compile(r"(?:,|\b(?:with|in|of|and|or|to|the|an?|for|on|at|by|from|using|used|learn|learning|no|not|never|without|experience))$",
+                         re.IGNORECASE)
+# A lowercase line goes on from the one before, unless it starts like a new point ("built the API")
+_CONTINUES = re.compile(r"(?!(?:[a-z]+ed|built|ran|led|wrote|made)\b)[a-z]")
+
+
+def _one_line(entry: str) -> str:
+    """The entry on one line, with " • " where a line break ended a statement."""
+    out = ""
+    for line in filter(None, (" ".join(raw.split()) for raw in entry.splitlines())):
+        out += (" " if _UNFINISHED.search(out) or _CONTINUES.match(line) else " • ") + line if out else line
+    return out
+
 
 def _skills_text(parsed: Dict[str, Any]) -> str:
     raw = parsed.get("skills", "") or ""
@@ -48,7 +64,7 @@ def _experience_text(parsed: Dict[str, Any]) -> str:
                     e.get("description", ""),
                 ]))
             )
-    return " ".join(parts)
+    return "\n".join(_one_line(p) for p in parts)  # one entry per line: evidence_scorer reads them apart
 
 
 def _projects_text(parsed: Dict[str, Any]) -> str:
@@ -68,7 +84,7 @@ def _projects_text(parsed: Dict[str, Any]) -> str:
                     techs,
                 ]))
             )
-    return " ".join(parts)
+    return "\n".join(_one_line(p) for p in parts)  # one entry per line: evidence_scorer reads them apart
 
 
 def _github_text(github_v2_data: Optional[Dict[str, Any]]) -> str:

@@ -101,6 +101,24 @@ SKILL_ALIASES: dict[str, str] = {
 }
 
 
+# Short forms that often mean something else in a resume (a CV heading, a PG diploma, TF-IDF, a nurse)
+_AMBIGUOUS = {"cv", "pg", "tf", "rn", "rs", "rb", "py"}
+
+
+# Short forms that are also ordinary words: only the capitals tell them apart (names of two letters always need them)
+_WORDS = {"rest"}
+
+
+class ExactCase(str):
+    """A term that counts only with this capitalisation: "REST" is an API style, "rest" is a word."""
+
+
+def other_names(canonical: str) -> list[str]:
+    """The other ways a resume may write *canonical*: "machine learning" gives "ML"."""
+    names = [alias for alias, name in SKILL_ALIASES.items() if name == canonical and alias not in _AMBIGUOUS]
+    return [ExactCase(n.upper()) if (len(n) <= 2 and n.isalpha()) or n in _WORDS else n for n in names]
+
+
 def normalize_skill(skill: str) -> str:
     """
     Return the canonical form of *skill*.

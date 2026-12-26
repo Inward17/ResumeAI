@@ -7,15 +7,20 @@ For each required skill, we:
   1. Normalise to canonical form  (GCP → google cloud platform)
   2. Build a skill-phrase embedding  ("candidate experienced with <skill>")
   3. Compute cosine similarity against every resume section embedding
-  4. Turn each section into evidence 0–1: 1.0 if the skill is written there,
-     otherwise the similarity rescaled from SIM_FLOOR..SIM_FULL
+  4. Turn each section into evidence 0–1: 1.0 if the skill is written there
+     (BARE_MENTION if it is only named, with nothing said about it; 0 if every mention
+     says the candidate doesn't have it), otherwise the similarity rescaled from
+     SIM_FLOOR..SIM_FULL
   5. Apply evidence-weighted scoring with a max-evidence bonus
 
 Score formula:
     weighted_sum = Σ(section_weight_i × evidence_i)
     max_bonus    = max(evidence_i) × MAX_BONUS_WEIGHT
     score        = clamp((weighted_sum + max_bonus) / max_possible, 0, 1) × 10
-    max_possible = weights of the sections this resume has + MAX_BONUS_WEIGHT
+    max_possible = weights of the sections counted + MAX_BONUS_WEIGHT
+
+GitHub and projects are extra evidence: they are counted only when that raises the score,
+so an unrelated repository or hobby project never costs a candidate anything.
 
 The max-bonus prevents a strong single signal (e.g. 0.90 GitHub similarity)
 from being diluted by zero values in weaker sections.
@@ -34,9 +39,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from itertools import combinations
 from typing import Any, Dict, List, Optional
 
-from .normalizer import normalize_skill
+from .normalizer import ExactCase, normalize_skill, other_names
 
 logger = logging.getLogger(__name__)
 
@@ -66,19 +72,103 @@ SIM_FULL: float = 0.75
 SKILLS_ONLY_CAP: float = 6.0
 _OTHER_EVIDENCE: float = 0.5
 
+# A skill named in an experience or project entry that says nothing else is worth no more
+# than one in the skills list. MIN_CONTEXT_WORDS: words besides the job's skills that count as saying something.
+BARE_MENTION: float = 0.4  # below _OTHER_EVIDENCE, so it doesn't lift SKILLS_ONLY_CAP
+MIN_CONTEXT_WORDS: int = 3
+# "Deployed Kubernetes clusters": with a word for doing something, one more word is enough
+_USE = re.compile(
+    r"\b(?:administer|architect|automat|configur|creat|deliver|deploy|design|develop|engineer|implement|integrat|launch|"
+    r"maintain|manag|migrat|monitor|operat|optimi[sz]|orchestrat|provision|refactor|releas|scal|ship|support|test|train|"
+    r"upgrad|us|work|writ)(?:ed|ing|ten)\b"
+    r"|\b(?:built|building|led|leading|ran|running|set\s+up|taught|teaching|wrote)\b", re.IGNORECASE)
+_NEED_CONTEXT = ("experience", "projects")
+
+# Sections that count only when they help
+_OPTIONAL_SECTIONS = ("github", "projects")
+
+# Where one statement ends and another starts ("no Kubernetes, but built Terraform modules")
+_CLAUSE_END = re.compile(
+    r"\n|[.!?;](?=\s|$)|\s[-–—|•]\s|\b(?:but|however|although|though|whereas)\b"
+    r"|,\s*(?=(?:strong|expert|proficient|skilled|experienced|built|used|worked|now)\b)", re.IGNORECASE)
+# "no experience with X", "interested in learning X": said before the skill, in the same statement
+_DENIED_BEFORE = re.compile(
+    r"\b(?:no|not(?!\s+(?:only|just|merely|simply)\b)|never|without|lack(?:s|ed|ing)?|zero|little|limited|haven['’]?t|hasn['’]?t|don['’]?t|didn['’]?t)\b"
+    r"(?:\s+[\w-]+){0,3}?\s+(?:experience|experienced|knowledge|exposure|expertise|familiar(?:ity)?|background|skills?|know|used?|"
+    r"using|worked|work|touched|learn(?:ed|t)?)\b"
+    r"|\binterest(?:ed)?\s+in\b"
+    r"|\b(?:want(?:s|ed|ing)?|keen|eager|willing|hop(?:e|es|ing)|plan(?:s|ning)?|look(?:s|ing)?(?:\s+forward)?|like|love|excited|"
+    r"aim(?:s|ing)?|yet)\s+to\s+(?:learn|study|explore|try|use|work|gain|get|pick|start)\w*"
+    r"|\b(?:currently|still|just|started|begun|beginning)\s+(?:to\s+)?(?:learn|study|explor)\w*", re.IGNORECASE)
+# "Kubernetes: none", "Kubernetes (no experience)": said right after it
+_DENIED_AFTER = re.compile(r"\s*[:(–—-]\s*(?:none|nil|never\s+used|not\s+(?:used|yet)|"
+                           r"no\s+(?:experience|exposure|knowledge))\b", re.IGNORECASE)
+
+
+# "Docker (no experience), ", "Docker: none, ": about the skill before it, not the one after
+_ABOUT_ANOTHER = re.compile(rf"(?<=[\w+#.])(?:\s*\([^()]*\)|{_DENIED_AFTER.pattern}\s*(?=[,;]))", re.IGNORECASE)
+# "Docker - no experience" is one statement, though " - " usually starts another
+_DASH_DENIAL = re.compile(r"\s+[-–—]\s+(?=(?:none|nil|never\s+used|not\s+(?:used|yet)|no\s+(?:experience|exposure|knowledge))\s*(?:[,;.]|$))",
+                          re.IGNORECASE)
+
+
+def _pattern(term: str) -> "re.Pattern[str]":
+    """The term as a whole word ("C++", "Node.js" and "Go" included)."""
+    # Short names like "Go" or "R" only count with the job's own capitalisation
+    return re.compile(rf"(?<![\w+#.]){re.escape(term)}(?![\w+#])", 0 if len(term) <= 2 or isinstance(term, ExactCase) else re.IGNORECASE)
+
 
 def _mentions(text: str, terms: List[str]) -> bool:
-    """True if any term appears as a whole word ("C++", "Node.js" and "Go" included)."""
-    for term in terms:
-        # Short names like "Go" or "R" only count with the job's own capitalisation
-        flags = 0 if len(term) <= 2 else re.IGNORECASE
-        if re.search(rf"(?<![\w+#.]){re.escape(term)}(?![\w+#])", text, flags):
-            return True
-    return False
+    """True if any term appears as a whole word."""
+    return any(_pattern(term).search(text) for term in terms)
+
+
+def _has_context(entry: str, skills: List[str]) -> bool:
+    """True if the entry says something besides naming the job's skills."""
+    for term in sorted(skills, key=len, reverse=True):
+        entry = _pattern(term).sub(" ", entry)
+    words = len(re.findall(r"[^\W\d_]{2,}", entry))
+    return words >= MIN_CONTEXT_WORDS or (words >= 2 and bool(_USE.search(entry)))
+
+
+def _mention_evidence(section: str, text: str, terms: List[str], job_skills: List[str]) -> Optional[float]:
+    """Evidence 0–1 from the skill being written in this section, or None if it isn't.
+
+    A mention that denies the skill or only wishes for it is worth 0.
+    ponytail: English phrases only; other languages count as a plain mention.
+    """
+    best = None
+    for entry in text.split("\n"):
+        for clause in _CLAUSE_END.split(_DASH_DENIAL.sub(": ", entry)):
+            for hit in (m for term in terms for m in _pattern(term).finditer(clause or "")):
+                if _DENIED_BEFORE.search(_ABOUT_ANOTHER.sub(" ", clause[:hit.start()])) or _DENIED_AFTER.match(clause[hit.end():]):
+                    value = 0.0
+                elif section in _NEED_CONTEXT and not _has_context(entry, job_skills):
+                    value = BARE_MENTION
+                else:
+                    value = 1.0
+                best = value if best is None else max(best, value)
+    return best
 
 
 def _evidence(sim: float) -> float:
     return min(max((sim - SIM_FLOOR) / (SIM_FULL - SIM_FLOOR), 0.0), 1.0)
+
+
+def _combine(evidence: Dict[str, float]) -> float:
+    """Weighted score 0–10 of these sections, leaving out optional ones that would lower it."""
+    def ratio(sections: List[str]) -> float:
+        if not sections:
+            return 0.0
+        weighted = sum(SECTION_WEIGHTS.get(s, 0.0) * evidence[s] for s in sections)
+        bonus = max(evidence[s] for s in sections) * MAX_BONUS_WEIGHT
+        # Over the sections counted: no GitHub or projects section must not cap the score
+        return (weighted + bonus) / (sum(SECTION_WEIGHTS.get(s, 0.0) for s in sections) + MAX_BONUS_WEIGHT)
+
+    always = [s for s in evidence if s not in _OPTIONAL_SECTIONS]
+    extra = [s for s in evidence if s in _OPTIONAL_SECTIONS]
+    options = [always + list(some) for n in range(len(extra) + 1) for some in combinations(extra, n)]
+    return round(min(max(ratio(o) for o in options), 1.0) * 10, 2)
 
 
 def _skill_phrase(canonical: str) -> str:
@@ -98,6 +188,7 @@ async def score_skill(
     skill: str,
     section_embeddings: Dict[str, List[float]],
     section_texts: Optional[Dict[str, str]] = None,
+    job_skills: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """
     Compute the evidence-weighted score (0–10) for a single *skill*.
@@ -105,6 +196,8 @@ async def score_skill(
     Args:
         skill:              Raw skill name from the job description.
         section_embeddings: Pre-computed embeddings keyed by section name.
+        section_texts:      The text of each section, one entry per line.
+        job_skills:         All skills of the job: naming those is not context for each other.
 
     Returns:
         {
@@ -151,19 +244,15 @@ async def score_skill(
         }
 
     # ── Evidence per section: literal mention, else calibrated similarity ──
-    terms = list(dict.fromkeys([skill.strip(), canonical]))
-    section_evidence = {
-        sec: 1.0 if _mentions((section_texts or {}).get(sec, ""), terms) else _evidence(sim)
-        for sec, sim in section_sims.items()
-    }
+    terms = list(dict.fromkeys([skill.strip(), canonical, *other_names(canonical)]))
+    known = [t for name in [skill, *(job_skills or [])]
+             for t in (name.strip(), normalize_skill(name), *other_names(normalize_skill(name))) if t]
+    section_evidence = {}
+    for sec, sim in section_sims.items():
+        written = _mention_evidence(sec, (section_texts or {}).get(sec, ""), terms, known)
+        section_evidence[sec] = _evidence(sim) if written is None else written
 
-    weighted_sum = sum(SECTION_WEIGHTS.get(sec, 0.0) * ev for sec, ev in section_evidence.items())
-    max_bonus = max(section_evidence.values()) * MAX_BONUS_WEIGHT
-
-    # ── Normalise to 0–10 over the sections this resume has ─────────────────
-    # (no GitHub or projects section must not cap the score)
-    score_max = sum(SECTION_WEIGHTS.get(sec, 0.0) for sec in section_evidence) + MAX_BONUS_WEIGHT
-    score = round(min((weighted_sum + max_bonus) / score_max, 1.0) * 10, 2)
+    score = _combine(section_evidence)
     if section_evidence.get("skills") == 1.0 and all(
         ev < _OTHER_EVIDENCE for sec, ev in section_evidence.items() if sec != "skills"
     ):
@@ -189,7 +278,7 @@ async def score_all_skills(
     embeddings.  Returns a list in the same order as *required_skills*.
     """
     results = await asyncio.gather(
-        *[score_skill(skill, section_embeddings, section_texts) for skill in required_skills],
+        *[score_skill(skill, section_embeddings, section_texts, required_skills) for skill in required_skills],
         return_exceptions=True,
     )
 
