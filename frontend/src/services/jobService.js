@@ -256,6 +256,8 @@ const transformCandidateFromAPI = (c) => ({
     hiddenText: c.hidden_text && Number(c.hidden_text.chars) > 0
         ? { chars: Number(c.hidden_text.chars), excerpt: String(c.hidden_text.excerpt || '') }
         : null,
+    // Work dates that can't be right, e.g. "2031 to 2035: starts in the future"
+    dateProblems: Array.isArray(c.date_problems) ? c.date_problems.map(String) : [],
     // Set when the hidden-text check couldn't run, so nothing was scored automatically
     scoreNote: c.score_note ? String(c.score_note) : null,
     codingProfiles: Array.isArray(c.coding_profiles) ? c.coding_profiles.map(transformCodingProfile) : [],
@@ -408,7 +410,8 @@ export const updateCandidateStatus = async (jobId, candidateId, status) => {
  */
 export const getInterviewQuestions = async (jobId, candidateId, regenerate = false) => {
     const response = await apiFetch(
-        `/api/jobs/${jobId}/candidates/${candidateId}/interview-questions${regenerate ? '?regenerate=true' : ''}`
+        `/api/jobs/${jobId}/candidates/${candidateId}/interview-questions${regenerate ? '?regenerate=true' : ''}`,
+        { timeout: 150_000 }, // the AI writes them during this request
     );
     if (!response.ok) {
         const err = await response.json().catch(() => ({}));

@@ -75,6 +75,7 @@ export const ScheduleDialog = ({ open, onOpenChange, job, candidate, onDone }) =
   const [busy, setBusy] = useState(null);
   const [error, setError] = useState(null);
   const [done, setDone] = useState(null); // {kind: 'booked'|'link', ...}
+  const [existing, setExisting] = useState([]); // this candidate's other interviews for the job
   const { copy, copied } = useCopy();
   const set = (patch) => { setForm((f) => ({ ...f, ...patch })); setResult(null); setPicked([]); };
 
@@ -85,7 +86,10 @@ export const ScheduleDialog = ({ open, onOpenChange, job, candidate, onDone }) =
       setTeam(t);
       setForm((f) => ({ ...f, uids: f.uids.length ? f.uids : [t.me] }));
     }).catch((e) => setError(e.message));
-  }, [open]);
+    setExisting([]);
+    // Only a hint, so a failure here doesn't get in the way of booking
+    listInterviews({ jobId: job.id }).then((d) => setExisting(d.interviews.filter((i) => i.candidateId === candidate.id))).catch(() => {});
+  }, [open, job?.id, candidate?.id]);
 
   const me = team?.members.find((m) => m.uid === team.me);
   const common = () => ({
@@ -187,6 +191,13 @@ export const ScheduleDialog = ({ open, onOpenChange, job, candidate, onDone }) =
               <p className="flex items-start gap-2 rounded-md border border-warning/30 bg-warning-soft p-3 text-sm text-warning">
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
                 <span>Connect your calendar in <Link to="/settings?tab=integrations" className="underline">Settings → Integrations</Link> to book interviews. You can still check free times.</span>
+              </p>
+            )}
+            {existing.length > 0 && (
+              <p className="flex items-start gap-2 rounded-md border border-warning/30 bg-warning-soft p-3 text-sm text-warning">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>This candidate already has {existing.map((i) => (i.status === 'scheduled'
+                  ? `an interview on ${formatWhen(i.start, form.tz)}` : 'an open scheduling link')).join(' and ')} for this job.</span>
               </p>
             )}
             <form onSubmit={find} className="space-y-4">
@@ -355,7 +366,7 @@ export const UpcomingInterviews = ({ jobId, refreshKey }) => {
   }, [jobId, mine]);
   useEffect(() => { load(); }, [load, refreshKey]);
 
-  const update = (iv) => setItems((list) => list.map((x) => (x.id === iv.id ? iv : x)));
+  const update = (iv) => setItems((list) => list.map((x) => (x.id === iv.id ? { ...iv, notes: x.notes } : x)));
 
   return (
     <Card className="mb-6">
@@ -366,7 +377,10 @@ export const UpcomingInterviews = ({ jobId, refreshKey }) => {
           </label>
         )} />
       {error ? (
-        <p className="p-5 text-sm text-danger" role="alert">Couldn't load interviews: {error}</p>
+        <p className="p-5 text-sm text-danger" role="alert">
+          Couldn&apos;t load interviews. {error}{' '}
+          <button type="button" className="font-medium underline" onClick={load}>Try again</button>
+        </p>
       ) : !items ? (
         <div className="p-5"><Skeleton className="h-12" /></div>
       ) : items.length === 0 ? (
@@ -389,6 +403,11 @@ export const UpcomingInterviews = ({ jobId, refreshKey }) => {
                       <>{formatWhen(iv.start, tz)} · {iv.durationMinutes} min</>
                     )}
                   </p>
+                  {(iv.notes || []).length > 0 && (
+                    <p className="mt-0.5 flex items-start gap-1.5 text-xs text-warning">
+                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" /> {iv.notes.join(' ')} Cancel it if it shouldn't go ahead.
+                    </p>
+                  )}
                   <p className="mt-0.5 truncate text-xs text-ink-3">With {iv.interviewers.map((i) => i.name || i.email).join(', ')}</p>
                 </div>
                 <div className="flex shrink-0 flex-wrap gap-2">

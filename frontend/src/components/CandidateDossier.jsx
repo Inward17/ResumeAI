@@ -473,6 +473,16 @@ const CandidateDossier = ({ candidate, job, prefs = DEFAULT_PREFERENCES, compact
       {/* Right: evidence */}
       <div className={cn('border-t border-line bg-subtle/40', compact ? 'space-y-6 p-4' : 'space-y-7 p-5 md:border-l md:border-t-0 md:p-6')}>
         {candidate.hiddenText && <HiddenTextWarning hidden={candidate.hiddenText} />}
+        {candidate.dateProblems?.length > 0 && (
+          <section className="rounded-lg bg-warning-soft px-3 py-2.5 text-sm text-warning ring-1 ring-inset ring-warning/25">
+            <h3 className="flex items-start gap-2 font-semibold">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              Work dates that can’t be right
+            </h3>
+            <ul className="mt-1 text-xs leading-relaxed">{candidate.dateProblems.map((p, i) => <li key={i}>{p}</li>)}</ul>
+            <p className="mt-1 text-xs leading-relaxed">These entries don’t count in the role match. It may be a typing mistake: ask the candidate.</p>
+          </section>
+        )}
         {candidate.scoreNote && (
           <p className="flex items-start gap-2 rounded-lg bg-warning-soft px-3 py-2.5 text-sm text-warning ring-1 ring-inset ring-warning/25">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />

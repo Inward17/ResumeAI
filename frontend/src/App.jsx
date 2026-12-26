@@ -9,6 +9,7 @@ import ConfigMissing from "./components/ConfigMissing";
 import Home from "./components/Home";
 import NotFound from "./components/NotFound";
 import Sidebar from "./components/Sidebar";
+import ErrorBoundary from "./components/ErrorBoundary";
 import ProductTour from "./components/ProductTour";
 import TopNavbar from "./components/TopNavbar";
 import VerifyEmailBanner from "./components/auth/VerifyEmailBanner";
@@ -87,9 +88,12 @@ function AppLayout() {
         {/* relative: absolutely positioned children (sr-only captions) stay inside this scroller instead of growing the page */}
         <main id="main" ref={mainRef} className="relative flex-1 overflow-y-auto">
           <div key={pathname} className="h-full animate-fade-in">
-            <Suspense fallback={<PageSkeleton />}>
-              <Outlet />
-            </Suspense>
+            {/* One page failing (often its file, offline or after a release) leaves the menu usable; the key above resets it */}
+            <ErrorBoundary inPage>
+              <Suspense fallback={<PageSkeleton />}>
+                <Outlet />
+              </Suspense>
+            </ErrorBoundary>
           </div>
         </main>
       </div>

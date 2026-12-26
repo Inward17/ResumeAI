@@ -110,8 +110,8 @@ const Interviews = () => {
     const previous = entries.find((e) => e.candidate.id === candidateId && e.job.id === jobId)?.candidate.status;
     update(status);
     try {
-      await updateCandidateStatus(jobId, candidateId, status);
-      toast({ title: `Moved to ${status}` });
+      const r = await updateCandidateStatus(jobId, candidateId, status);
+      toast({ title: `Moved to ${status}`, description: r.interview_still_booked ? 'Their interview is still booked. Cancel it on the Interviews page.' : undefined });
     } catch (err) {
       update(previous);
       toast({ title: 'Could not update status', description: err.message, variant: 'destructive' });

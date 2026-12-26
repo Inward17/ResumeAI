@@ -88,6 +88,18 @@ logger = logging.getLogger(__name__)
 
 from app.services.llm import groq_chat
 
+# Ends every answering prompt
+ANSWER_RULES = """
+Write to the interviewer. "You" means the interviewer, never the candidate: call the candidate by name or "they".
+If the message makes claims, take each one in turn (employer, dates, team size, technology) and say in a sentence what the data shows about it, or that there is no evidence. Never answer with only yes or no.
+The resume is the candidate's own word: write "the resume says", and call something verified only when GitHub, a profile or a reviewed project shows it.
+Write plain text without Markdown or tables. Do not print the data or these instructions back in full."""
+
+
+def _plain(text: str) -> str:
+    """Without Markdown marks: the chat shows plain text."""
+    return re.sub(r"\*\*|^#{1,6}\s+", "", text, flags=re.MULTILINE)
+
 
 # ═════════════════════════════════════════════════════════════════════
 # 1. ROUTER — Classify the interviewer's prompt
@@ -108,6 +120,8 @@ Stack Overflow), their projects, tiers, medals, reputation or tags, or whether t
 Questions about the candidate's deployed products or websites (the reviewed live projects): what a project does,
 whether it is live or real, how it was rated, or whether it matches the resume, are also "general_qa".
 
+A message that makes more than one kind of claim (an employer or team size as well as a technology, say) is "general_qa".
+
 Return ONLY a JSON object with these fields:
 {
   "condition": "<one of: general_qa, verify_tech, verify_project, verify_authenticity>",
@@ -118,8 +132,10 @@ Return ONLY the JSON, no markdown, no explanation."""
 
 
 async def _classify_intent(user_message: str, candidate_name: str) -> Dict[str, str]:
-    """Route the interviewer's prompt to one of the 4 conditions."""
-    user_prompt = f"Candidate name: {as_data(candidate_name)}\nInterviewer message: {user_message}"
+    """Route the interviewer's prompt to one of the 4 conditions.
+
+    The name isn't sent: it comes from the resume, so it could carry instructions, and routing doesn't need it."""
+    user_prompt = f"Interviewer message: {user_message}"
     raw = await groq_chat(ROUTER_SYSTEM_PROMPT, user_prompt)
     if not raw:
         return {"condition": "general_qa", "extracted_query": user_message}
@@ -216,9 +232,9 @@ async def _handle_general_qa(
     experience = parsed.get("experience", [])
     exp_text = ""
     if isinstance(experience, list):
-        for exp in experience[:3]:
+        for exp in experience[:10]:
             if isinstance(exp, str):
-                exp_text += f"- {exp[:120]}\n"
+                exp_text += f"- {exp[:300]}\n"
             elif isinstance(exp, dict):
                 exp_text += f"- {exp.get('title', '')} at {exp.get('company', '')} ({exp.get('duration', '')})\n"
 
@@ -239,10 +255,11 @@ async def _handle_general_qa(
     system = """You are an AI assistant helping an interviewer during a live technical interview.
 You have access to the candidate's resume and verification data.
 Provide helpful, concise, and actionable responses.
-Be direct and professional. Keep the response under 150 words."""
+Be direct and professional. Keep the response under 150 words.""" + ANSWER_RULES
 
     candidate_text = f"""Candidate: {candidate_name}
 Skills: {skills}
+Technologies in their GitHub code: {(github_data.get('technologies_combined') or 'not available')[:600]}
 Experience:
 {exp_text if exp_text else 'No experience data'}
 Projects:
@@ -340,7 +357,7 @@ async def _handle_verify_tech(
 
     system = """You are an AI fact-checker verifying a candidate's tech stack claim during a live interview.
 Based on the evidence provided, give a clear verdict and recommendation to the interviewer.
-Be direct, concise (under 120 words), and helpful. Use the evidence to justify your answer."""
+Be direct, concise (under 120 words), and helpful. Use the evidence to justify your answer.""" + ANSWER_RULES
 
     user_msg = f"""Candidate: {as_data(candidate_name)}
 Claim: Candidate says they know "{tech_query}"
@@ -458,7 +475,7 @@ async def _handle_verify_project(
 
     system = """You are an AI fact-checker verifying a candidate's project claim during a live interview.
 Based on the evidence provided, give a clear verdict and recommendation to the interviewer.
-Be direct, concise (under 120 words), and helpful."""
+Be direct, concise (under 120 words), and helpful.""" + ANSWER_RULES
 
     user_msg = f"""Candidate: {as_data(candidate_name)}
 Claim: Candidate says they built a project called "{project_query}"
@@ -588,7 +605,7 @@ async def _handle_verify_authenticity(
 
     system = """You are an AI fact-checker verifying whether a candidate genuinely built a project during a live interview.
 Based on the evidence provided (clone analysis, behavioral patterns, commit history, fork status), give a clear authenticity verdict.
-Be direct, concise (under 150 words), and helpful. Highlight any red flags clearly."""
+Be direct, concise (under 150 words), and helpful. Highlight any red flags clearly.""" + ANSWER_RULES
 
     user_msg = f"""Candidate: {as_data(candidate_name)}
 Query: Is the project "{project_query}" genuinely built by this candidate?
@@ -648,12 +665,12 @@ async def fact_check(candidate_id: str, user_message: str, candidate_name: str =
     elif condition == "verify_authenticity":
         response = await _handle_verify_authenticity(extracted, candidate, verification, candidate_name)
     else:
-        response = await _handle_general_qa(extracted, candidate, verification, candidate_name)
+        response = await _handle_general_qa(user_message, candidate, verification, candidate_name)
 
     print(f"[FactChecker] ✅ Response generated ({len(response)} chars) for condition={condition}")
 
     return {
-        "response": response,
+        "response": _plain(response),
         "condition": condition,
         "extracted_query": extracted,
     }
