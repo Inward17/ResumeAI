@@ -30,7 +30,7 @@ ATTACHED = "cover_letter_attached"
 UNPAIRED = "cover_letter_unpaired"
 UNPAIRED_MESSAGE = "Cover letter without a matching resume. Attach it from the candidate's dossier."
 
-AI_DOWN = "Analysis unavailable: the AI service is down."
+AI_DOWN = "Analysis unavailable: the AI service is down or at its usage limit."
 AI_BAD_ANSWER = "Analysis unavailable: the AI returned an answer that couldn't be read."
 
 

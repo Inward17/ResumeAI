@@ -33,6 +33,12 @@ class TestSignalFusion:
         assert auth.confidenceLevel == "LOW"  # fewer than 3 signals
         assert auth.cloneRiskProbability == 0.5
 
+    def test_skipped_comparisons_do_not_raise_the_score(self):
+        rest = dict(ResumeConsistency=0.5, RepositoryAuthenticity=0.5, BehavioralAuthenticity=0.5, OSSContribution=0.5)
+        auth, flags = fuse_signals(SignalScores(**rest), {"codeSimilarityMax": None, "readmeSimilarityMax": None})
+        assert auth.score100 == 50.0 and auth.cloneRiskProbability is None
+        assert flags == []
+
     def test_values_are_clamped(self):
         auth, _ = fuse_signals(SignalScores(ResumeConsistency=2.0, CodeOriginality=-1.0, OSSContribution=1.0))
         assert 0 <= auth.probability <= 1 and auth.cloneRiskProbability == 1.0
@@ -110,10 +116,11 @@ class TestReadmeSimilarity:
         assert out["readmeVerdict"] == "COPIED" and out["readmeMatchedRepo"] == "o/theirs"
         assert out["readmeOriginality"] < 0.1
 
-    async def test_skips_are_original(self):
+    async def test_nothing_compared_is_not_available(self):
         short = _Client({"mine": "tiny"}, [])
         out = await rs.analyse_readme_similarity([{"owner": "me", "name": "mine"}], short)
-        assert out["readmeVerdict"] == "ORIGINAL" and out["repoDetails"][0]["skipped"]
+        assert out["readmeVerdict"] == "UNKNOWN" and out["repoDetails"][0]["skipped"]
+        assert out["readmeOriginality"] is None and out["readmeSimilarityMax"] is None
         alone = _Client({"mine": LONG}, [{"owner": "me", "name": "mine", "full_name": "me/mine"}])
         out = await rs.analyse_readme_similarity([{"owner": "me", "name": "mine", "full_name": "me/mine"}], alone)
         assert out["repoDetails"][0]["reason"] == "No external repos found for comparison"
@@ -140,3 +147,35 @@ async def test_worker_refuses_to_start_without_database():
         with pytest.raises(SystemExit):
             await worker.main()
     start.assert_not_called()
+
+
+class _CodeClient:
+    """One Python file per repo; the similar repo's tree is ``ref_tree``."""
+    def __init__(self, ref_tree=None, rate_limited=False):
+        self.ref_tree, self.rate_limited = ref_tree or [], rate_limited
+
+    async def get_repo_info(self, owner, name):
+        return None
+
+    async def get_repo_tree(self, owner, name, branch="HEAD"):
+        return [{"type": "blob", "path": "app.py", "size": 500}] if name == "mine" else self.ref_tree
+
+    async def get_file_content(self, owner, name, path):
+        return "value = compute(total)\n" * 30
+
+    async def search_similar_repos(self, query, limit=5):
+        return [{"owner": "o", "name": "theirs", "full_name": "o/theirs"}]
+
+
+@pytest.mark.parametrize("client,compared", [
+    (_CodeClient(rate_limited=True), False),
+    (_CodeClient(ref_tree=[]), False),  # the similar repo couldn't be read
+    (_CodeClient(ref_tree=[{"type": "blob", "path": "main.go", "size": 500}]), True),  # different layout
+    (_CodeClient(ref_tree=[{"type": "blob", "path": "app.py", "size": 500}]), True),
+])
+async def test_code_originality_only_when_something_was_compared(client, compared):
+    from app.services.github_services_v2.analysis import code_similarity as cs
+    with patch.object(cs, "_embed_chunks", new=AsyncMock(return_value=np.stack([_unit(1, 0)]))):
+        out = await cs.analyse_code_similarity([{"owner": "me", "name": "mine"}], client)
+    assert (out["codeOriginality"] is not None) is compared
+    assert (out["codeVerdict"] == "UNKNOWN") is not compared

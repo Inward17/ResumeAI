@@ -43,7 +43,34 @@
     </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Instrument+Serif:ital@0;1&family=Playfair+Display:ital,wght@0,400..700;1,400..700&display=swap" rel="stylesheet" />
+    <!-- Added by script so a slow font server never holds up the page; system fonts show until it answers -->
+    <script>
+      (function () {
+        var fonts = document.createElement('link');
+        fonts.rel = 'stylesheet';
+        fonts.href = 'https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Instrument+Serif:ital@0;1&family=Playfair+Display:ital,wght@0,400..700;1,400..700&display=swap';
+        document.head.appendChild(fonts);
+      })();
+    </script>
+    <!-- The app's own error screen needs the app's files; this one shows when those don't arrive -->
+    <style>
+      #boot-error { font: 16px/1.5 system-ui, sans-serif; max-width: 28rem; margin: 20vh auto 0; padding: 0 1.5rem; }
+      #root:not(:empty) + #boot-error { display: none; }
+      .dark #boot-error { color: #f1ede4; }
+    </style>
+    <script>
+      (function () {
+        function show() {
+          var box = document.getElementById('boot-error');
+          if (box) box.hidden = false;
+        }
+        window.addEventListener('error', function (e) {
+          // A file of ours that didn't load, or an error while the app was starting
+          if (e.target === window || e.target.tagName === 'SCRIPT') show();
+        }, true);
+        setTimeout(show, 20000); // a file that never arrives gives no error
+      })();
+    </script>
     <!-- Apply the saved theme before first paint (no light flash in dark mode); see src/lib/theme.js -->
     <script>
       try {
@@ -62,6 +89,11 @@
       The app needs JavaScript. Read the <a href="%BASE_URL%privacy/">Privacy notice</a> or the <a href="%BASE_URL%terms/">Terms</a>.</p>
     </noscript>
     <div id="root"></div>
+    <div id="boot-error" role="alert" data-nosnippet hidden>
+      <h1 style="font-size: 1.25rem; font-weight: 600">This page couldn't load</h1>
+      <p>Part of HireCert didn't arrive. Check your connection, then reload. Your saved work is not affected.</p>
+      <p><a href="" style="text-decoration: underline">Reload page</a></p>
+    </div>
     <script type="module" src="/src/main.jsx"></script>
   </body>
 </html>

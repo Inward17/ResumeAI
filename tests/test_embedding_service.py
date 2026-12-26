@@ -166,3 +166,61 @@ def test_api_imports_without_ml_packages():
     env = {**os.environ, "EMBEDDING_SERVICE_URL": URL}
     r = subprocess.run([sys.executable, "-c", code], cwd=backend, env=env, capture_output=True, text=True, timeout=120)
     assert r.returncode == 0 and r.stdout.strip().endswith("ok"), r.stderr[-2000:]
+
+
+async def test_model_loads_in_the_background_at_startup(monkeypatch):
+    """The app's startup loads the local model, without waiting for it."""
+    import threading
+    from unittest.mock import AsyncMock
+    from app import main
+
+    monkeypatch.setattr(es, "EMBEDDING_SERVICE_URL", "")
+    release, loaded = threading.Event(), threading.Event()
+
+    def slow_load(texts):
+        release.wait(10)
+        loaded.set()
+        return [[0.0] * es.DIMENSIONS]
+
+    with patch.object(es, "_embed", side_effect=slow_load), \
+         patch.object(main, "ping_database", AsyncMock(return_value=False)), \
+         patch.object(main.telemetry, "setup"), patch.object(main.telemetry, "shutdown"), \
+         patch.object(main.task_queue, "start"), patch.object(main.task_queue, "stop", AsyncMock()), \
+         patch.object(main.retention, "start", return_value=None), patch.object(main, "client"), \
+         patch.object(main.mcp_server.mcp, "_session_manager") as manager:
+        manager.run.return_value.__aenter__ = AsyncMock()
+        manager.run.return_value.__aexit__ = AsyncMock(return_value=False)
+        async with main.lifespan(main.app):
+            assert not loaded.is_set()  # serving while the model still loads
+            release.set()
+            assert loaded.wait(10)
+
+
+def _warm_up_and_wait():
+    import threading
+    es.warm_up()
+    for t in threading.enumerate():
+        if t.name == "embedding-warm-up":
+            t.join(10)
+
+
+def test_warm_up_skipped_with_a_remote_service(remote):
+    with patch.object(es, "_embed") as embed:
+        _warm_up_and_wait()
+    embed.assert_not_called()
+
+
+def test_warm_up_failure_is_only_logged(monkeypatch, caplog):
+    monkeypatch.setattr(es, "EMBEDDING_SERVICE_URL", "")
+    with patch.object(es, "_get_model", side_effect=es.EmbeddingUnavailable("no model")):
+        _warm_up_and_wait()
+    assert "loads on first use" in caplog.text
+
+
+def test_local_model_uses_one_thread_per_call(monkeypatch):
+    """ONNX Runtime's default pool busy-waits on every core between short calls."""
+    fastembed = pytest.importorskip("fastembed")
+    monkeypatch.setattr(es, "_embedding_model", None)
+    with patch.object(fastembed, "TextEmbedding") as model:
+        es._get_model()
+    assert model.call_args.kwargs["threads"] == 1

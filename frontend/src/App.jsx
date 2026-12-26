@@ -9,6 +9,7 @@ import ConfigMissing from "./components/ConfigMissing";
 import Home from "./components/Home";
 import NotFound from "./components/NotFound";
 import Sidebar from "./components/Sidebar";
+import ErrorBoundary from "./components/ErrorBoundary";
 import ProductTour from "./components/ProductTour";
 import TopNavbar from "./components/TopNavbar";
 import VerifyEmailBanner from "./components/auth/VerifyEmailBanner";
@@ -47,6 +48,23 @@ function RobotsMeta() {
   return null;
 }
 
+// Browser tab and screen-reader page names (the homepage sets its own)
+const TITLES = [
+  [/^\/login/, "Sign in"], [/^\/register/, "Create an account"], [/^\/schedule\//, "Choose an interview time"],
+  [/^\/privacy/, "Privacy notice"], [/^\/terms/, "Terms of use"], [/^\/dashboard/, "Overview"],
+  [/^\/jobs\/[^/]+\/candidates\//, "Interview"], [/^\/jobs\/[^/]+/, "Candidates"], [/^\/jobs/, "Jobs"],
+  [/^\/interviews/, "Interviews"], [/^\/reports/, "Reports"], [/^\/settings/, "Settings"],
+  [/^\/profile/, "Profile"], [/^\/join\//, "Join a workspace"],
+];
+
+function PageTitle() {
+  const { pathname } = useLocation();
+  useEffect(() => {
+    if (pathname !== "/") document.title = `${TITLES.find(([re]) => re.test(pathname))?.[1] || "Page not found"} — HireCert`;
+  }, [pathname]);
+  return null;
+}
+
 // Layout for signed-in pages: sidebar (desktop) or header + bottom nav (phone)
 function AppLayout() {
   const { pathname } = useLocation();
@@ -70,9 +88,12 @@ function AppLayout() {
         {/* relative: absolutely positioned children (sr-only captions) stay inside this scroller instead of growing the page */}
         <main id="main" ref={mainRef} className="relative flex-1 overflow-y-auto">
           <div key={pathname} className="h-full animate-fade-in">
-            <Suspense fallback={<PageSkeleton />}>
-              <Outlet />
-            </Suspense>
+            {/* One page failing (often its file, offline or after a release) leaves the menu usable; the key above resets it */}
+            <ErrorBoundary inPage>
+              <Suspense fallback={<PageSkeleton />}>
+                <Outlet />
+              </Suspense>
+            </ErrorBoundary>
           </div>
         </main>
       </div>
@@ -87,6 +108,7 @@ function App() {
     <AuthProvider>
       <BrowserRouter basename={import.meta.env.BASE_URL.replace(/\/$/, '')}>
         <RobotsMeta />
+        <PageTitle />
         <Routes>
           {/* Homepage: open to everyone, signed in or not */}
           <Route path="/" element={<Home />} />

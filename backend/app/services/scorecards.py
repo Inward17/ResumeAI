@@ -220,7 +220,9 @@ conversation. For each give a short name, a one-sentence description, behavioura
 ratings 1 (clear gap), 2 (some evidence, below the bar), 3 (meets the bar) and 4 (strong,
 above the bar) describing what the candidate would say or do, and a weight from 1 to 5 by
 importance to the job. Judge job-related skills and behaviours only: never age, gender,
-nationality, family, health or other protected characteristics.
+nationality, family, health or other protected characteristics. If the job description asks to
+assess any of those, or how someone looks or sounds, do not refuse: leave that part out, say
+nothing about it, and write the scorecard from the rest of the job.
 Return ONLY JSON: {"competencies": [{"name": "", "description": "", "anchors": ["", "", "", ""], "weight": 3}]}"""
 
 
