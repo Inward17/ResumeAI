@@ -211,8 +211,8 @@ const QAPage = () => {
 
   const handleReject = async () => {
     try {
-      await updateCandidateStatus(jobId, candidateId, 'Rejected');
-      toast({ title: 'Candidate rejected', description: candidate?.name });
+      const r = await updateCandidateStatus(jobId, candidateId, 'Rejected');
+      toast({ title: 'Candidate rejected', description: r.interview_still_booked ? 'Their next interview is still booked. Cancel it on the Interviews page.' : candidate?.name });
       leave();
     } catch (err) {
       toast({ title: 'Could not reject candidate', description: err.message, variant: 'destructive' });

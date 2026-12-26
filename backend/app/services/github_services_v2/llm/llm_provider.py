@@ -120,7 +120,7 @@ async def _call_llm(user_message: str) -> Optional[Dict[str, Any]]:
     """Try Gemini first, then Groq.  Return parsed JSON dict or None."""
     calls = (lambda: gemini_generate([{"text": _SYSTEM_PROMPT + "\n\n" + user_message}], LLM_TEMPERATURE,
                                      timeout=LLM_TIMEOUT_SECONDS),
-             lambda: groq_chat(_SYSTEM_PROMPT, user_message, LLM_TEMPERATURE, json_mode=True,
+             lambda: groq_chat(_SYSTEM_PROMPT, user_message, LLM_TEMPERATURE, json_mode=True, fallback=False,
                                timeout=LLM_TIMEOUT_SECONDS))
     for call in calls:
         try:

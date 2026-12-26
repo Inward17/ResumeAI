@@ -32,6 +32,7 @@ from app.services import audit, scoring
 from app.services import app_resume
 from urllib.parse import urlparse
 from app.utils.institutions import institution_from_education
+from app.utils.work_dates import without_impossible_jobs
 
 logger = logging.getLogger(__name__)
 
@@ -811,7 +812,7 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
         f"source={'verified' if match_score else 'unverified'}"
     )
 
-    parsed_resume = candidate_doc.get("parsed", {})
+    parsed_resume = without_impossible_jobs(candidate_doc.get("parsed") or {})  # for every way of scoring below
     required_skills = job_doc.get("required_skills", [])
     preferred_skills = job_doc.get("preferred_skills", [])
 

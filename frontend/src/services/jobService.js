@@ -256,6 +256,8 @@ const transformCandidateFromAPI = (c) => ({
     hiddenText: c.hidden_text && Number(c.hidden_text.chars) > 0
         ? { chars: Number(c.hidden_text.chars), excerpt: String(c.hidden_text.excerpt || '') }
         : null,
+    // Work dates that can't be right, e.g. "2031 to 2035: starts in the future"
+    dateProblems: Array.isArray(c.date_problems) ? c.date_problems.map(String) : [],
     // Set when the hidden-text check couldn't run, so nothing was scored automatically
     scoreNote: c.score_note ? String(c.score_note) : null,
     codingProfiles: Array.isArray(c.coding_profiles) ? c.coding_profiles.map(transformCodingProfile) : [],
@@ -349,6 +351,8 @@ const UPLOAD_BATCH_SIZE = 10;
 export const uploadResumes = async (jobId, files, onProgress) => {
     const list = Array.from(files);
     const saved = [];
+    const skipped = [];
+    let sent = 0;
     for (let i = 0; i < list.length; i += UPLOAD_BATCH_SIZE) {
         const formData = new FormData();
         list.slice(i, i + UPLOAD_BATCH_SIZE).forEach(f => formData.append('files', f));
@@ -358,13 +362,20 @@ export const uploadResumes = async (jobId, files, onProgress) => {
         });
         if (!response.ok) {
             const err = await response.json().catch(() => ({}));
-            throw new Error(errorDetail(err.detail) || `Upload failed after ${saved.length} of ${list.length} files`);
+            const reason = errorDetail(err.detail) || `Upload failed after ${saved.length} of ${list.length} files`;
+            // A batch where no file could be used: the other batches still go
+            if (![400, 413].includes(response.status) || list.length <= UPLOAD_BATCH_SIZE) throw new Error(reason);
+            skipped.push(...list.slice(i, i + UPLOAD_BATCH_SIZE).map((f) => ({ filename: f.name, reason })));
+            sent += Math.min(UPLOAD_BATCH_SIZE, list.length - i);
+            continue;
         }
         const data = await response.json();
         saved.push(...(data.saved || []));
-        if (onProgress) onProgress(saved.length, list.length);
+        skipped.push(...(data.skipped || []));
+        sent += Math.min(UPLOAD_BATCH_SIZE, list.length - i);
+        if (onProgress) onProgress(sent, list.length);
     }
-    return { status: 'accepted', saved };
+    return { status: 'accepted', saved, skipped };
 };
 
 /** Resume processing progress (GET /api/v1/jobs/:id/tasks) */
@@ -408,7 +419,8 @@ export const updateCandidateStatus = async (jobId, candidateId, status) => {
  */
 export const getInterviewQuestions = async (jobId, candidateId, regenerate = false) => {
     const response = await apiFetch(
-        `/api/jobs/${jobId}/candidates/${candidateId}/interview-questions${regenerate ? '?regenerate=true' : ''}`
+        `/api/jobs/${jobId}/candidates/${candidateId}/interview-questions${regenerate ? '?regenerate=true' : ''}`,
+        { timeout: 150_000 }, // the AI writes them during this request
     );
     if (!response.ok) {
         const err = await response.json().catch(() => ({}));

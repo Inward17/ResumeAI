@@ -130,10 +130,21 @@ class TestUploadValidation:
         ("bad.txt", b"\xff\xfe\x00binary"),
     ])
     async def test_content_must_match_extension(self, client, mock_db, owned_job_id, name, content):
-        files = [("files", ("good.pdf", PDF, "application/pdf")), ("files", (name, content, "application/octet-stream"))]
-        resp = await client.post(f"/api/v1/jobs/{owned_job_id}/upload", files=files)
+        bad = ("files", (name, content, "application/octet-stream"))
+        resp = await client.post(f"/api/v1/jobs/{owned_job_id}/upload", files=[bad])
         assert resp.status_code == 400 and name in resp.json()["detail"]
         assert await mock_db.tasks.count_documents({}) == 0
+        # With a good file: that one is uploaded and charged, the bad one reported
+        resp = await client.post(f"/api/v1/jobs/{owned_job_id}/upload", files=[("files", ("good.pdf", PDF, "application/pdf")), bad])
+        assert resp.status_code == 200 and [s["filename"] for s in resp.json()["saved"]] == ["good.pdf"]
+        assert [s["filename"] for s in resp.json()["skipped"]] == [name] and "not a valid" in resp.json()["skipped"][0]["reason"]
+        assert (await mock_db.usage_quotas.find_one({"kind": "resume_upload"}))["count"] == 1
+
+    async def test_closed_job_takes_no_resumes(self, client, mock_db, owned_job_id):
+        await mock_db.jobs.update_one({}, {"$set": {"status": "Closed", "is_active": False}})
+        resp = await client.post(f"/api/v1/jobs/{owned_job_id}/upload", files=_pdfs(1))
+        assert resp.status_code == 409 and "closed" in resp.json()["detail"]
+        assert await mock_db.usage_quotas.count_documents({}) == 0
 
     def test_content_matches_type(self):
         from app.utils.file_utils import content_matches_type
@@ -147,7 +158,7 @@ class TestUploadValidation:
         from app.routes.resume import upload_resumes
         job_id = await create_owned_job(mock_db)
         with pytest.raises(HTTPException) as exc:
-            await upload_resumes(job_id, [UploadFile(BytesIO(PDF), filename=None)], test_user)
+            await upload_resumes(job_id, [UploadFile(BytesIO(PDF), filename=None)], test_user, {"org_id": "o"})
         assert exc.value.status_code == 400
 
     async def test_size_enforced_when_size_unknown(self, mock_db, test_user):
@@ -156,7 +167,7 @@ class TestUploadValidation:
         big = UploadFile(BytesIO(PDF + b"x" * 1024 * 1024), filename="big.pdf", size=None)
         with patch("app.routes.resume.MAX_UPLOAD_MB", 1):
             with pytest.raises(HTTPException) as exc:
-                await upload_resumes(job_id, [big], test_user)
+                await upload_resumes(job_id, [big], test_user, {"org_id": "o"})
         assert exc.value.status_code == 413
         assert await mock_db.tasks.count_documents({}) == 0
 

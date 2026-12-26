@@ -92,6 +92,7 @@ Interview questions (`GET /api/jobs/{job}/candidates/{candidate}/interview-quest
 | `file_cleanup` | Resume file a removal couldn't delete | absolute `path`, `attempts`, `last_try` |
 | `calendar_tombstones` | Calendar event left behind by a removed candidate's cancelled interview; or one a booking created but couldn't record or delete (with `interview_id` and `reason`), retried by the task dispatcher's sweep (due items by `next_try_at`, failures back off up to 6 hours): kept if the interview is scheduled with that event, deleted otherwise | `org_id`, `organizer_uid`, `provider`, `provider_account`, `provider_event_id`, `start`/`end`, `interview_id`, `reason`, `attempts`, `next_try_at` |
 | `audit_events` | Recorded action (append-only, best-effort: written after the change, a failed write is logged, not raised; TTL `AUDIT_RETENTION_DAYS`, default 730) | `org_id`, `at`, `actor` (user / api_key with `key_prefix` / system / ai, with role and name, no email), `action`, `target` (job_id, candidate_id, uid, invite_id...), `details` (ids and names only, never resume text or email addresses; uploads list `task_ids`), `request_id` |
+| `interviewer_locks` | One per interviewer, held while a time is checked and booked, so two bookings can't take the same slot | `_id` (uid), `token`, `until` |
 | `interviews` | Scheduled or proposed interview | `org_id`, `job_id`, `candidate_id`, `interviewer_uids`, `organizer_uid`, `provider`, `start`/`end` (UTC), `status` (proposed/booking/scheduled/cancelled), `provider_event_id`, `join_url`, `token_hash` + `offered_slots` + `token_expires_at`, `history` |
 
 Indexes for every hot query are created at startup (`database.ensure_indexes`).
@@ -138,7 +139,7 @@ Indexes for every hot query are created at startup (`database.ensure_indexes`).
 | `app/services/blind.py` | Blind screening: masks identity in API responses until a person reveals it |
 | `app/services/coding_profiles/`, `app/services/portfolios/` | Competitive-programming profiles; portfolio and community profiles (evidence only, never scored) |
 | `app/services/verifier.py`, `app/services/search.py` | Web verification of education and employment (DuckDuckGo, Firecrawl fallback) |
-| `app/services/embedding_service.py` | all-MiniLM-L6-v2 embeddings for skill matching: local FastEmbed, or an OpenAI-compatible service when `EMBEDDING_SERVICE_URL` is set |
+| `app/services/embedding_service.py` | all-MiniLM-L6-v2 embeddings for skill matching: local FastEmbed, or an OpenAI-compatible service when `EMBEDDING_SERVICE_URL` is set. `remote_embed` sends any model's texts to that service (BGE-large and CodeBERT when the ML packages aren't installed) |
 
 ## Frontend layout
 

@@ -4,9 +4,9 @@ Job Routes - CRUD operations for job postings
 import asyncio
 import logging
 from datetime import datetime
-from typing import List, Literal, Optional
+from typing import Annotated, List, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field, StringConstraints
 
 from app.auth import AuthUser, get_current_user, require_job_action, visible_job
 from app.database import db
@@ -22,34 +22,52 @@ JobStatus = Literal["Active", "Draft", "Closed"]
 router = APIRouter(prefix="/jobs", tags=["jobs"])
 
 
+def _clean_skills(skills: List[str]) -> List[str]:
+    """Without blanks and repeats (in any letter case): a blank skill matches every resume."""
+    seen = {}
+    for s in skills:
+        if s:
+            seen.setdefault(s.lower(), s)
+    return list(seen.values())
+
+
+Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+# Sent with every jobs list and to the AI, so it can't be endless
+Description = Annotated[str, StringConstraints(max_length=20000)]
+Short = Annotated[str, StringConstraints(max_length=200)]
+Skills = Annotated[List[Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)]],
+                   Field(max_length=100), AfterValidator(_clean_skills)]
+SALARY_ORDER = "The minimum salary is higher than the maximum"
+
+
 # Pydantic models
 class JobCreate(BaseModel):
-    job_title: str
-    job_description: str
-    required_skills: List[str]
-    preferred_skills: Optional[List[str]] = []
-    experience_level: Optional[str] = None
-    employment_type: Optional[str] = None
-    location: Optional[str] = None
+    job_title: Title
+    job_description: Description
+    required_skills: Skills
+    preferred_skills: Optional[Skills] = []
+    experience_level: Optional[Short] = None
+    employment_type: Optional[Short] = None
+    location: Optional[Short] = None
     is_active: bool = True
     # "Draft" jobs used to be saved as active (is_active was the only field)
     status: Optional[JobStatus] = None
-    department: Optional[str] = None
+    department: Optional[Short] = None
     salary_min: Optional[int] = Field(default=None, ge=0)
     salary_max: Optional[int] = Field(default=None, ge=0)
 
 
 class JobUpdate(BaseModel):
-    job_title: Optional[str] = None
-    job_description: Optional[str] = None
-    required_skills: Optional[List[str]] = None
-    preferred_skills: Optional[List[str]] = None
-    experience_level: Optional[str] = None
-    employment_type: Optional[str] = None
-    location: Optional[str] = None
+    job_title: Optional[Title] = None
+    job_description: Optional[Description] = None
+    required_skills: Optional[Skills] = None
+    preferred_skills: Optional[Skills] = None
+    experience_level: Optional[Short] = None
+    employment_type: Optional[Short] = None
+    location: Optional[Short] = None
     is_active: Optional[bool] = None
     status: Optional[JobStatus] = None
-    department: Optional[str] = None
+    department: Optional[Short] = None
     salary_min: Optional[int] = Field(default=None, ge=0)
     salary_max: Optional[int] = Field(default=None, ge=0)
 
@@ -162,6 +180,11 @@ async def get_job(job_id: str, user: AuthUser = Depends(get_current_user)):
     return (await _with_candidate_counts([job_helper(job)]))[0]
 
 
+def _check_salary(job: dict) -> None:
+    if job.get("salary_min") is not None and job.get("salary_max") is not None and job["salary_min"] > job["salary_max"]:
+        raise HTTPException(400, SALARY_ORDER)
+
+
 async def _jd_embedding(jd_text: str) -> list:
     """The job description's embedding; 503 when the embedding model can't be reached."""
     from app.services.embedding_service import EmbeddingUnavailable, generate_embedding
@@ -178,6 +201,7 @@ async def create_job(job: JobCreate, user: AuthUser = Depends(get_current_user))
     acc = await access(user)
     require_action(acc, "job.create")
     job_data = _sync_status(job.model_dump())
+    _check_salary(job_data)
     job_data["owner_uid"] = user.uid
     job_data["org_id"] = acc["org_id"]
     job_data["team_uids"] = []
@@ -215,6 +239,8 @@ async def update_job(job_id: str, job: JobUpdate, existing_job: dict = Depends(r
         if update_data.get(key) is None:
             update_data.pop(key, None)
     update_data = _sync_status(update_data)
+    if {"salary_min", "salary_max"} & update_data.keys():
+        _check_salary({**existing_job, **update_data})
 
     # Candidates are scored against the embedding, so keep it in step with the text
     # (the frontend sends every field, so compare values rather than keys)
