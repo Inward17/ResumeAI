@@ -99,3 +99,21 @@ async def test_empty_gemini_answer_is_unavailable(monkeypatch):
     async with httpx.AsyncClient(transport=transport) as client:
         with pytest.raises(llm.AIServiceUnavailable):
             await llm.gemini_generate([{"text": "hi"}], client=client)
+
+
+async def test_ai_calls_do_not_reload_the_certificate_store(monkeypatch):
+    """Loading it blocks the event loop for ~150 ms, so it happens once at import, not per call."""
+    import ssl
+    monkeypatch.setenv("GROQ_API_KEY", "gq-test-placeholder")
+    monkeypatch.setenv("GEMINI_API_KEY", "gm-test-placeholder")
+    groq = httpx.Response(200, json={"choices": [{"message": {"content": "hi"}}]})
+    gemini = httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": "hi"}]}}]})
+    with patch.object(ssl, "create_default_context", side_effect=AssertionError("certificates loaded again")), \
+         patch.object(httpx.AsyncClient, "post", AsyncMock(side_effect=[groq, gemini])):
+        assert await llm.groq_chat("sys", "user") == "hi"
+        assert await llm.gemini_generate([{"text": "x"}]) == "hi"
+
+
+def test_shared_ssl_context_still_verifies_certificates():
+    import ssl
+    assert llm._SSL_CONTEXT.verify_mode == ssl.CERT_REQUIRED and llm._SSL_CONTEXT.check_hostname

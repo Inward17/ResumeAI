@@ -59,7 +59,10 @@ def _get_model():
                 except ImportError as e:
                     raise EmbeddingUnavailable(
                         "No embedding model: set EMBEDDING_SERVICE_URL or install the ML packages") from e
-                _embedding_model = TextEmbedding(model_name=EMBEDDING_MODEL)
+                # One thread per call: ONNX Runtime's default pool (one thread per core) busy-waits
+                # between short calls and keeps every core busy. Calls still run in parallel,
+                # each in its own worker thread.
+                _embedding_model = TextEmbedding(model_name=EMBEDDING_MODEL, threads=1)
     return _embedding_model
 
 
