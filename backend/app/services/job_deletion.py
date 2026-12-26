@@ -3,6 +3,7 @@ Deleting a job: its pipeline, files and the candidates who are in no other job.
 
 The cleanup is recorded in job_cleanups first, so an interrupted deletion can be finished by running it again.
 """
+import asyncio
 import secrets
 from datetime import datetime
 from fastapi import HTTPException
@@ -13,6 +14,9 @@ from app.org import reject_api_key
 from app.services import audit, erasure, scheduling
 from app.services.candidate_removal import purge_unused_candidate
 from app.services.resume_pipeline import delete_task_files
+
+
+PURGE_CONCURRENCY = 10  # candidates purged at the same time
 
 
 async def remove_job(job: dict, job_id: str, user: AuthUser) -> int:
@@ -69,10 +73,19 @@ async def finish_job_cleanup(job_id: str) -> int:
     await erase_job_data({"_id": job_id})
     # People in no other job: their resume, verification data and files go too (same purge as
     # removing a candidate), so nothing is left that no job, removal or retention can reach.
-    # ponytail: a few queries per candidate; batch them if jobs get very large.
-    purged = 0
-    for candidate_id in cleanup.get("candidate_ids") or []:
-        purged += (await purge_unused_candidate(candidate_id, cleanup.get("org_id"), True))[0]
+    # A few queries per candidate, some candidates at a time.
+    slots = asyncio.Semaphore(PURGE_CONCURRENCY)
+
+    async def purge(candidate_id: str) -> int:
+        async with slots:
+            return (await purge_unused_candidate(candidate_id, cleanup.get("org_id"), True))[0]
+
+    # All of them settle first, so nothing is still being deleted when a failure is reported and retried
+    results = await asyncio.gather(*(purge(c) for c in cleanup.get("candidate_ids") or []), return_exceptions=True)
+    for r in results:
+        if isinstance(r, BaseException):
+            raise r
+    purged = sum(results)
     await db.job_cleanups.delete_many({"job_id": job_id})
     return purged
 
