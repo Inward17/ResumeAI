@@ -17,9 +17,15 @@ _COMMITS_TO_READ = 10
 
 
 def _words(name) -> list:
-    """Lower-case words of a name without accents and initials."""
+    """Lower-case words of a name without accents and initials.
+
+    Only scripts with capitals have initials: in Chinese or Korean one character is a whole name part.
+    """
     plain = "".join(c for c in unicodedata.normalize("NFKD", str(name or "")) if not unicodedata.combining(c))
-    return [w for w in re.findall(r"[^\W\d_]+", plain.lower()) if len(w) > 1]
+    # Back to whole Korean syllables; vowel signs (category M) belong to the word they are in
+    plain = unicodedata.normalize("NFC", plain).lower()
+    words = "".join(c if unicodedata.category(c)[0] in "LM" else " " for c in plain).split()
+    return [w for w in words if len(w) > 1 or w.upper() == w]
 
 
 def same_name(a, b) -> bool:

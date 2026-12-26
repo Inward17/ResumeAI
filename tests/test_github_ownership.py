@@ -106,3 +106,12 @@ async def test_a_request_that_works_on_retry_is_not_a_failure(monkeypatch):
             lambda r: httpx.Response(next(answers), json={"name": "x"})))
         await client.get_user("someone")
         assert client.failure == failure
+
+
+@pytest.mark.parametrize("a, b, same", [
+    ("王 小明", "李 小明", False), ("王 伟", "王 伟", True), ("김 민준", "김 민준", True), ("김 민준", "박 민준", False),
+    ("राम वर्मा", "राम वर्मा", True), ("राम वर्मा", "श्याम वर्मा", False),
+    ("Asha R. Verma", "Asha Verma", True), ("А. Иванов", "Б. Иванов", True),  # only initials differ: as before
+])
+def test_names_in_other_scripts(a, b, same):
+    assert ownership.same_name(a, b) is same
