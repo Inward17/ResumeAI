@@ -122,7 +122,12 @@ const JobPostings = () => {
   // Errors propagate so the form can show them
   const handleSave = async (formData) => {
     if (editingJob) {
-      await updateJob(editingJob.id, formData);
+      try {
+        await updateJob(editingJob.id, { ...formData, version: editingJob.version });
+      } catch (err) {
+        if (err.conflict) fetchJobs(); // the form keeps what was typed; opening the job again shows the other edit
+        throw err;
+      }
       toast({ title: 'Job updated', description: `"${formData.title}" was saved.` });
     } else {
       await createJob(formData);
@@ -143,7 +148,8 @@ const JobPostings = () => {
       setJobs((prev) => prev.map((j) => (j.id === job.id ? { ...j, ...updated } : j)));
       toast({ title: status === 'Closed' ? 'Job closed' : 'Job reopened', description: job.title });
     } catch (err) {
-      toast({ title: 'Could not update job', description: err.message, variant: 'destructive' });
+      if (err.conflict) fetchJobs();
+      toast({ title: 'Could not update job', description: err.conflict ? 'Someone else changed it since this page loaded. The list is up to date now, so try again.' : err.message, variant: 'destructive' });
     }
   };
 

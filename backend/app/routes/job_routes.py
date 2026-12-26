@@ -5,8 +5,9 @@ import asyncio
 import logging
 from datetime import datetime
 from typing import Annotated, List, Literal, Optional
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import AfterValidator, BaseModel, Field, StringConstraints
+from pymongo.errors import DuplicateKeyError
 
 from app.auth import AuthUser, get_current_user, require_job_action, visible_job
 from app.database import db
@@ -18,6 +19,9 @@ from app.services.job_deletion import remove_job
 logger = logging.getLogger(__name__)
 
 JobStatus = Literal["Active", "Draft", "Closed"]
+
+EDITED_MEANWHILE = ("Someone else changed this job after you opened it, so your changes weren't saved. "
+                    "Copy anything you want to keep, then close this and open the job again.")
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])
 
@@ -70,6 +74,8 @@ class JobUpdate(BaseModel):
     department: Optional[Short] = None
     salary_min: Optional[int] = Field(default=None, ge=0)
     salary_max: Optional[int] = Field(default=None, ge=0)
+    # The version the edit started from (JobResponse.version); without it the last write wins
+    version: Optional[int] = Field(default=None, ge=0, le=2**31)
 
 
 class TeamUpdate(BaseModel):
@@ -98,6 +104,8 @@ class JobResponse(BaseModel):
     is_sample: bool = False
     # Blind screening override: True/False, or None to follow the workspace setting
     blind_screening: Optional[bool] = None
+    # Goes up with every edit; send it back in PUT so an edit can't overwrite one it hasn't seen
+    version: int = 0
 
 
 class BlindUpdate(BaseModel):
@@ -128,6 +136,7 @@ def job_helper(job: dict) -> dict:
         "team_uids": job.get("team_uids") or [],
         "blind_screening": job.get("blind_screening"),
         "is_sample": bool(job.get("is_sample")),
+        "version": job.get("version") or 0,
     }
 
 
@@ -196,10 +205,18 @@ async def _jd_embedding(jd_text: str) -> list:
 
 
 @router.post("", response_model=JobResponse)
-async def create_job(job: JobCreate, user: AuthUser = Depends(get_current_user)):
-    """Create a new job posting"""
+async def create_job(job: JobCreate, user: AuthUser = Depends(get_current_user),
+                     idempotency_key: Optional[str] = Header(default=None, max_length=100)):
+    """Create a new job posting.
+
+    With an ``Idempotency-Key`` header, sending the same request again (its answer got lost)
+    returns the job the first one made instead of a second job.
+    """
     acc = await access(user)
     require_action(acc, "job.create")
+    same_request = {"org_id": acc["org_id"], "owner_uid": user.uid, "create_key": idempotency_key}
+    if idempotency_key and (made := await db.jobs.find_one(same_request)):
+        return (await _with_candidate_counts([job_helper(made)]))[0]
     job_data = _sync_status(job.model_dump())
     _check_salary(job_data)
     job_data["owner_uid"] = user.uid
@@ -216,7 +233,15 @@ async def create_job(job: JobCreate, user: AuthUser = Depends(get_current_user))
               f"preferred skills: {', '.join(job.preferred_skills or [])}"
     job_data["jd_embedding"] = await _jd_embedding(jd_text)
     
-    result = await db.jobs.insert_one(job_data)
+    if idempotency_key:
+        job_data["create_key"] = idempotency_key
+    try:
+        result = await db.jobs.insert_one(job_data)
+    except DuplicateKeyError:  # the same request, sent twice at once
+        made = await db.jobs.find_one(same_request)
+        if not made:
+            raise
+        return (await _with_candidate_counts([job_helper(made)]))[0]
     await audit.record(user, "job.created", acc["org_id"], target={"job_id": str(result.inserted_id)},
                        details={"job_title": job_data.get("job_title")})
 
@@ -233,6 +258,7 @@ async def update_job(job_id: str, job: JobUpdate, existing_job: dict = Depends(r
     # Fields sent as null clear optional values (department, salary, ...);
     # required fields and the skill lists can't be cleared to null
     update_data = job.model_dump(exclude_unset=True)
+    version = update_data.pop("version", None)
     for key in ("job_title", "job_description", "required_skills", "preferred_skills", "status", "is_active"):
         if update_data.get(key) is None:
             update_data.pop(key, None)
@@ -251,7 +277,17 @@ async def update_job(job_id: str, job: JobUpdate, existing_job: dict = Depends(r
         update_data["jd_embedding"] = await _jd_embedding(jd_text)
 
     if update_data:
-        await db.jobs.update_one({"_id": obj_id}, {"$set": update_data})
+        # A job saved before versions existed has none, which counts as 0
+        seen = {} if version is None else {"version": version or {"$in": [0, None]}}
+        saved = await db.jobs.update_one({"_id": obj_id, **seen}, {"$set": update_data, "$inc": {"version": 1}})
+        if not saved.matched_count:
+            now = await db.jobs.find_one({"_id": obj_id})
+            if not now:
+                raise HTTPException(404, "Job not found")
+            # Already as asked: this is the same edit sent again after its answer got lost
+            if any(now.get(k) != v for k, v in update_data.items() if k != "jd_embedding"):
+                raise HTTPException(409, EDITED_MEANWHILE)
+            return (await _with_candidate_counts([job_helper(now)]))[0]
         changed = sorted(k for k, v in update_data.items() if k != "jd_embedding" and v != existing_job.get(k))
         if changed:
             await audit.record(user, "job.updated", existing_job.get("org_id"), target={"job_id": job_id},
