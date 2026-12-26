@@ -139,6 +139,11 @@ jobs:
           docker build --build-arg ML=0 -t resumeai-api-slim backend
           docker run --rm -e EMBEDDING_SERVICE_URL=http://embeddings.invalid/v1/embeddings resumeai-api-slim \
             python -c "import importlib.util as u, app.main; missing = [m for m in ('torch', 'transformers', 'fastembed', 'onnxruntime') if u.find_spec(m)]; assert not missing, missing; print('slim API image OK')"
+      - name: Check the deploy/ files (failover Worker, VM compose file)
+        run: |
+          node deploy/cloudflare/worker.test.mjs
+          touch deploy/oracle/backend.env deploy/oracle/caddy.env
+          docker compose -f deploy/oracle/docker-compose.yml config -q
 
   deploy-frontend:
     name: Deploy frontend to GitHub Pages

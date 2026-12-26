@@ -107,6 +107,10 @@ The API process needs the embedding model only to save a job (it embeds the job 
 
 Vectors from text-embeddings-inference and from the in-process model are very close but not bit-identical. Before switching an existing deployment, embed a few stored job descriptions through the service and compare them with the stored `jd_embedding` (cosine similarity should be above 0.99); afterwards, edit and save open jobs to re-embed them.
 
+### Resume processing without ML packages
+
+An `ML=0` image can also process resumes (`RESUME_WORKERS` above 0). The GitHub checks then request BGE-large (1024 dimensions) and CodeBERT (768) from the same `EMBEDDING_SERVICE_URL` by model name, at most 16 texts per request. Each model's vector size is checked, so a service that has only MiniLM is never mistaken for another model: the copied-README, copied-code and similar-project checks are skipped, as they are when no service is set. [`deploy/huggingface-models`](../deploy/README.md) serves all three models. With `ML=1`, BGE-large and CodeBERT always run in the process.
+
 With `ML=0` and external embeddings, `WEB_CONCURRENCY` above 1 no longer loads a model copy per process ([DEPLOYMENT.md](DEPLOYMENT.md#several-web-processes-web_concurrency)).
 
 ## Data
