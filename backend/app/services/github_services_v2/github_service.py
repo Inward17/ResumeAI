@@ -27,6 +27,7 @@ from .config import (
     TRIVIAL_EXCLUSION_COMPOUNDS,
     TRIVIAL_REPO_TOKENS,
 )
+from . import ownership
 from .github_client import GitHubClient
 from .models import (
     AuthenticityResult,
@@ -39,6 +40,8 @@ from .models import (
 )
 
 logger = logging.getLogger(__name__)
+
+OWNERSHIP_FLAG = "The GitHub account linked on the resume is under a different name, so its work was not counted"
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -125,6 +128,24 @@ async def _run_pipeline(
             username=username,
             error="No public repositories found",
             analyzedAt=now_iso,
+        )
+
+    # ── Step 3b: Is it the candidate's account? ──────────────────
+    person = parsed_resume.get("personal_info") or {}
+    owner = await ownership.check(client, username, all_repos, person.get("full_name"), person.get("email"))
+    if owner != ownership.CONFIRMED or client.failure:
+        # Someone else's work must not earn this candidate anything, so it isn't analysed.
+        # When GitHub stopped answering, it's "couldn't check" whatever the account name suggests:
+        # the analysis would rest on failed requests too, and Retry runs it again.
+        return GitHubVerificationResult(
+            success=False,
+            candidateId=candidate_id,
+            username=username,
+            error="GitHub stopped answering" if client.failure else "The GitHub account could not be tied to the candidate",
+            redFlags=[OWNERSHIP_FLAG] if owner == ownership.DIFFERENT_NAME and not client.failure else [],
+            ownership=None if client.failure else owner,
+            analyzedAt=now_iso,
+            sourceStatus=client.failure,
         )
 
     # ── Step 4: Repository stats + RepositoryAuthenticity ────────
@@ -254,6 +275,7 @@ async def _run_pipeline(
         repositoryStats=repo_stats,
         llmEscalation=llm_escalation,
         homepages=_homepages(all_repos),
+        ownership=owner,
         analyzedAt=now_iso,
     )
 
