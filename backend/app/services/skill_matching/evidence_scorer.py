@@ -76,6 +76,12 @@ _OTHER_EVIDENCE: float = 0.5
 # than one in the skills list. MIN_CONTEXT_WORDS: words besides the job's skills that count as saying something.
 BARE_MENTION: float = 0.4  # below _OTHER_EVIDENCE, so it doesn't lift SKILLS_ONLY_CAP
 MIN_CONTEXT_WORDS: int = 3
+# "Deployed Kubernetes clusters": with a word for doing something, one more word is enough
+_USE = re.compile(
+    r"\b(?:administer|architect|automat|configur|creat|deliver|deploy|design|develop|engineer|implement|integrat|launch|"
+    r"maintain|manag|migrat|monitor|operat|optimi[sz]|orchestrat|provision|refactor|releas|scal|ship|support|test|train|"
+    r"upgrad|us|work|writ)(?:ed|ing|ten)\b"
+    r"|\b(?:built|building|led|leading|ran|running|set\s+up|taught|teaching|wrote)\b", re.IGNORECASE)
 _NEED_CONTEXT = ("experience", "projects")
 
 # Sections that count only when they help
@@ -99,6 +105,13 @@ _DENIED_AFTER = re.compile(r"\s*[:(–—-]\s*(?:none|nil|never\s+used|not\s+(?:
                            r"no\s+(?:experience|exposure|knowledge))\b", re.IGNORECASE)
 
 
+# "Docker (no experience), ", "Docker: none, ": about the skill before it, not the one after
+_ABOUT_ANOTHER = re.compile(rf"(?<=[\w+#.])(?:\s*\([^()]*\)|{_DENIED_AFTER.pattern}\s*(?=[,;]))", re.IGNORECASE)
+# "Docker - no experience" is one statement, though " - " usually starts another
+_DASH_DENIAL = re.compile(r"\s+[-–—]\s+(?=(?:none|nil|never\s+used|not\s+(?:used|yet)|no\s+(?:experience|exposure|knowledge))\s*(?:[,;.]|$))",
+                          re.IGNORECASE)
+
+
 def _pattern(term: str) -> "re.Pattern[str]":
     """The term as a whole word ("C++", "Node.js" and "Go" included)."""
     # Short names like "Go" or "R" only count with the job's own capitalisation
@@ -114,7 +127,8 @@ def _has_context(entry: str, skills: List[str]) -> bool:
     """True if the entry says something besides naming the job's skills."""
     for term in sorted(skills, key=len, reverse=True):
         entry = _pattern(term).sub(" ", entry)
-    return len(re.findall(r"[^\W\d_]{2,}", entry)) >= MIN_CONTEXT_WORDS
+    words = len(re.findall(r"[^\W\d_]{2,}", entry))
+    return words >= MIN_CONTEXT_WORDS or (words >= 2 and bool(_USE.search(entry)))
 
 
 def _mention_evidence(section: str, text: str, terms: List[str], job_skills: List[str]) -> Optional[float]:
@@ -125,9 +139,9 @@ def _mention_evidence(section: str, text: str, terms: List[str], job_skills: Lis
     """
     best = None
     for entry in text.split("\n"):
-        for clause in _CLAUSE_END.split(entry):
+        for clause in _CLAUSE_END.split(_DASH_DENIAL.sub(": ", entry)):
             for hit in (m for term in terms for m in _pattern(term).finditer(clause or "")):
-                if _DENIED_BEFORE.search(clause[:hit.start()]) or _DENIED_AFTER.match(clause[hit.end():]):
+                if _DENIED_BEFORE.search(_ABOUT_ANOTHER.sub(" ", clause[:hit.start()])) or _DENIED_AFTER.match(clause[hit.end():]):
                     value = 0.0
                 elif section in _NEED_CONTEXT and not _has_context(entry, job_skills):
                     value = BARE_MENTION

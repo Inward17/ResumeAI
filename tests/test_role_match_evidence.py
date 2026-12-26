@@ -89,3 +89,37 @@ async def test_a_list_of_short_forms_is_only_a_list():
     short = await _score({"skills": "Excel", "experience": ["ML, NLP, AWS, K8s"]}, skills)
     full = await _score({"skills": "Excel", "experience": [", ".join(skills)]}, skills)
     assert short == full and max(short.values()) < 5
+
+
+@pytest.mark.parametrize("line", [
+    "SRE at Acme. Kubernetes (no experience), Terraform (used in production)",
+    "SRE at Acme. Kubernetes: no experience, Terraform: five years in production",
+    "SRE at Acme. Kubernetes - no experience, Terraform - five years in production",
+])
+async def test_a_denial_in_brackets_covers_only_the_skill_before_it(line):
+    scores = await _score({"skills": "Terraform", "experience": [line]})
+    assert scores["Kubernetes"] == 0 and scores["Terraform"] == 10
+
+
+@pytest.mark.parametrize("line", ["Clerk at Acme (no experience with Kubernetes, Terraform or AWS)",
+                                  "Clerk at Acme. Skills: no experience with Kubernetes, Terraform, AWS",
+                                  "Clerk at Acme. (No experience) Kubernetes, Terraform, AWS"])
+async def test_a_denied_list_stays_denied(line):
+    assert set((await _score({"skills": "Excel", "experience": [line]})).values()) == {0.0}
+
+
+@pytest.mark.parametrize("line", ["Deployed Kubernetes clusters", "Built Kubernetes operators", "Used Kubernetes daily"])
+async def test_a_short_line_about_real_use_counts_in_full(line):
+    assert (await _score({"skills": "Kubernetes", "experience": [line]}))["Kubernetes"] == 10
+    assert (await _score({"skills": "Kubernetes", "projects": [{"description": line}]}))["Kubernetes"] == 10
+
+
+@pytest.mark.parametrize("line", ["Tools: Kubernetes, Terraform, AWS", "Used Kubernetes, Terraform, AWS"])
+async def test_a_list_with_a_label_is_only_a_list(line):
+    assert max((await _score({"skills": "Excel", "experience": [line]})).values()) < 5
+
+
+async def test_short_names_count_as_they_are_usually_written():
+    lines = ["Built dbt models for production analytics", "Shipped iOS apps to the App Store", "Wrote gRPC services for payments"]
+    asked = ["Data Build Tool", "iOS Swift Development", "gRPC Protocol Buffers"]
+    assert set((await _score({"skills": "dbt, iOS, gRPC", "experience": lines}, asked)).values()) == {10.0}
