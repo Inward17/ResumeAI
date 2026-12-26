@@ -240,7 +240,10 @@ async def update_candidate_status(job_id: str, candidate_id: str, status_update:
     if not found:
         raise HTTPException(404, "Application not found")
         
-    return {"status": "success", "new_status": new_status}
+    # Rejecting doesn't cancel a booked interview (that emails the candidate): say it is still there
+    booked = await db.interviews.find_one({"job_id": job_id, "candidate_id": candidate_id, "status": "scheduled",
+                                           "end": {"$gte": datetime.utcnow()}}, {"_id": 1}) if new_status == "Rejected" else None
+    return {"status": "success", "new_status": new_status, "interview_still_booked": bool(booked)}
 
 
 @router.get("/{job_id}/candidates/{candidate_id}/history")
