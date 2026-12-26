@@ -14,7 +14,7 @@ from app.database import db
 from app.services.coding_profiles import profile_url
 from app.services import portfolios as portfolio_checks
 from app.utils.fast_json import json_response
-from app.utils.file_utils import (content_matches_type)
+from app.utils.file_utils import content_matches_type, type_error
 from app.services.quota import rate_limit, refund_quota, use_quota
 from app.org import ensure_org, reject_api_key
 from app.services.task_queue import task_queue, TERMINAL_STATUSES, UPLOADS_ONLY
@@ -73,7 +73,7 @@ async def _file_problem(file: UploadFile, max_bytes: int) -> tuple | None:
     await file.seek(0)
     if len(content) > max_bytes:
         return too_big
-    if not content_matches_type(ext, content):
+    if not await asyncio.to_thread(content_matches_type, ext, content):
         return 400, f"not a valid .{ext} file"
     return None
 

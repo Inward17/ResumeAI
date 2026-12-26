@@ -16,7 +16,8 @@ import pypdfium2 as pdfium
 import pypdfium2.raw as pdfium_c
 from docx.enum.dml import MSO_COLOR_TYPE, MSO_THEME_COLOR
 from docx.oxml.ns import qn
-from docx.text.hyperlink import Hyperlink
+from docx.text.paragraph import Paragraph
+from docx.text.run import Run
 
 logger = logging.getLogger(__name__)
 
@@ -24,17 +25,24 @@ logger = logging.getLogger(__name__)
 _MAGIC = {
     "pdf": (b"%PDF",),
     "docx": (b"PK\x03\x04",),
-    # Real Word 97 files are OLE; .doc files that are really DOCX are common too
-    "doc": (b"\xD0\xCF\x11\xE0", b"PK\x03\x04"),
+    # Only .doc files that are really DOCX: nothing here reads the Word 97 format
+    "doc": (b"PK\x03\x04",),
 }
+_CONTROL = re.compile(r"[\x00-\x08\x0e-\x1f]")
+_WORD_97 = b"\xD0\xCF\x11\xE0"
 
 SCANNED_PDF_MESSAGE = "This PDF looks scanned (images only). Upload a text PDF or DOCX."
-# Text a reader can't see: smaller than this (points), or this close to white (0-255 per channel)
-TINY_TEXT_PT = 2.0
-NEAR_WHITE = 240
+# Text a reader can't see: smaller than this (points), or with less contrast (WCAG ratio) against what is behind it
+TINY_TEXT_PT = 3.0
+MIN_CONTRAST = 1.3
+MIN_ALPHA = 25  # of 255: below this even black on white has less contrast than MIN_CONTRAST
 # Fewer letters/digits than this is noise (a stray dot or bullet), not worth a flag
 MIN_HIDDEN_CHARS = 3
 EXCERPT_CHARS = 200
+
+# Pages are drawn at this scale (1 = 72 dpi) to see which text shows, never larger than RENDER_MAX_PX a side
+RENDER_SCALE = 2.0
+RENDER_MAX_PX = 2400
 
 # Bounds on the work for one uploaded file, whatever its byte size
 MAX_DOCUMENT_PAGES = int(os.getenv("MAX_DOCUMENT_PAGES", "30"))
@@ -64,13 +72,38 @@ class Extracted:
         return "\n".join(self.pages)
 
 
+def decode_text(content: bytes) -> str:
+    """Text of a .txt file: UTF-8, UTF-16 with a byte-order mark, or Windows-1252 (older Notepad). ValueError if none fits."""
+    if content.startswith((b"\xff\xfe", b"\xfe\xff")):
+        text = content.decode("utf-16")
+    else:
+        try:
+            text = content.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = content.decode("cp1252")
+    # Binary data decodes as something too, but text has no control characters
+    if _CONTROL.search(text):
+        raise ValueError("not a text file")
+    return text
+
+
+def type_error(name: str, ext: str, content: bytes) -> str:
+    """The message for a file that isn't what its extension says."""
+    if ext == "doc" and content.startswith(_WORD_97):
+        return f"{name} is in the old Word 97 format, which can't be read. Save it as .docx or PDF and upload that."
+    return f"{name} is not a valid .{ext} file"
+
+
 def content_matches_type(ext: str, content: bytes) -> bool:
-    """True if the bytes look like the file type its extension claims."""
+    """True if the bytes look like the file type its extension claims.
+
+    Reads a whole .txt file, so call it off the event loop (asyncio.to_thread).
+    """
     if ext == "txt":
         try:
-            content.decode("utf-8")
+            decode_text(content)
             return True
-        except UnicodeDecodeError:
+        except ValueError:
             return False
     if ext == "pdf":
         # The PDF spec lets the header start anywhere in the first 1024 bytes
@@ -85,8 +118,15 @@ def content_matches_type(ext: str, content: bytes) -> bool:
 _PDFIUM_LOCK = threading.Lock()
 
 
-def _near_white(r, g, b) -> bool:
-    return min(r, g, b) >= NEAR_WHITE
+def _luminance(r, g, b) -> float:
+    r, g, b = ((c / 255 / 12.92) if c <= 10 else ((c / 255 + 0.055) / 1.055) ** 2.4 for c in (r, g, b))
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def _contrast(a, b) -> float:
+    """WCAG contrast ratio of two (r, g, b) colours: 1 (the same) to 21 (black on white)."""
+    low, high = sorted((_luminance(*a), _luminance(*b)))
+    return (high + 0.05) / (low + 0.05)
 
 
 def _inside(x, y, box) -> bool:
@@ -94,28 +134,34 @@ def _inside(x, y, box) -> bool:
     return left <= x <= right and bottom <= y <= top
 
 
-def _backgrounds(page):
-    """(image boxes, coloured-fill boxes) on the page: what light or invisible text may legitimately sit on.
+def _drawn(page):
+    """contrast(box): how strongly the drawn page varies inside a box in page coordinates (1.0 = one flat
+    colour, so nothing can be read there).
 
-    ponytail: bounding boxes, not exact shapes; objects inside form XObjects are skipped.
+    Looking at the picture covers every way to hide text at once: page-coloured, covered by a shape,
+    clipped away, on a switched-off layer.
+    ponytail: a busy photo behind page-coloured or covered text counts as contrast; draw the page without
+    its text and compare the two if that gets used. Transparent text is judged by its own opacity (_see_through).
     """
-    images, fills = [], []
-    rgba = [ctypes.c_uint() for _ in range(4)]
-    fill_mode, stroke = ctypes.c_int(), ctypes.c_int()
-    for obj in page.get_objects(max_depth=1):
-        if obj.type == pdfium_c.FPDF_PAGEOBJ_IMAGE:
-            images.append(obj.get_bounds())
-            fills.append(obj.get_bounds())
-        elif obj.type == pdfium_c.FPDF_PAGEOBJ_SHADING:
-            fills.append(obj.get_bounds())
-        elif obj.type == pdfium_c.FPDF_PAGEOBJ_PATH:
-            if not pdfium_c.FPDFPath_GetDrawMode(obj.raw, fill_mode, stroke) or not fill_mode.value:
-                continue
-            if pdfium_c.FPDFPageObj_GetFillColor(obj.raw, *rgba):
-                r, g, b, a = (c.value for c in rgba)
-                if a and not _near_white(r, g, b):
-                    fills.append(obj.get_bounds())
-    return images, fills
+    scale = min(RENDER_SCALE, RENDER_MAX_PX / max(page.get_size()))
+    bitmap = page.render(scale=scale, grayscale=True)
+    image = bitmap.to_pil().convert("L")
+    width, height = image.size
+    x_px, y_px = ctypes.c_int(), ctypes.c_int()
+
+    def pixel(x, y):
+        pdfium_c.FPDF_PageToDevice(page.raw, 0, 0, width, height, 0, x, y, x_px, y_px)
+        return x_px.value, y_px.value
+
+    def contrast(box) -> float:
+        (x0, y0), (x1, y1) = pixel(box[0], box[1]), pixel(box[2], box[3])
+        # One pixel around the glyph, so a solid shape like "I" is seen against what surrounds it
+        area = (max(min(x0, x1) - 1, 0), max(min(y0, y1) - 1, 0), min(max(x0, x1) + 2, width), min(max(y0, y1) + 2, height))
+        if area[0] >= area[2] or area[1] >= area[3]:
+            return 1.0
+        low, high = image.crop(area).getextrema()
+        return _contrast((low,) * 3, (high,) * 3)
+    return contrast
 
 
 def _font_size(tp, i, matrix) -> float:
@@ -126,39 +172,59 @@ def _font_size(tp, i, matrix) -> float:
     return size
 
 
+def _see_through(tp, i, mode, rgba) -> bool:
+    """True when nothing of the character is painted: whatever is behind it is all a reader sees."""
+    paints = []
+    if mode not in (pdfium_c.FPDF_TEXTRENDERMODE_STROKE, pdfium_c.FPDF_TEXTRENDERMODE_STROKE_CLIP):
+        paints.append(pdfium_c.FPDFText_GetFillColor)
+    if mode in (pdfium_c.FPDF_TEXTRENDERMODE_STROKE, pdfium_c.FPDF_TEXTRENDERMODE_STROKE_CLIP,
+                pdfium_c.FPDF_TEXTRENDERMODE_FILL_STROKE, pdfium_c.FPDF_TEXTRENDERMODE_FILL_STROKE_CLIP):
+        paints.append(pdfium_c.FPDFText_GetStrokeColor)
+    return all(paint(tp, i, *rgba) and rgba[3].value < MIN_ALPHA for paint in paints)
+
+
 def _scan_pdf_page(page) -> tuple[str, str]:
-    """(visible text, hidden text) of one page, judged per character."""
-    images, fills = _backgrounds(page)
+    """(visible text, hidden text) of one page: judged per character."""
+    images = [o.get_bounds() for o in page.get_objects(max_depth=1) if o.type == pdfium_c.FPDF_PAGEOBJ_IMAGE]
+    contrast = _drawn(page)
     crop = page.get_cropbox()
     tp = page.get_textpage()
-    visible, hidden = [], []
-    rgba = [ctypes.c_uint() for _ in range(4)]
+    visible, hidden, word = [], [], []
     matrix = pdfium_c.FS_MATRIX()
+    rgba = [ctypes.c_uint() for _ in range(4)]
+
+    def end_word():
+        # A thin stroke or full stop has less contrast than the rest of a pale word, so characters are
+        # compared with the word's best one, but a readable character never vouches for unreadable ones
+        best = max((c for _, c in word), default=0)
+        needed = min(MIN_CONTRAST, 1 + (best - 1) * 0.2) if best >= MIN_CONTRAST else MIN_CONTRAST
+        for ch, contrast_here in word:
+            (visible if contrast_here >= needed else hidden).append(ch)
+        word.clear()
+
     try:
         for i in range(pdfium_c.FPDFText_CountChars(tp)):
             ch = chr(pdfium_c.FPDFText_GetUnicode(tp, i))
             if pdfium_c.FPDFText_IsGenerated(tp, i) or ch.isspace():
+                end_word()
                 visible.append(ch)
                 if hidden and hidden[-1] != " ":
                     hidden.append(" ")
                 continue
-            left, bottom, right, top = tp.get_charbox(i)
-            x, y = (left + right) / 2, (bottom + top) / 2
+            box = tp.get_charbox(i)
+            x, y = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
             obj = pdfium_c.FPDFText_GetTextObject(tp, i)
             mode = pdfium_c.FPDFTextObj_GetTextRenderMode(obj) if obj else 0
-            pdfium_c.FPDFText_GetFillColor(tp, i, *rgba)
-            r, g, b, a = (c.value for c in rgba)
             if mode in (pdfium_c.FPDF_TEXTRENDERMODE_INVISIBLE, pdfium_c.FPDF_TEXTRENDERMODE_CLIP):
                 # Invisible text over an image is a scan's OCR layer, which is the real content
-                is_hidden = not any(_inside(x, y, box) for box in images)
-            elif _font_size(tp, i, matrix) <= TINY_TEXT_PT or not _inside(x, y, crop):
-                is_hidden = True
-            elif a == 0 or _near_white(r, g, b):
-                # White text on a coloured band or photo is a normal design; on the page, it's hidden
-                is_hidden = a == 0 or not any(_inside(x, y, box) for box in fills)
+                end_word()
+                (visible if any(_inside(x, y, b) for b in images) else hidden).append(ch)
+            elif _font_size(tp, i, matrix) <= TINY_TEXT_PT or not _inside(x, y, crop) or _see_through(tp, i, mode, rgba):
+                end_word()
+                hidden.append(ch)
             else:
-                is_hidden = False
-            (hidden if is_hidden else visible).append(ch)
+                word.append((ch, contrast(box)))
+        end_word()
     finally:
         tp.close()
     return "".join(visible), "".join(hidden)
@@ -172,7 +238,7 @@ def _tidy(text: str) -> str:
 
 
 def _scan_pdf(content: bytes) -> tuple[list, str]:
-    """(visible text per page, hidden text) using pdfium's per-character render mode, colour and size."""
+    """(visible text per page, hidden text) using pdfium's render mode, size and drawn page."""
     with _PDFIUM_LOCK:
         pdf = pdfium.PdfDocument(content)
         try:
@@ -257,31 +323,162 @@ def _colour(font):
     if c.type == MSO_COLOR_TYPE.RGB:
         return tuple(c.rgb) if c.rgb is not None else None
     if c.type == MSO_COLOR_TYPE.THEME:
-        return "white" if c.theme_color in (MSO_THEME_COLOR.BACKGROUND_1, MSO_THEME_COLOR.LIGHT_1) else "theme"
+        # ponytail: other theme colours aren't looked up; they count as readable
+        return WHITE if c.theme_color in (MSO_THEME_COLOR.BACKGROUND_1, MSO_THEME_COLOR.LIGHT_1) else "theme"
     return "auto"
 
 
-def _shaded(el) -> bool:
-    """True when the run or paragraph has a highlight or a non-white shading behind it."""
-    pr = el.find(qn("w:rPr")) if el.tag == qn("w:r") else el.find(qn("w:pPr"))
-    if pr is None:
-        return False
-    hl = pr.find(qn("w:highlight"))
-    if hl is not None and hl.get(qn("w:val")) not in (None, "none", "white"):
-        return True
-    shd = pr.find(qn("w:shd"))
-    return shd is not None and (shd.get(qn("w:fill")) or "auto").upper() not in ("AUTO", "FFFFFF")
+WHITE = (255, 255, 255)
+_HIGHLIGHTS = {"black": (0, 0, 0), "white": WHITE, "yellow": (255, 255, 0), "green": (0, 255, 0), "cyan": (0, 255, 255),
+               "magenta": (255, 0, 255), "blue": (0, 0, 255), "red": (255, 0, 0), "darkBlue": (0, 0, 128),
+               "darkCyan": (0, 128, 128), "darkGreen": (0, 128, 0), "darkMagenta": (128, 0, 128), "darkRed": (128, 0, 0),
+               "darkYellow": (128, 128, 0), "darkGray": (128, 128, 128), "lightGray": (192, 192, 192)}
+_HEX = re.compile(r"#?([0-9A-Fa-f]{6})\b")
 
 
-def _docx_run_hidden(run, para) -> bool:
+def _rgb(value):
+    found = _HEX.match(value or "")
+    return tuple(bytes.fromhex(found.group(1))) if found else None
+
+
+def _shading(pr):
+    """Colour of a w:shd in these properties: (r, g, b), "unknown" (a theme colour), or None when there is none."""
+    shd = pr.find(qn("w:shd")) if pr is not None else None
+    if shd is None:
+        return None
+    if shd.get(qn("w:themeFill")) and not _rgb(shd.get(qn("w:fill"))):
+        return "unknown"
+    return _rgb(shd.get(qn("w:fill")))
+
+
+def _box_fill(el):
+    """Fill of a text box or shape: (r, g, b), "unknown", or None when it has none."""
+    if el.tag.endswith("}wsp"):
+        props = next((c for c in el if c.tag.endswith("}spPr")), None)
+        for fill in (props if props is not None else ()):
+            if fill.tag.endswith("}solidFill"):
+                rgb = next((c.get("val") for c in fill if c.tag.endswith("}srgbClr")), None)
+                return _rgb(rgb) or "unknown"
+            if fill.tag.endswith(("}gradFill", "}blipFill", "}pattFill")):
+                return "unknown"
+        return None
+    if el.get("fillcolor") and el.get("filled") not in ("f", "false"):  # VML shapes
+        return _rgb(el.get("fillcolor")) or "unknown"
+    return None
+
+
+def _number(parent, path: str, default: int) -> int:
+    """The w:val of the first element at ``path`` under ``parent``, as a number."""
+    el = parent.find("/".join(map(qn, path.split("/")))) if parent is not None else None
+    try:
+        return int(el.get(qn("w:val")))
+    except (AttributeError, TypeError, ValueError):
+        return default
+
+
+# w:tblLook flags: attribute, and its bit in the older w:val form
+_LOOK = {"firstRow": 0x20, "lastRow": 0x40, "firstColumn": 0x80, "lastColumn": 0x100, "noHBand": 0x200, "noVBand": 0x400}
+
+
+def _table_parts(cell, table, style_pr) -> list:
+    """The parts of a table style that apply to this cell, strongest first (ECMA-376 17.7.6)."""
+    pr = table.find(qn("w:tblPr"))
+    look = pr.find(qn("w:tblLook")) if pr is not None else None
+
+    def on(flag):
+        if look is None:
+            return False
+        if look.get(qn(f"w:{flag}")) is not None:
+            return look.get(qn(f"w:{flag}")) in ("1", "true", "on")
+        try:
+            return bool(int(look.get(qn("w:val")) or "0", 16) & _LOOK[flag])
+        except ValueError:
+            return False
+
+    rows = [r for r in table.iter(qn("w:tr")) if next(r.iterancestors(qn("w:tbl"))) is table]
+    tr = next(cell.iterancestors(qn("w:tr")))
+    cells = [c for c in tr.iter(qn("w:tc")) if next(c.iterancestors(qn("w:tr"))) is tr]
+    row, place = rows.index(tr), cells.index(cell)
+    column = _number(tr, "w:trPr/w:gridBefore", 0) + sum(_number(c, "w:tcPr/w:gridSpan", 1) for c in cells[:place])
+    first_row, last_row = on("firstRow") and row == 0, on("lastRow") and row == len(rows) - 1
+    first_col, last_col = on("firstColumn") and place == 0, on("lastColumn") and place == len(cells) - 1
+    parts = [name for name, here in (
+        ("nwCell", first_row and first_col), ("neCell", first_row and last_col),
+        ("swCell", last_row and first_col), ("seCell", last_row and last_col),
+        ("firstCol", first_col), ("lastCol", last_col), ("firstRow", first_row), ("lastRow", last_row)) if here]
+    if not on("noHBand") and not (first_row or last_row):
+        band = (row - on("firstRow")) // max(_number(style_pr, "w:tblStyleRowBandSize", 1), 1) % 2
+        parts.append(f"band{band + 1}Horz")
+    if not on("noVBand") and not (first_col or last_col):
+        band = (column - on("firstColumn")) // max(_number(style_pr, "w:tblStyleColBandSize", 1), 1) % 2
+        parts.append(f"band{band + 1}Vert")
+    return parts + ["wholeTable"]
+
+
+def _table_style_fill(cell, table, doc):
+    """What the table's style paints behind this cell: (r, g, b), "unknown", or None for nothing."""
+    pr = table.find(qn("w:tblPr"))
+    ref = pr.find(qn("w:tblStyle")) if pr is not None else None
+    by_id = {s.get(qn("w:styleId")): s for s in doc.styles.element.iter(qn("w:style"))} if ref is not None else {}
+    chain = []  # the style, then the ones it is based on
+    while ref is not None and (style := by_id.get(ref.get(qn("w:val")))) is not None and style not in chain:
+        chain.append(style)
+        ref = style.find(qn("w:basedOn"))
+    if not chain:
+        return None
+    style_pr = next((p for p in (s.find(qn("w:tblPr")) for s in chain) if p is not None), None)
+    for part in _table_parts(cell, table, style_pr):
+        for style in chain:
+            blocks = [b for b in style.iterchildren(qn("w:tblStylePr")) if b.get(qn("w:type")) == part]
+            for block in blocks + ([style] if part == "wholeTable" else []):
+                for props in (block.find(qn("w:pPr")), block.find(qn("w:tcPr"))):
+                    if props is not None and props.find(qn("w:shd")) is not None:
+                        return _shading(props)  # None: this part clears the ones under it
+    return None
+
+
+def _behind(run, para, doc):
+    """What the run is printed on: (r, g, b), or "unknown" when it can't be told. The nearest background wins."""
+    pr = run._r.find(qn("w:rPr"))
+    highlight = pr.find(qn("w:highlight")) if pr is not None else None
+    if highlight is not None and highlight.get(qn("w:val")) in _HIGHLIGHTS:
+        return _HIGHLIGHTS[highlight.get(qn("w:val"))]
+    direct = _shading(pr) or _shading(para._p.find(qn("w:pPr")))
+    if direct:
+        return direct
+    style = para.style
+    while style is not None:
+        direct = _shading(style.element.find(qn("w:pPr")))
+        if direct:
+            return direct
+        style = style.base_style
+    cell = None  # the cell whose table style still has a say
+    for el in para._p.iterancestors():
+        if el.tag == qn("w:tc"):
+            props = el.find(qn("w:tcPr"))
+            found = _shading(props)
+            # Shading set on the cell itself, even "none", replaces the style's
+            cell = el if props is None or props.find(qn("w:shd")) is None else None
+        elif el.tag == qn("w:tbl"):
+            found = _table_style_fill(cell, el, doc) if cell is not None else None
+        else:
+            found = _box_fill(el)
+        if found:
+            return found
+    return WHITE
+
+
+def _docx_run_hidden(run, para, doc) -> bool:
     if _effective(run, para, lambda f: f.hidden):
         return True
     size = _effective(run, para, lambda f: f.size)
     if size is not None and size.pt <= TINY_TEXT_PT:
         return True
     colour = _effective(run, para, _colour)
-    white = colour == "white" or (isinstance(colour, tuple) and _near_white(*colour))
-    return white and not _shaded(run._r) and not _shaded(para._p)
+    if not isinstance(colour, tuple):
+        return False  # automatic text colour adapts to its background
+    behind = _behind(run, para, doc)
+    return behind != "unknown" and _contrast(colour, behind) < MIN_CONTRAST
 
 
 def _check_docx_size(content: bytes):
@@ -297,19 +494,47 @@ def _check_docx_size(content: bytes):
         raise UnreadableDocument(TOO_LARGE_DOCX_MESSAGE)
 
 
+_FALLBACK = "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback"
+
+
+def _docx_stories(doc):
+    """(element, parent) of each part of the document people read: page headers, body, page footers."""
+    def margins(kind):
+        for section in doc.sections:
+            names = [kind] + ([f"first_page_{kind}"] if section.different_first_page_header_footer else [])
+            for part in (getattr(section, name) for name in names):
+                if not part.is_linked_to_previous:
+                    yield part._element, part
+    yield from margins("header")
+    yield doc.element.body, doc._body
+    yield from margins("footer")
+
+
+def _own_runs(p):
+    """The paragraph's runs, those in links and content controls included, but not those of a text box in it
+    (its paragraphs come on their own) or deleted text."""
+    for r in p.iter(qn("w:r")):
+        if next(r.iterancestors(qn("w:p"))) is p and next(r.iterancestors(qn("w:del"), qn("w:moveFrom")), None) is None:
+            yield r
+
+
 def extract_docx(content: bytes) -> Extracted:
     _check_docx_size(content)
     try:
         doc = docx.Document(io.BytesIO(content))
         lines, hidden, total = [], [], 0
-        for para in doc.paragraphs:
-            line = []
-            for item in para.iter_inner_content():
-                for run in (item.runs if isinstance(item, Hyperlink) else [item]):
-                    (hidden if _docx_run_hidden(run, para) else line).append(run.text)
+        for element, parent in _docx_stories(doc):
+            # Every paragraph wherever it sits: body, tables, text boxes. Shapes are stored twice, once as Fallback
+            for p in element.iter(qn("w:p")):
+                if next(p.iterancestors(_FALLBACK), None) is not None:
+                    continue
+                para, line = Paragraph(p, parent), []
+                for r in _own_runs(p):
+                    run = Run(r, para)
+                    (hidden if _docx_run_hidden(run, para, doc) else line).append(run.text)
                     total += len(run.text)
-            _check_chars(total)
-            lines.append("".join(line))
+                _check_chars(total)
+                lines.append("".join(line))
         return Extracted(["\n".join(lines).strip()], " ".join(h for h in hidden if h.strip()))
     except UnreadableDocument:
         raise
@@ -333,7 +558,10 @@ def extract_document(filename: str, content: bytes) -> Extracted:
     if ext in ("docx", "doc"):
         return extract_docx(content)
     if ext == "txt":
-        return Extracted([content.decode("utf-8", errors="ignore")])
+        try:
+            return Extracted([decode_text(content)])
+        except ValueError:
+            return Extracted([content.decode("utf-8", errors="ignore")])
     # Fallback: try PDF first, then text
     text = read_pdf_bytes(content)
     return Extracted([text if text else content.decode("utf-8", errors="ignore")])

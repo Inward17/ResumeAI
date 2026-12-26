@@ -19,12 +19,12 @@ from app.utils.file_utils import (SCANNED_PDF_MESSAGE, UnreadableDocument, extra
 from tests.conftest import create_owned_job
 
 
-def make_pdf(stream: bytes) -> bytes:
+def make_pdf(stream: bytes, resources: bytes = b"") -> bytes:
     """A one-page US Letter PDF with Helvetica as /F1 and the given content stream."""
     objs = [b"<< /Type /Catalog /Pages 2 0 R >>",
             b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> "
-            b"/Contents 5 0 R >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> "
+            + resources + b" >> /Contents 5 0 R >>",
             b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
             b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream"]
     out, offsets = b"%PDF-1.4\n", []
@@ -78,6 +78,43 @@ class TestPdfHiddenText:
         doc = extract_document("r.pdf", pdf)
         assert doc.hidden == ""
         assert "Scaled text" in doc.text and "CTM text" in doc.text and "White on band" in doc.text
+
+    @pytest.mark.parametrize("stream", [
+        line(600, b"Kubernetes", pre=b"0.93 0.93 0.93 rg"),                                     # pale grey
+        line(600, b"Kubernetes") + b"1 1 1 rg 40 590 400 30 re f\n",                          # covered by a box
+        b"0 0 0 rg 40 590 400 30 re f\n" + line(600, b"Kubernetes"),                          # black on black
+        b"q 0 0 1 1 re W n " + line(600, b"Kubernetes") + b"Q\n",                             # clipped away
+        line(600, b"Kubernetes", size=b"2.5"),                                                # tiny
+    ])
+    def test_text_that_does_not_show_on_the_drawn_page_is_hidden(self, stream):
+        doc = extract_document("r.pdf", make_pdf(line(700, b"Jane Doe, SQL.") + stream))
+        assert doc.text == "Jane Doe, SQL." and "Kubernetes" in doc.hidden
+
+    @pytest.mark.parametrize("alpha", [b"0", b"0.03"])
+    def test_transparent_text_over_artwork_is_hidden(self, alpha):
+        stripes = b"".join(b"0.1 0.2 0.5 rg %d 590 4 30 re f\n" % x for x in range(60, 300, 8))
+        see_through = b"q /Clear gs " + line(600, b"Kubernetes", pre=b"0 0 0 rg") + b"Q\n"
+        pdf = make_pdf(line(700, b"Jane Doe, SQL.") + stripes + see_through, b"/ExtGState << /Clear << /ca " + alpha + b" >> >>")
+        doc = extract_document("r.pdf", pdf)
+        assert "Kubernetes" in doc.hidden and "Kubernetes" not in doc.text and "Jane Doe, SQL." in doc.text
+
+    def test_outlined_text_is_judged_by_its_outline(self):
+        pdf = make_pdf(b"q /Clear gs " + line(700, b"Jane Doe", pre=b"1 Tr 0 0 0 RG", size=b"30") + b"Q", b"/ExtGState << /Clear << /ca 0 >> >>")
+        assert extract_document("r.pdf", pdf).text == "Jane Doe"
+
+    @pytest.mark.parametrize("hide", [b"1 1 1 rg", b"0.95 0.95 0.95 rg", b"3 Tr"])
+    def test_hidden_text_joined_to_a_visible_letter(self, hide):
+        for stream in (b"(X) Tj " + hide + b" (Kubernetes) Tj", hide + b" (Kubernetes) Tj 0 Tr 0 0 0 rg (X) Tj"):
+            doc = extract_document("r.pdf", make_pdf(line(700, b"Jane Doe, SQL.") + b"BT /F1 12 Tf 72 600 Td " + stream + b" ET"))
+            assert "ubernete" in doc.hidden and "ubernete" not in doc.text and "X" in doc.text
+
+    def test_word_half_covered_by_a_box(self):
+        doc = extract_document("r.pdf", make_pdf(line(700, b"XKubernetes") + b"1 1 1 rg 81 690 200 30 re f"))
+        assert "ubernetes" in doc.hidden and "ubernetes" not in doc.text
+
+    def test_pale_but_readable_text_is_kept(self):
+        doc = extract_document("r.pdf", make_pdf(line(700, b"i. l - Jane | SQL", pre=b"0.6 0.6 0.6 rg", size=b"7")))
+        assert doc.hidden == "" and "Jane | SQL" in doc.text
 
     def test_ocr_layer_over_a_scan_is_kept(self):
         # A scanned page (full-page image) with an invisible OCR text layer is a real text PDF
@@ -237,6 +274,95 @@ class TestDocxHiddenText:
             r.font.hidden = False  # the run's own setting wins over its style
         doc = extract_document("r.docx", _docx_bytes(build))
         assert "Jane Doe" in doc.text and "Shown anyway" in doc.text and doc.hidden == ""
+
+
+    def test_pale_and_matching_colours_are_hidden(self):
+        def build(d):
+            d.add_paragraph("Python developer")
+            d.add_paragraph().add_run("Kubernetes").font.color.rgb = RGBColor(0xEE, 0xEE, 0xEE)
+            p = d.add_paragraph()
+            p.add_run("Terraform").font.color.rgb = RGBColor(0x1F, 0x38, 0x64)
+            _shade(p)
+        doc = extract_document("r.docx", _docx_bytes(build))
+        assert doc.text == "Python developer" and "Kubernetes" in doc.hidden and "Terraform" in doc.hidden
+
+    def test_tables_headers_and_text_boxes_are_read_in_order(self):
+        def build(d):
+            d.sections[0].header.paragraphs[0].text = "Asha Verma"
+            d.add_paragraph("Summary")
+            table = d.add_table(rows=1, cols=2)
+            table.cell(0, 0).text, table.cell(0, 1).text = "Skills", "Python"
+            nested = table.cell(0, 1).add_table(rows=1, cols=1)
+            nested.cell(0, 0).text = "Kafka"
+            white = table.cell(0, 0).add_paragraph().add_run("On dark cell")
+            white.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+            shd = OxmlElement("w:shd")
+            shd.set(qn("w:val"), "clear")
+            shd.set(qn("w:fill"), "1F3864")
+            table.cell(0, 0)._tc.get_or_add_tcPr().append(shd)
+            box = d.add_paragraph("Before box").add_run()._r
+            content = OxmlElement("w:txbxContent")
+            inner = OxmlElement("w:p")
+            run, text = OxmlElement("w:r"), OxmlElement("w:t")
+            text.text = "In a text box"
+            run.append(text), inner.append(run), content.append(inner)
+            pict = OxmlElement("w:pict")
+            pict.append(content), box.append(pict)
+            d.sections[0].footer.paragraphs[0].text = "asha@example.test"
+        doc = extract_document("r.docx", _docx_bytes(build))
+        assert [x for x in doc.text.split("\n") if x] == ["Asha Verma", "Summary", "Skills", "On dark cell", "Python", "Kafka",
+                                                          "Before box", "In a text box", "asha@example.test"]
+        assert doc.hidden == ""
+
+
+class TestTableStyles:
+    """White text counts only in the cells the table's style really colours."""
+
+    @staticmethod
+    def _read(style, look=None, direct=None, rows=4, cols=3):
+        def build(d):
+            table = d.add_table(rows=rows, cols=cols, style=style)
+            if look is not None:
+                el = table._tbl.tblPr.find(qn("w:tblLook"))
+                for name in list(el.attrib):
+                    del el.attrib[name]
+                el.set(qn("w:val"), look)
+            for r in range(rows):
+                for c in range(cols):
+                    cell = table.cell(r, c)
+                    cell.paragraphs[0].add_run(f"r{r}c{c}").font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+                    if direct:
+                        shd = OxmlElement("w:shd")
+                        shd.set(qn("w:val"), "clear")
+                        shd.set(qn("w:fill"), direct)
+                        cell._tc.get_or_add_tcPr().append(shd)
+        return set(extract_document("r.docx", _docx_bytes(build)).text.split())
+
+    def test_only_the_header_row_is_coloured(self):
+        # Medium Shading 1 Accent 1: dark first row; bands pale enough that white text can't be read
+        assert self._read("Medium Shading 1 Accent 1", "0420") >= {"r0c0", "r0c1", "r0c2"}
+        assert not {"r2c0", "r2c1", "r2c2"} & self._read("Medium Shading 1 Accent 1", "0420")
+        assert not {"r0c0", "r2c0"} & self._read("Medium Shading 1 Accent 1", "0600")  # header row switched off
+
+    def test_a_style_colouring_every_cell(self):
+        assert self._read("Dark List Accent 1", "0600") == {f"r{r}c{c}" for r in range(4) for c in range(3)}
+
+    def test_shading_on_the_cell_replaces_the_styles(self):
+        assert self._read("Dark List Accent 1", "0600", direct="auto") == set()
+
+    def test_plain_table(self):
+        assert self._read("Table Grid") == set()
+
+
+class TestOldFiles:
+    def test_text_from_older_windows_programs(self):
+        for encoding in ("utf-8", "utf-8-sig", "utf-16", "cp1252"):
+            assert read_file("r.txt", "José – Python".encode(encoding)) == "José – Python", encoding
+
+    def test_word_97_message_says_what_to_do(self):
+        from app.utils.file_utils import type_error
+        assert ".docx or PDF" in type_error("cv.doc", "doc", b"\xD0\xCF\x11\xE0")
+        assert type_error("cv.pdf", "pdf", b"hello") == "cv.pdf is not a valid .pdf file"
 
 
 class TestHiddenTextFlag:
