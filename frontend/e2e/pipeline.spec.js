@@ -142,3 +142,24 @@ test('moving a revealed candidate back to screening shows the pseudonym at once'
   await expect(page.getByRole('row', { name: /Candidate 1A2B/ })).toBeVisible();
   await expect(page.getByText('Asha Example')).toHaveCount(0);
 });
+
+test('an open dossier drops the cover letter and project reviews it loaded once the identity is hidden again', async ({ page }) => {
+  const api = await mockApi(page, { candidates: [candidate({ candidate_id: 'c-asha', name: 'Asha Example', status: 'Interview',
+    identity_revealed: { by: 'dev-user', at: '2026-11-26T10:00:00Z', reason: 'Moved to Interview' } })] });
+  let who = 'Asha Example';
+  let reviewLoads = 0;
+  const reply = (route, body) => route.fulfill({
+    status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(body) });
+  await page.route(/\/cover-letter$/, (route) => reply(route, { cover_letter: { text: `Regards, ${who}`, source: 'pasted', analysis_status: 'unavailable' } }));
+  await page.route(/\/project-reviews$/, (route) => { reviewLoads += 1; return reply(route, { reviews: [], discrepancies: [], max_projects: 3, max_pages: 3 }); });
+  await page.goto('/jobs/job-1?candidate=c-asha');
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('Regards, Asha Example');
+  const before = reviewLoads;
+  who = 'Candidate 1A2B';
+  api.state.candidates = [candidate({ candidate_id: 'c-asha', name: 'Candidate 1A2B', identity_hidden: true })];
+  await dialog.getByLabel(/Status/).first().selectOption('Under Review');
+  await expect(dialog.getByText(/Blind screening on/)).toBeVisible();
+  await expect(dialog).not.toContainText('Asha Example');
+  await expect.poll(() => reviewLoads).toBeGreaterThan(before);
+});

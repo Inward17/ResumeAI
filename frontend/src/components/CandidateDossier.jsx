@@ -562,5 +562,10 @@ const CandidateDossier = ({ candidate, job, prefs = DEFAULT_PREFERENCES, compact
   );
 };
 
-export default CandidateDossier;
+/** Starts over when the identity is hidden or shown: its sections keep their own answers (cover letter, project reviews). */
+const DossierByVisibility = (props) => (
+  <CandidateDossier key={`${props.candidate.id}/${!!props.candidate.identityHidden}`} {...props} />
+);
+
+export default DossierByVisibility;
 
