@@ -175,9 +175,17 @@ def _names_it(result: dict, name: str, field_type: str) -> bool:
         return False
     domain = tldextract.extract(result.get('href') or '').domain.lower()
     initials = {_generate_abbreviation(clean), "".join(w[0] for w in words if w not in ("of", "the", "and", "for", "in", "at"))}
-    if len(domain) >= 3 and domain in initials:
+    # Two letters fit many names: the page must also call itself that ("HP" on hp.com)
+    if domain in initials and (len(domain) >= 3 or (
+            len(domain) == 2 and re.search(rf"\b{re.escape(domain.upper())}\b", result.get("title") or ""))):
         return True
-    text = set(re.findall(r"\w+", _plain(f"{result.get('title') or ''} {result.get('body') or ''}")))
+    found = re.findall(r"\w+", _plain(f"{result.get('title') or ''} {result.get('body') or ''}"))
+    # "J.P. Morgan", "JP Morgan" and "JPMorgan" are one name: compare it written together too
+    together = {"".join(found[i:i + n]) for n in range(2, 5) for i in range(len(found) - n + 1)} | set(found)
+    for joined in {"".join(distinctive), "".join(words)}:
+        if joined in together or (len(joined) >= 5 and joined in domain.replace("-", "")):
+            return True
+    text = set(found)
     return all(w in text or (len(w) >= 3 and w in domain)
                or (len(w) >= 6 and any(fuzz.ratio(w, t) >= 88 for t in text if len(t) >= 5)) for w in distinctive)
 

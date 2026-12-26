@@ -16,6 +16,8 @@ async def _check(name, kind, *results):
     ("Northwind Paperclips", ("https://www.staples.example.com/paperclips", "Paperclips - official store", "Buy paperclips online")),
     ("Northwind Paperclips", ("https://northwind.org", "About Northwind", "Northwind is a sample database")),
     ("Zorblatt Institute of Technology", ("https://www.mit.edu", "Massachusetts Institute of Technology", "A university")),
+    ("Indigo Tangerine", ("https://it.example", "How to get it done", "Make it work")),
+    ("Q.X. Zorblatt", ("https://www.zorbla.com", "Zorbla", "")),
     ("Quillmark Technologies", ("https://technologies.example.com", "Technologies - Official", "New technologies")),
 ])
 async def test_one_shared_word_is_not_a_match(name, row):
@@ -44,6 +46,11 @@ async def test_adverts_and_domains_for_sale_are_ignored(row):
     ("Nestlé", "experience", ("https://www.nestle.com", "Nestle: Good food, good life", "Official site of Nestle")),
     ("Nestle", "experience", ("https://www.nestle.com", "Nestlé Global", "")),
     ("Sedo GmbH", "experience", ("https://sedo.com/us/about-us/", "About Sedo", "Sedo is a domain marketplace based in Cologne")),
+    ("Hewlett Packard", "experience", ("https://www.hp.com", "HP", "")),
+    ("J.P. Morgan", "experience", ("https://www.jpmorgan.com", "JPMorgan", "")),
+    ("J.P. Morgan", "experience", ("https://www.jpmorganchase.com", "JPMorganChase", "")),
+    ("J P Morgan", "experience", ("https://www.jpmorgan.com", "JP Morgan", "")),
+    ("JPMorgan", "experience", ("https://www.jpmorgan.com", "J.P. Morgan", "")),
     ("Accentur Solutions", "experience", ("https://www.accenture.com", "Accenture", "")),
 ])
 async def test_real_organisations_are_still_found(name, kind, row):
