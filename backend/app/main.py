@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import logging
 import re
@@ -6,8 +7,9 @@ import sys
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime
-from fastapi import Depends, FastAPI
-from fastapi.responses import JSONResponse
+from fastapi import Depends, FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
 from dotenv import load_dotenv
 from pymongo.errors import ConnectionFailure
@@ -80,17 +82,50 @@ async def lifespan(app: FastAPI):
     telemetry.shutdown()
 
 
+async def reject_unencodable_text(request: Request):
+    """422 for JSON text with half a surrogate pair: neither MongoDB nor a JSON response can hold it.
+
+    Pydantic lets it through because the body is parsed by json.loads. Only bodies that could contain
+    one (an escape, or its UTF-8 bytes) are checked, and only those FastAPI has already read for the
+    route: one that reads its own body does so with its own size and rate limits, and checks the text itself.
+    """
+    body = getattr(request, "_body", None)  # Starlette's own cache of a body that has been read
+    if body is None or "json" not in request.headers.get("content-type", ""):
+        return
+    if b"\\ud" not in body.lower() and b"\xed" not in body:
+        return
+    try:
+        json.dumps(await request.json(), ensure_ascii=False).encode()
+    except UnicodeEncodeError:
+        raise RequestValidationError([{"type": "string_unicode", "loc": ("body",),
+                                       "msg": "Text contains characters that can't be saved"}])
+    except ValueError:  # not JSON at all: the route's own parsing answers that
+        return
+
+
 # Create app
 # API docs are off unless ENABLE_API_DOCS=true, so a deployment doesn't publish its schema
 _docs = os.getenv("ENABLE_API_DOCS", "false").lower() == "true"
 app = FastAPI(
     title="ResumeAI Backend",
     lifespan=lifespan,
+    dependencies=[Depends(reject_unencodable_text)],
     docs_url="/docs" if _docs else None,
     redoc_url="/redoc" if _docs else None,
     openapi_url="/openapi.json" if _docs else None,
     telemetry=telemetry.FASTAPI_TELEMETRY,
 )
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request(request, exc: RequestValidationError):
+    """FastAPI's 422 without the rejected input.
+
+    Echoing it turned some bad requests into a 500 (NaN and lone surrogates can't be sent back as
+    JSON) and could return a secret the caller had just posted. json.dumps escapes non-ASCII.
+    """
+    detail = [{"type": e["type"], "loc": e["loc"], "msg": e["msg"]} for e in exc.errors()]
+    return Response(json.dumps({"detail": detail}), status_code=422, media_type="application/json")
 
 
 _REQUEST_ID = re.compile(r"[A-Za-z0-9._-]{8,64}")

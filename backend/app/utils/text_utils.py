@@ -100,6 +100,13 @@ def calculate_text_similarity(text1: str, text2: str) -> float:
     
     return len(intersection) / len(union) if union else 0.0
 
+def without_parentheses(text: str) -> str:
+    """Single-spaced ``text`` without its "(...)" parts, in linear time (institution and company names)."""
+    text = " ".join(text.split())
+    end = text.rfind(")") + 1  # past the last ")" no "(" can match: don't scan the rest for each one
+    return (re.sub(r" ?\(.*?\)", "", text[:end]) + text[end:]).strip()
+
+
 # Resumes, READMEs and profiles are written by the candidate and may try to
 # instruct the model, so prompts keep that text inside these tags
 UNTRUSTED_NOTE = (
@@ -109,11 +116,10 @@ UNTRUSTED_NOTE = (
 
 
 def as_data(text) -> str:
-    """Wrap candidate-controlled text in <candidate_data> tags it can't close itself."""
-    text = str(text)
-    # Repeat until none is left: removing one tag can join the pieces around it into another
-    while True:
-        text, n = re.subn(r"</?\s*candidate_data\s*>", "", text, flags=re.IGNORECASE)
-        if not n:
-            break
+    """Wrap candidate-controlled text in <candidate_data> tags it can't close itself.
+
+    Tags inside the text are renamed rather than removed: nothing is taken out, so the pieces
+    around a tag can't join into a new one, and one pass is enough however many there are.
+    """
+    text = re.sub(r"(<[\s/]*)candidate_data", r"\1candidate-data", str(text), flags=re.IGNORECASE)
     return f"<candidate_data>\n{text}\n</candidate_data>"

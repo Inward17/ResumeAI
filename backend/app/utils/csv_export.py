@@ -7,7 +7,7 @@ from datetime import datetime
 
 
 def safe_cell(value) -> str:
-    """CSV cell text; text starting with = + - @ (or tab / CR) gets a leading quote so spreadsheets don't run it."""
+    """CSV cell text; text starting with = + - @ (after any spaces), a tab or a line break gets a leading quote so spreadsheets don't run it."""
     if value is None:
         return ""
     if isinstance(value, datetime):
@@ -17,7 +17,8 @@ def safe_cell(value) -> str:
     if isinstance(value, (int, float)):
         return str(value)
     text = str(value)
-    return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text
+    risky = text[:1] in ("\t", "\r", "\n") or text.lstrip()[:1] in ("=", "+", "-", "@")
+    return "'" + text if risky else text
 
 
 def to_csv(header: list, rows: list) -> str:

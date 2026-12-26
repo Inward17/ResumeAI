@@ -11,6 +11,7 @@ reviewable". Candidate URLs are only ever fetched through Firecrawl (SSRF rule).
 """
 import hashlib
 import re
+from itertools import islice
 from typing import Iterable, List, Optional
 from urllib.parse import parse_qs, urlparse
 
@@ -24,6 +25,9 @@ DEPLOY_HOSTS = ("vercel.app", "netlify.app", "github.io", "herokuapp.com", "onre
                 "azurewebsites.net", "appspot.com", "deno.dev", "replit.app", "up.railway.app")
 _APP_ID = re.compile(r"[A-Za-z][A-Za-z0-9_.]{0,149}")
 _LIVE_WORDS = re.compile(r"\b(live|demo|deployed|hosted|link|url|website|site|visit|app)\b", re.I)
+# Each link is matched against its line and the projects around it, so both are bounded
+MAX_RESUME_LINKS = 200
+MAX_LINE_CHARS = 1000
 _YEAR = re.compile(r"\b(19[5-9]\d|20\d\d)\b")
 _PRESENT = re.compile(r"\b(present|current|ongoing|now)\b", re.I)
 
@@ -123,9 +127,10 @@ def _project_for(url: str, lines: List[str], i: Optional[int], projects: List[di
 def _line_tokens(line: str):
     yield from _URL_TOKEN.findall(line)
     rest = _URL_TOKEN.sub(" ", line)
+    says_live = bool(_LIVE_WORDS.search(rest))
     for token in _BARE_DOMAIN.findall(rest):
         host = (urlparse("https://" + token).hostname or "")
-        if _host_in(host, DEPLOY_HOSTS) or _LIVE_WORDS.search(rest):
+        if says_live or _host_in(host, DEPLOY_HOSTS):
             yield token
 
 
@@ -137,7 +142,8 @@ def from_resume(text: str, uris: Iterable[str], parsed: dict, portfolio_site: Op
     """
     projects = _projects(parsed)
     experience = [e for e in (parsed or {}).get("experience") or [] if isinstance(e, str)]
-    lines = (text or "").splitlines()
+    full_lines = (text or "").splitlines()
+    lines = [line[:MAX_LINE_CHARS] for line in full_lines]
     site_key = normalize(portfolio_site) if portfolio_site else None
     found = []
 
@@ -158,12 +164,11 @@ def from_resume(text: str, uris: Iterable[str], parsed: dict, portfolio_site: Op
         mention = job or line or "Link in the resume PDF"
         found.append(_entry(link, host, "resume", mention))
 
-    for i, line in enumerate(lines):
-        for token in _line_tokens(line):
-            add(token, i)
-    for uri in uris or []:
-        if isinstance(uri, str):
-            add(uri, None)
+    in_text = ((token, i) for i, line in enumerate(full_lines) for token in _line_tokens(line))
+    for token, i in islice(in_text, MAX_RESUME_LINKS):
+        add(token, i)
+    for uri in islice((u for u in uris or [] if isinstance(u, str)), MAX_RESUME_LINKS):
+        add(uri, None)
     return dedupe(found)
 
 
