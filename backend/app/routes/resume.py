@@ -23,6 +23,7 @@ from app.services import retention, upload_store
 from app.services.status_history import set_status
 from app.services import audit
 from app.services import app_resume
+from app.utils.work_dates import impossible_dates
 
 logger = logging.getLogger(__name__)
 
@@ -257,7 +258,10 @@ async def update_candidate_status(job_id: str, candidate_id: str, status_update:
     if not found:
         raise HTTPException(404, "Application not found")
         
-    return {"status": "success", "new_status": new_status}
+    # Rejecting doesn't cancel a booked interview (that emails the candidate): say it is still there
+    booked = await db.interviews.find_one({"job_id": job_id, "candidate_id": candidate_id, "status": "scheduled",
+                                           "end": {"$gte": datetime.utcnow()}}, {"_id": 1}) if new_status == "Rejected" else None
+    return {"status": "success", "new_status": new_status, "interview_still_booked": bool(booked)}
 
 
 @router.get("/{job_id}/candidates/{candidate_id}/history")
@@ -528,6 +532,8 @@ async def get_job_candidates(job_id: str, skip: int = 0, limit: int = 1000, afte
             "skills": _split_skills(parsed.get("skills")),
             "education": [e for e in parsed.get("education") or [] if isinstance(e, str)],
             "experience": [e for e in parsed.get("experience") or [] if isinstance(e, str)],
+            # Jobs that start in the future or end before they start: shown, and not counted in the scores
+            "date_problems": [p for e in parsed.get("experience") or [] for p in impossible_dates(e)],
             "github_url": f"https://github.com/{candidate['github_username']}" if candidate and candidate.get("github_username") else None,
             "linkedin_url": candidate.get("linkedin_url") if candidate else None,
             "filename": candidate.get("filename") if candidate else None,

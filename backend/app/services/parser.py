@@ -56,7 +56,8 @@ def parse_projects(extractions):
             "details": text
         }
         
-        lines = [line.strip() for line in text.split('-') if line.strip()]
+        # A dash between spaces or at the start of a line separates; one inside a word ("E-commerce") or brackets ("(Jan - Mar)") doesn't
+        lines = [part.strip() for part in re.split(r"\s+[-–—]\s+(?![^()]*\))|\n\s*[-–—•]\s*", text) if part.strip()]
         if lines:
             first_line = lines[0]
             duration_match = re.search(r'\((.*?)\)', first_line)
@@ -73,7 +74,8 @@ def parse_projects(extractions):
                 "MongoDB", "PostgreSQL", "MySQL", "Flask", "Django", "FastAPI", "HTML", "CSS",
                 "TypeScript", "Vue", "Angular", "Express", "Spring", "TensorFlow", "PyTorch"
             ]
-            project["technologies"] = [tech for tech in tech_keywords if tech.lower() in text.lower()]
+            project["technologies"] = [tech for tech in tech_keywords
+                                       if re.search(rf"(?<![\w+#.]){re.escape(tech)}(?![\w+#])", text, re.IGNORECASE)]
             
             if len(lines) > 1:
                 project["description"] = " - ".join(lines[1:])

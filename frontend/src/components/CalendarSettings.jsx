@@ -160,6 +160,7 @@ const CalendarSettings = () => {
           {data.calendar.map((p) => {
             const c = p.connection;
             const expired = c?.status === 'expired';
+            const noMail = !!c && !expired && !c.canSendMail;
             return (
               <div key={p.id} className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between">
                 <div className="flex min-w-0 items-start gap-3">
@@ -171,13 +172,16 @@ const CalendarSettings = () => {
                         {c.email || 'Connected'} · <RelativeDate value={c.connectedAt} />
                         {expired && <span className="ml-1 text-warning">· Access expired, reconnect</span>}
                       </p>
-                    ) : p.configured ? <p className="text-xs text-ink-3">Not connected</p> : <NotConfigured />}
+                    ) : p.configured ? (
+                      <p className="text-xs text-ink-3">Not connected{p.id === 'microsoft' && ' · Work or school accounts only'}</p>
+                    ) : <NotConfigured />}
+                    {noMail && <p className="text-xs text-warning">Email not allowed. Reconnect and allow Gmail to email candidates from this account.</p>}
                   </div>
                 </div>
                 <div className="flex shrink-0 gap-2">
-                  {p.configured && (!c || expired) && (
-                    <Button size="sm" variant="secondary" onClick={() => connect(p)} disabled={busy === p.id} aria-label={`${expired ? 'Reconnect' : 'Connect'} ${p.name}`}>
-                      {busy === p.id ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Link2 aria-hidden="true" />} {expired ? 'Reconnect' : 'Connect'}
+                  {p.configured && (!c || expired || noMail) && (
+                    <Button size="sm" variant="secondary" onClick={() => connect(p)} disabled={busy === p.id} aria-label={`${c ? 'Reconnect' : 'Connect'} ${p.name}`}>
+                      {busy === p.id ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Link2 aria-hidden="true" />} {c ? 'Reconnect' : 'Connect'}
                     </Button>
                   )}
                   {c && (

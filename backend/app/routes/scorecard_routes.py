@@ -22,7 +22,7 @@ from app.services.quota import rate_limit, refund_quota, use_quota
 
 router = APIRouter(prefix="/jobs", tags=["scorecards"])
 CARD = "/{job_id}/candidates/{candidate_id}/scorecards"
-AI_DOWN = "The AI service is down, so {what} can't be made right now. Try again later."
+AI_DOWN = "The AI service is down or at its usage limit, so {what} can't be made right now. Try again later."
 
 
 async def _require_application(job_id: str, candidate_id: str) -> None:
@@ -84,7 +84,8 @@ async def suggest_template(job: dict = Depends(require_job_action("job.edit")), 
         raise HTTPException(503, AI_DOWN.format(what="a suggested scorecard"))
     except ValueError:  # bad JSON or a draft that fails TemplateIn (ValidationError is a ValueError)
         await refund_quota(org_id, "ai_call", feature="scorecards")
-        raise HTTPException(503, "The AI service returned an unusable draft. Try again, or write the scorecard yourself.")
+        raise HTTPException(503, "The AI didn't return a usable draft. If the job description asks to judge people on things like "
+                                 "age, marital status or accent, remove that first. Then try again, or write the scorecard yourself.")
     return {"competencies": [c.model_dump() for c in draft.competencies]}
 
 

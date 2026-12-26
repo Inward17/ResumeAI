@@ -4,12 +4,14 @@ Deleting a job: its pipeline, files and the candidates who are in no other job.
 The cleanup is recorded in job_cleanups first, so an interrupted deletion can be finished by running it again.
 """
 import asyncio
+import secrets
 from datetime import datetime
+from fastapi import HTTPException
 from pymongo.errors import DuplicateKeyError
 from app.auth import AuthUser
 from app.database import db
 from app.org import reject_api_key
-from app.services import audit
+from app.services import audit, erasure, scheduling
 from app.services.candidate_removal import purge_unused_candidate
 from app.services.resume_pipeline import delete_task_files
 
@@ -20,6 +22,14 @@ PURGE_CONCURRENCY = 10  # candidates purged at the same time
 async def remove_job(job: dict, job_id: str, user: AuthUser) -> int:
     """A person deleting a job (jobs page, or removing the sample data): erase it and record job.deleted."""
     reject_api_key(user)  # erases the job's whole pipeline: a signed-in person, not an integration
+    if job.get("_id") is not None:
+        # The removal lease on every application, so no interview is booked while we look and delete
+        token = secrets.token_hex(8)
+        await erasure.start_workspace_removal([job_id], user.uid, token)
+        if await db.interviews.find_one({"job_id": job_id, **scheduling.upcoming()}, {"_id": 1}):
+            await erasure.end_workspace_removal([job_id], token)
+            raise HTTPException(409, "This job has upcoming interviews. Cancel them on the Interviews page first, so the "
+                                     "calendar events are removed and the candidates are told.")
     purged = await erase_job(job, job_id)
     await audit.record(user, "job.deleted", job.get("org_id"), target={"job_id": job_id},
                        details={"job_title": job.get("job_title"), "candidates_purged": purged})
@@ -88,9 +98,10 @@ async def erase_job_data(job: dict) -> None:
     await db.applications.delete_many({"job_id": job_id})
     await db.evaluations.delete_many({"job_id": job_id})
     await db.scorecards.delete_many({"job_id": job_id})
-    # Open scheduling links for the job stop working (already-booked interviews keep their calendar events)
-    await db.interviews.update_many({"job_id": job_id, "status": "proposed"},
-                                    {"$set": {"status": "cancelled"}, "$unset": {"token_hash": ""}})
+    # Interviews hold the candidates' names and emails, and open scheduling links stop working. A person
+    # can't delete a job with upcoming ones (remove_job). An event left on a calendar keeps a tombstone.
+    await erasure.keep_calendar_tombstones({"job_id": job_id})
+    await db.interviews.delete_many({"job_id": job_id})
     # Leftover resume files; a task still being parsed deletes its own when done
     await delete_task_files({"job_id": job_id, "status": {"$ne": "processing"}})
     # Every task of the job goes, including ones a worker is running: their status
