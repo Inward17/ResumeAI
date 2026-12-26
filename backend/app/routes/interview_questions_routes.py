@@ -24,7 +24,7 @@ RUN_LIMIT = timedelta(minutes=4)
 WAIT_STEP_SECONDS = 1
 RUNNING = "interview_questions_run_at"
 DONE_RUN = "interview_questions_run"  # id of the run that made the saved questions
-AI_DOWN = "The AI service is down, so interview questions can't be generated right now. Try again later."
+AI_DOWN = "The AI service is down or at its usage limit, so interview questions can't be generated right now. Try again later."
 
 
 async def _claim_run(application: dict) -> datetime | None:
