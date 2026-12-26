@@ -187,6 +187,11 @@ async def delete_org(body: ConfirmDelete, user: AuthUser = Depends(get_current_u
 
 # ── Invites ─────────────────────────────────────────────────────────────
 
+INVITED_JUST_NOW = "This person was invited a moment ago. Refresh to see the invitation."
+# An invite still marked as sending after this long belongs to a server that stopped, and can be replaced
+INVITE_SENDING_LIMIT = timedelta(minutes=2)
+
+
 @router.post("/org/invites")
 async def create_invite(body: InviteCreate, user: AuthUser = Depends(get_current_user)):
     m = await require_manager(user)
@@ -200,16 +205,18 @@ async def create_invite(body: InviteCreate, user: AuthUser = Depends(get_current
     invite = {
         "org_id": m["org_id"], "email": email, "role": body.role, "token": secrets.token_urlsafe(24),
         "status": "pending", "invited_by": user.uid, "invited_by_name": inviter,
-        "created_at": now, "expires_at": now + INVITE_TTL,
+        "created_at": now, "expires_at": now + INVITE_TTL, "sending_since": now,
     }
     # Re-inviting replaces the earlier pending invite. Saved before the email goes out, so of several
     # requests sent at once only one gets through and the emailed link is the one that works.
-    if earlier := await db.invites.find_one({"org_id": m["org_id"], "email": email, "status": "pending"}, {"_id": 1}):
+    if earlier := await db.invites.find_one({"org_id": m["org_id"], "email": email, "status": "pending"}, {"sending_since": 1}):
+        if (earlier.get("sending_since") or datetime.min) > now - INVITE_SENDING_LIMIT:
+            raise HTTPException(409, INVITED_JUST_NOW)  # its email is on the way: replacing it would break that link
         await db.invites.update_one({"_id": earlier["_id"], "status": "pending"}, {"$set": {"status": "revoked"}})
     try:
         invite["_id"] = (await db.invites.insert_one(invite)).inserted_id
     except DuplicateKeyError:
-        raise HTTPException(409, f"{email} was invited a moment ago. Refresh to see the invitation.")
+        raise HTTPException(409, INVITED_JUST_NOW)
 
     # At most one invite email per address per workspace per day; re-inviting sooner gives a new link only.
     # Reserved atomically before sending so parallel requests can't both email the same address.
@@ -229,7 +236,7 @@ async def create_invite(body: InviteCreate, user: AuthUser = Depends(get_current
             await db.invite_email_locks.delete_one({"_id": lock_id, "expires_at": lock_until})
     sent = {"email_sent": error is None, "email_error": error}
     invite.update(sent)
-    await db.invites.update_one({"_id": invite["_id"]}, {"$set": sent})
+    await db.invites.update_one({"_id": invite["_id"]}, {"$set": sent, "$unset": {"sending_since": ""}})
     await audit.record(user, "invite.created", m["org_id"], target={"invite_id": str(invite["_id"])},
                        details={"role": body.role, "email_sent": error is None})
     return _invite_out(invite, True)

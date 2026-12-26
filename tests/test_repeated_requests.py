@@ -106,6 +106,30 @@ class TestOneInvite:
         pending = [i async for i in mock_db.invites.find({"status": "pending"})]
         assert len(pending) == 1 and links[1].endswith(pending[0]["token"]) and links[0] != links[1]
 
+    async def test_an_invite_whose_email_is_being_sent_is_not_replaced(self, client, mock_db):
+        await _index(mock_db, "one_pending_invite_per_email")
+        sending, answered = asyncio.Event(), asyncio.Event()
+
+        async def slow_mail(*_, **__):
+            sending.set()
+            await answered.wait()
+
+        with patch("app.routes.org_routes.send_invite_email", new=slow_mail):
+            first = asyncio.create_task(client.post("/api/org/invites", json={"email": "a@example.com"}))
+            await sending.wait()
+            assert (await client.post("/api/org/invites", json={"email": "a@example.com"})).status_code == 409
+            answered.set()
+            link = (await first).json()["join_url"]
+        pending = await mock_db.invites.find_one({"status": "pending"})
+        assert link.endswith(pending["token"]) and pending["email_sent"] and "sending_since" not in pending
+
+    async def test_an_invite_left_sending_by_a_stopped_server_can_be_replaced(self, client, mock_db):
+        org_id = (await client.get("/api/org")).json()["id"]
+        await mock_db.invites.insert_one({"org_id": org_id, "email": "a@example.com", "status": "pending", "token": "old",
+                                          "sending_since": datetime.utcnow() - timedelta(minutes=3)})
+        assert (await client.post("/api/org/invites", json={"email": "a@example.com"})).status_code == 200
+        assert (await mock_db.invites.find_one({"token": "old"}))["status"] == "revoked"
+
     async def test_startup_keeps_the_newest_of_old_repeats(self, mock_db):
         from app import database
         now = datetime(2026, 12, 1)
@@ -150,6 +174,19 @@ class TestOneAiRun:
             # Asked for again on purpose: a new run
             assert (await client.get(url + "?regenerate=true")).json()["questions"][0]["n"] == 2
         assert "interview_questions_run_at" not in await mock_db.applications.find_one({"candidate_id": "c1"})
+
+    async def test_a_new_run_with_the_same_questions_is_a_success(self, client, mock_db, url):
+        same = [{"question": "Why?"}]
+
+        async def generate(**_):
+            await asyncio.sleep(0.2)
+            return same
+
+        with patch("app.routes.interview_questions_routes.generate_interview_questions", new=generate):
+            await client.get(url)
+            answers = await asyncio.gather(*(client.get(url + "?regenerate=true") for _ in range(3)))
+        assert [a.status_code for a in answers] == [200] * 3 and all(a.json()["questions"] == same for a in answers)
+        assert await self._charged(mock_db) == 2
 
     async def test_a_failed_run_frees_the_next_one(self, client, mock_db, url):
         ai, calls = self._ai(None)

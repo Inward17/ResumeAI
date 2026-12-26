@@ -4,6 +4,7 @@ Uses Groq API, caches results in the applications collection.
 """
 import asyncio
 from datetime import datetime, timedelta
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
 from app.auth import AuthUser, get_current_user, refuse_sample, require_job_action
@@ -22,6 +23,7 @@ router = APIRouter(prefix="/jobs", tags=["interview-questions"])
 RUN_LIMIT = timedelta(minutes=4)
 WAIT_STEP_SECONDS = 1
 RUNNING = "interview_questions_run_at"
+DONE_RUN = "interview_questions_run"  # id of the run that made the saved questions
 AI_DOWN = "The AI service is down, so interview questions can't be generated right now. Try again later."
 
 
@@ -106,7 +108,8 @@ async def get_interview_questions(job_id: str, candidate_id: str, regenerate: bo
         if not now:
             raise HTTPException(404, "Candidate not found")
         fresh = now.get("interview_questions")
-        if fresh and fresh != cached:
+        # By run, not by content: a new run may well come back with the same questions
+        if fresh and (now.get(DONE_RUN) != application.get(DONE_RUN) or not cached):
             return {"status": "success", "questions": hide(fresh), "cached": True,
                     "stale": now.get("interview_questions_cover_letter_at") != letter_at}
         if not run:
@@ -129,7 +132,8 @@ async def get_interview_questions(job_id: str, candidate_id: str, regenerate: bo
             # ── 4. Cache on the existing application (never create one) ──────
             await db.applications.update_one(
                 {"_id": application["_id"]},
-                {"$set": {"interview_questions": questions, "interview_questions_cover_letter_at": letter_at}},
+                {"$set": {"interview_questions": questions, "interview_questions_cover_letter_at": letter_at,
+                          DONE_RUN: uuid4().hex}},
             )
             print(f"[InterviewQ] ✅ Cached {len(questions)} questions for {candidate_id}")
             return {"status": "success", "questions": hide(questions), "cached": False, "stale": False}
