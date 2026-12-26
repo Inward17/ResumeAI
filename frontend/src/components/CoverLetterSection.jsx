@@ -169,7 +169,7 @@ const CoverLetterSection = ({ jobId, candidateId }) => {
 
           <details className="group rounded-lg border border-line bg-surface">
             <summary className="cursor-pointer px-3 py-2 text-sm font-medium text-ink-2 hover:text-ink">Show the letter</summary>
-            <p className="max-h-80 overflow-y-auto whitespace-pre-wrap border-t border-line px-3 py-2 text-sm leading-relaxed text-ink-2">
+            <p tabIndex={0} role="region" aria-label="Cover letter" className="max-h-80 overflow-y-auto whitespace-pre-wrap border-t border-line px-3 py-2 text-sm leading-relaxed text-ink-2">
               {letter.text}
             </p>
             {letter.truncated && <p className="px-3 pb-2 text-xs text-ink-3">Shortened: the letter was longer than the stored limit.</p>}

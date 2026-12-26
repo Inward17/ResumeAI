@@ -17,7 +17,7 @@ router = APIRouter(prefix="/jobs", tags=["job-descriptions"])
 Short = Annotated[str, StringConstraints(strip_whitespace=True, max_length=120)]
 Skill = Annotated[str, StringConstraints(strip_whitespace=True, max_length=60)]
 
-AI_DOWN = "The AI service is down, so the job description can't be written right now. Try again later or write it yourself."
+AI_DOWN = "The AI service is down or at its usage limit, so the job description can't be written right now. Try again later or write it yourself."
 AI_BAD_ANSWER = "The AI service gave an unusable answer, so no job description was written. Try again."
 
 

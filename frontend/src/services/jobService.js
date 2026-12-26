@@ -68,10 +68,13 @@ export const getJobs = async () => {
     return rawJobs.map(transformJobFromAPI);
 };
 
+/** Only "no such thing" answers count as missing; anything else is an outage, not a deletion */
+const loadError = (response, message) => Object.assign(new Error(message), { notFound: [400, 403, 404].includes(response.status) });
+
 /** Fetch a single job by ID (GET /api/jobs/:id) */
 export const getJob = async (jobId) => {
     const response = await apiFetch(`/api/jobs/${jobId}`);
-    if (!response.ok) throw new Error('Failed to fetch job');
+    if (!response.ok) throw loadError(response, 'Failed to fetch job');
     return transformJobFromAPI(await response.json());
 };
 
@@ -194,7 +197,7 @@ export const getJobCandidates = async (jobId) => {
         // Cursor paging: candidates added or removed meanwhile neither shift nor drop later pages
         const cursor = after ? `&after=${encodeURIComponent(after)}` : '';
         const response = await apiFetch(`/api/v1/jobs/${jobId}/candidates?limit=${CANDIDATE_PAGE}${cursor}`);
-        if (!response.ok) throw new Error('Failed to fetch candidates');
+        if (!response.ok) throw loadError(response, 'Failed to fetch candidates');
         const data = await response.json();
         // Defensive: never list anyone twice
         for (const c of data.candidates || []) {
@@ -253,6 +256,8 @@ const transformCandidateFromAPI = (c) => ({
     hiddenText: c.hidden_text && Number(c.hidden_text.chars) > 0
         ? { chars: Number(c.hidden_text.chars), excerpt: String(c.hidden_text.excerpt || '') }
         : null,
+    // Work dates that can't be right, e.g. "2031 to 2035: starts in the future"
+    dateProblems: Array.isArray(c.date_problems) ? c.date_problems.map(String) : [],
     // Set when the hidden-text check couldn't run, so nothing was scored automatically
     scoreNote: c.score_note ? String(c.score_note) : null,
     codingProfiles: Array.isArray(c.coding_profiles) ? c.coding_profiles.map(transformCodingProfile) : [],
@@ -332,7 +337,7 @@ const transformPortfolio = (p) => ({
 export const getJobCandidate = async (jobId, candidateId) => {
     const candidates = await getJobCandidates(jobId);
     const candidate = candidates.find(c => c.id === candidateId);
-    if (!candidate) throw new Error('Candidate not found for this job');
+    if (!candidate) throw Object.assign(new Error('Candidate not found for this job'), { notFound: true });
     return candidate;
 };
 
@@ -346,6 +351,8 @@ const UPLOAD_BATCH_SIZE = 10;
 export const uploadResumes = async (jobId, files, onProgress) => {
     const list = Array.from(files);
     const saved = [];
+    const skipped = [];
+    let sent = 0;
     for (let i = 0; i < list.length; i += UPLOAD_BATCH_SIZE) {
         const formData = new FormData();
         list.slice(i, i + UPLOAD_BATCH_SIZE).forEach(f => formData.append('files', f));
@@ -355,13 +362,20 @@ export const uploadResumes = async (jobId, files, onProgress) => {
         });
         if (!response.ok) {
             const err = await response.json().catch(() => ({}));
-            throw new Error(errorDetail(err.detail) || `Upload failed after ${saved.length} of ${list.length} files`);
+            const reason = errorDetail(err.detail) || `Upload failed after ${saved.length} of ${list.length} files`;
+            // A batch where no file could be used: the other batches still go
+            if (![400, 413].includes(response.status) || list.length <= UPLOAD_BATCH_SIZE) throw new Error(reason);
+            skipped.push(...list.slice(i, i + UPLOAD_BATCH_SIZE).map((f) => ({ filename: f.name, reason })));
+            sent += Math.min(UPLOAD_BATCH_SIZE, list.length - i);
+            continue;
         }
         const data = await response.json();
         saved.push(...(data.saved || []));
-        if (onProgress) onProgress(saved.length, list.length);
+        skipped.push(...(data.skipped || []));
+        sent += Math.min(UPLOAD_BATCH_SIZE, list.length - i);
+        if (onProgress) onProgress(sent, list.length);
     }
-    return { status: 'accepted', saved };
+    return { status: 'accepted', saved, skipped };
 };
 
 /** Resume processing progress (GET /api/v1/jobs/:id/tasks) */
@@ -405,7 +419,8 @@ export const updateCandidateStatus = async (jobId, candidateId, status) => {
  */
 export const getInterviewQuestions = async (jobId, candidateId, regenerate = false) => {
     const response = await apiFetch(
-        `/api/jobs/${jobId}/candidates/${candidateId}/interview-questions${regenerate ? '?regenerate=true' : ''}`
+        `/api/jobs/${jobId}/candidates/${candidateId}/interview-questions${regenerate ? '?regenerate=true' : ''}`,
+        { timeout: 150_000 }, // the AI writes them during this request
     );
     if (!response.ok) {
         const err = await response.json().catch(() => ({}));
@@ -477,7 +492,7 @@ export const generateJobDescription = async ({ title, seniority, location, emplo
     }
     const d = await response.json();
     return {
-        description: d.job_description,
+        description: d.job_description || '',
         requiredSkills: d.required_skills || [],
         preferredSkills: d.preferred_skills || [],
         inclusiveLanguageNotes: d.inclusive_language_notes || [],
