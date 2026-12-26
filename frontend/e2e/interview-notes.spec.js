@@ -72,3 +72,24 @@ test('text typed while an earlier draft is still saving is kept', async ({ page,
   await page.reload();
   await expect(page.getByLabel(/Evidence/)).toHaveValue('Second, longer version.');
 });
+
+test('a submitted scorecard is locked while its changes are being sent', async ({ page, api }) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  const mine = { status: 'submitted', submitted_at: '2026-12-20T10:00:00Z', recommendation: 'yes', summary: 'Good.',
+    ratings: [{ competency_id: 'design', rating: 3, evidence: 'Explained the rollback plan step by step.', question_ids: [] }] };
+  const route = (path, answer) => page.route((u) => u.href.startsWith(API_URL) && path.test(u.pathname), (r) => (
+    r.request().method() === 'OPTIONS' ? r.fulfill(preflight) : answer(r)));
+  await route(/\/scorecards$/, (r) => reply(r, {
+    template: [{ id: 'design', name: 'Design', anchors: ['', '', '', ''], weight: 1 }], mine, locked: false, others: [], interviewers: [] }));
+  await route(/\/scorecards\/mine$/, async (r) => { await held; return reply(r, { mine: { ...mine, ...r.request().postDataJSON() } }); });
+  await page.goto(api.url);
+  await page.getByRole('button', { name: /scorecard/i }).first().click();
+  const evidence = page.getByLabel(/Evidence/);
+  await evidence.fill('Explained the rollback plan and its risks.');
+  await page.getByRole('button', { name: 'Submit changes' }).click();
+  await expect(evidence).toBeDisabled();
+  release();
+  await expect(evidence).toBeEnabled();
+  await expect(evidence).toHaveValue('Explained the rollback plan and its risks.');
+});

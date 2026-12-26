@@ -261,7 +261,7 @@ export const ScorecardForm = ({ jobId, candidateId, onSubmitted }) => {
       dirty.current = false;
       pending.current = null;
       const mine = await saveMyScorecard(jobId, candidateId, { ...form, submit: true });
-      clearDraft(draftKey);
+      clearSaved(draftKey, form);
       setData((d) => ({ ...d, mine }));
       setShowProblems(false);
       toast({ title: submitted ? 'Scorecard updated' : 'Scorecard submitted' });
@@ -286,7 +286,8 @@ export const ScorecardForm = ({ jobId, candidateId, onSubmitted }) => {
   const issues = showProblems ? problems(data.template, form) : [];
 
   return (
-    <div className="space-y-5 p-4">
+    // Locked while it is sent: text typed now would look submitted without being it
+    <fieldset disabled={submitting} className="min-w-0 space-y-5 p-4">
       <p className="text-xs text-ink-3" role="status">
         {submitted ? `Submitted ${formatDate(data.mine.submittedAt)}. ${dirty.current ? 'You have changes that aren\'t submitted yet.' : 'Changes are saved only when you submit again.'}`
           : saveState === 'saving' ? 'Saving draft…' : saveState === 'saved' ? 'Draft saved. Only you can see it.'
@@ -364,7 +365,7 @@ export const ScorecardForm = ({ jobId, candidateId, onSubmitted }) => {
         {submitting ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Send aria-hidden="true" />}
         {submitting ? 'Submitting…' : submitted ? 'Submit changes' : 'Submit scorecard'}
       </Button>
-    </div>
+    </fieldset>
   );
 };
 
