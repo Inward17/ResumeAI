@@ -87,7 +87,7 @@ class TestRestrictedRoles:
         assert (await client.post(f"/api/v1/jobs/{assigned}/candidates/cand-a/cover-letter", json={"text": "hi"})).status_code == 403
 
         # Evaluations are open to every role on an assigned job
-        evaluation = {"questions": [], "total_score": 50, "total_selected": 1, "total_possible": 2}
+        evaluation = {"questions": [{"question_id": 1, "question": "Q1", "total_tags": 2, "selected_tags": ["a"]}]}
         assert (await client.post(f"/api/jobs/{assigned}/candidates/cand-a/evaluation", json=evaluation)).status_code == 200
 
         status = await client.put(f"/api/v1/jobs/{assigned}/candidates/cand-a/status", json={"status": "Shortlisted"})

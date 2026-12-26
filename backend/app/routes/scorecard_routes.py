@@ -5,6 +5,7 @@ Structured interview scorecards (logic in app/services/scorecards.py).
 - One `scorecards` doc per job x candidate x interviewer: status requested -> draft -> submitted.
 - Interviewers who owe a scorecard see only their own until they submit it.
 """
+import secrets
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -12,7 +13,7 @@ from pydantic import BaseModel
 
 from app.auth import AuthUser, get_current_user, refuse_sample, require_job_action, require_job_owner
 from app.database import db
-from app.org import RESTRICTED_ROLES, ensure_org, role_label
+from app.org import RESTRICTED_ROLES, access, ensure_org, role_label
 from app.services.status_history import move_to_interview
 from app.services import audit, erasure
 from app.services import scorecards as sc
@@ -44,11 +45,11 @@ async def _cards(job_id: str, candidate_id: str) -> list:
     return await db.scorecards.find({"job_id": job_id, "candidate_id": candidate_id}, {"_id": 0}).to_list(100)
 
 
-async def _visible_cards(job_id: str, candidate_id: str, uid: str):
+async def _visible_cards(job_id: str, candidate_id: str, user: AuthUser):
     """(all cards, caller's card, whether the caller must submit before seeing others)."""
     cards = await _cards(job_id, candidate_id)
-    mine = next((c for c in cards if c["author_uid"] == uid), None)
-    return cards, mine, sc.must_submit_first(mine)
+    mine = next((c for c in cards if c["author_uid"] == user.uid), None)
+    return cards, mine, sc.must_submit_first(mine, (await access(user))["role"])
 
 
 # ── Template ─────────────────────────────────────────────────────────────
@@ -61,7 +62,15 @@ async def get_template(job: dict = Depends(require_job_owner)):
 @router.put("/{job_id}/scorecard")
 async def save_template(body: sc.TemplateIn, job: dict = Depends(require_job_action("job.edit")),
                         user: AuthUser = Depends(get_current_user)):
-    scorecard = {"competencies": [c.model_dump() for c in body.competencies],
+    old, new = _template(job), [c.model_dump() for c in body.competencies]
+    for cid in sc.replaced(old, new):  # a new id, so ratings of the old competency don't show under the new name
+        next(c for c in new if c["id"] == cid)["id"] = secrets.token_hex(4)
+    # Ratings of what is now gone keep the name and weight they were given under
+    for c in old:
+        if c["id"] not in {n["id"] for n in new}:
+            await db.scorecards.update_many({"job_id": str(job["_id"]), "ratings.competency_id": c["id"]},
+                                            {"$set": {"ratings.$.name": c["name"], "ratings.$.weight": c["weight"]}})
+    scorecard = {"competencies": new,
                  "updated_at": datetime.utcnow(), "updated_by": user.name or user.email or user.uid}
     await db.jobs.update_one({"_id": job["_id"]}, {"$set": {"scorecard": scorecard}})
     await audit.record(user, "job.scorecard_updated", job["org_id"], target={"job_id": str(job["_id"])},
@@ -108,7 +117,7 @@ async def scorecard_counts(job_id: str):
 async def get_scorecards(job_id: str, candidate_id: str, job: dict = Depends(require_job_owner),
                          user: AuthUser = Depends(get_current_user)):
     await _require_application(job_id, candidate_id)
-    cards, mine, locked = await _visible_cards(job_id, candidate_id, user.uid)
+    cards, mine, locked = await _visible_cards(job_id, candidate_id, user)
     others = [] if locked else [_card_out(c) for c in cards if c["author_uid"] != user.uid and c["status"] == "submitted"]
     return {
         "template": _template(job),
@@ -197,9 +206,9 @@ async def cancel_request(job_id: str, candidate_id: str, uid: str):
 
 # ── Evidence summary ─────────────────────────────────────────────────────
 
-async def _summary_inputs(job_id: str, candidate_id: str, job: dict, uid: str):
+async def _summary_inputs(job_id: str, candidate_id: str, job: dict, user: AuthUser):
     await _require_application(job_id, candidate_id)
-    cards, _, locked = await _visible_cards(job_id, candidate_id, uid)
+    cards, _, locked = await _visible_cards(job_id, candidate_id, user)
     if locked:
         raise HTTPException(403, "Submit your own scorecard first: other interviewers' ratings stay hidden until you do.")
     return _template(job), cards
@@ -208,9 +217,10 @@ async def _summary_inputs(job_id: str, candidate_id: str, job: dict, uid: str):
 @router.get(CARD + "/summary")
 async def evidence_summary(job_id: str, candidate_id: str, job: dict = Depends(require_job_owner),
                            user: AuthUser = Depends(get_current_user)):
-    template, cards = await _summary_inputs(job_id, candidate_id, job, user.uid)
-    evaluation = await db.evaluations.find_one({"job_id": job_id, "candidate_id": candidate_id}, {"questions": 1})
-    return {"summary": sc.aggregate(template, cards, evaluation), "has_template": bool(template)}
+    template, cards = await _summary_inputs(job_id, candidate_id, job, user)
+    evaluations = await db.evaluations.find({"job_id": job_id, "candidate_id": candidate_id},
+                                            {"questions": 1, "submitted_by": 1}).to_list(100)
+    return {"summary": sc.aggregate(template, cards, evaluations), "has_template": bool(template)}
 
 
 @router.post(CARD + "/brief")
@@ -218,7 +228,7 @@ async def evidence_brief(job_id: str, candidate_id: str, job: dict = Depends(req
                          user: AuthUser = Depends(get_current_user)):
     """AI summary of the submitted evidence notes only, citing the interviewer behind each point."""
     await rate_limit(user.uid, "ai")
-    template, cards = await _summary_inputs(job_id, candidate_id, job, user.uid)
+    template, cards = await _summary_inputs(job_id, candidate_id, job, user)
     if not any(c["status"] == "submitted" for c in cards):
         raise HTTPException(409, "No submitted scorecards to summarise yet")
     org_id = await ensure_org(user)

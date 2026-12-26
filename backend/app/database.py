@@ -122,6 +122,7 @@ _INDEXES = [
     ("slack_connections", [("org_id", ASCENDING)], {"unique": True}),
     ("interviews", [("org_id", ASCENDING), ("start", ASCENDING)], {}),
     ("interviews", [("token_hash", ASCENDING)], {"unique": True, "sparse": True}),
+    ("evaluations", [("job_id", ASCENDING), ("candidate_id", ASCENDING), ("submitted_by", ASCENDING)], {"unique": True}),
     ("interviews", [("interviewer_uids", ASCENDING), ("status", ASCENDING), ("start", ASCENDING)], {}),
     # Unfinished job deletions (app/routes/job_routes.py finish_job_cleanup)
     ("job_cleanups", [("job_id", ASCENDING)], {"unique": True}),

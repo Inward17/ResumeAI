@@ -13,6 +13,8 @@ import Modal from './Modal';
 import { useToast } from '../hooks/use-toast';
 import { cn } from '../lib/utils';
 import { usePermissions } from '../lib/permissions';
+import { clearDraft, readDraft, writeDraft } from '../lib/draft';
+import { useAuth } from '../hooks/useAuth';
 import { getEvaluation } from '../services/jobService';
 import { getOrg } from '../services/orgService';
 import {
@@ -186,6 +188,11 @@ const problems = (template, form) => {
   return out;
 };
 
+/** Forget the stored draft once it is saved; newer text typed while it was saving stays. */
+const clearSaved = (key, saved) => {
+  if (JSON.stringify(readDraft(key)) === JSON.stringify(saved)) clearDraft(key);
+};
+
 /** Ratings 1-4 (or not assessed) with required evidence, recommendation and summary. */
 export const ScorecardForm = ({ jobId, candidateId, onSubmitted }) => {
   const { toast } = useToast();
@@ -197,6 +204,8 @@ export const ScorecardForm = ({ jobId, candidateId, onSubmitted }) => {
   const [submitting, setSubmitting] = useState(false);
   const [showProblems, setShowProblems] = useState(false);
   const dirty = useRef(false);
+  const { user } = useAuth();
+  const draftKey = `scorecard.${user?.uid}.${jobId}.${candidateId}`;
   const pending = useRef(null); // unsaved draft, flushed if the form closes before the autosave timer fires
 
   const load = useCallback(async () => {
@@ -204,19 +213,23 @@ export const ScorecardForm = ({ jobId, candidateId, onSubmitted }) => {
     try {
       const [d, evaluation] = await Promise.all([getScorecards(jobId, candidateId), getEvaluation(jobId, candidateId).catch(() => null)]);
       setData(d);
-      setForm(fromCard(d.template, d.mine));
-      setQuestions(evaluation?.questions || []);
-      dirty.current = false;
+      setQuestions(evaluation?.evaluation?.questions || []);
+      // Text typed just before a refresh, or changes to a submitted card that weren't submitted
+      const unsent = readDraft(draftKey);
+      setForm(fromCard(d.template, unsent || d.mine));
+      dirty.current = !!unsent;
       pending.current = null;
     } catch (err) { setLoadError(err.message); }
-  }, [jobId, candidateId]);
+  }, [jobId, candidateId, draftKey]);
   useEffect(() => { load(); }, [load]);
 
   const submitted = data?.mine?.status === 'submitted';
 
   // Drafts autosave a moment after the last change; a submitted card is only saved by submitting again
   useEffect(() => {
-    if (!form || !dirty.current || submitted) return undefined;
+    if (!form || !dirty.current) return undefined;
+    writeDraft(draftKey, form);
+    if (submitted) return undefined;
     pending.current = form;
     const timer = setTimeout(async () => {
       pending.current = null;
@@ -225,15 +238,17 @@ export const ScorecardForm = ({ jobId, candidateId, onSubmitted }) => {
         const mine = await saveMyScorecard(jobId, candidateId, { ...form, submit: false });
         setData((d) => ({ ...d, mine }));
         dirty.current = false;
+        clearSaved(draftKey, form);
         setSaveState('saved');
       } catch { setSaveState('error'); }
     }, 1500);
     return () => clearTimeout(timer);
-  }, [form, submitted, jobId, candidateId]);
+  }, [form, submitted, jobId, candidateId, draftKey]);
   useEffect(() => () => {
     // Unmount (panel or form closed): save the last edits instead of dropping them
-    if (pending.current) saveMyScorecard(jobId, candidateId, { ...pending.current, submit: false }).catch(() => {});
-  }, [jobId, candidateId]);
+    const unsaved = pending.current;
+    if (unsaved) saveMyScorecard(jobId, candidateId, { ...unsaved, submit: false }).then(() => clearSaved(draftKey, unsaved)).catch(() => {});
+  }, [jobId, candidateId, draftKey]);
 
   const change = (patch) => { dirty.current = true; setSaveState(null); setForm((f) => ({ ...f, ...patch })); };
   const changeRating = (i, patch) => change({ ratings: form.ratings.map((r, j) => (j === i ? { ...r, ...patch } : r)) });
@@ -246,6 +261,7 @@ export const ScorecardForm = ({ jobId, candidateId, onSubmitted }) => {
       dirty.current = false;
       pending.current = null;
       const mine = await saveMyScorecard(jobId, candidateId, { ...form, submit: true });
+      clearSaved(draftKey, form);
       setData((d) => ({ ...d, mine }));
       setShowProblems(false);
       toast({ title: submitted ? 'Scorecard updated' : 'Scorecard submitted' });
@@ -270,9 +286,10 @@ export const ScorecardForm = ({ jobId, candidateId, onSubmitted }) => {
   const issues = showProblems ? problems(data.template, form) : [];
 
   return (
-    <div className="space-y-5 p-4">
+    // Locked while it is sent: text typed now would look submitted without being it
+    <fieldset disabled={submitting} className="min-w-0 space-y-5 p-4">
       <p className="text-xs text-ink-3" role="status">
-        {submitted ? `Submitted ${formatDate(data.mine.submittedAt)}. Changes are saved only when you submit again.`
+        {submitted ? `Submitted ${formatDate(data.mine.submittedAt)}. ${dirty.current ? 'You have changes that aren\'t submitted yet.' : 'Changes are saved only when you submit again.'}`
           : saveState === 'saving' ? 'Saving draft…' : saveState === 'saved' ? 'Draft saved. Only you can see it.'
             : saveState === 'error' ? 'Could not save the draft. Keep this page open and try again.'
               : 'Drafts save automatically and stay private. Other interviewers\' scorecards stay hidden until you submit yours.'}
@@ -348,7 +365,7 @@ export const ScorecardForm = ({ jobId, candidateId, onSubmitted }) => {
         {submitting ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Send aria-hidden="true" />}
         {submitting ? 'Submitting…' : submitted ? 'Submit changes' : 'Submit scorecard'}
       </Button>
-    </div>
+    </fieldset>
   );
 };
 
@@ -400,7 +417,7 @@ const Summary = ({ summary }) => (
       {summary.competencies.map((c) => (
         <li key={c.id} className="rounded-lg border border-line bg-surface p-3">
           <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-            <span className="font-medium text-ink">{c.name}</span>
+            <span className="font-medium text-ink">{c.name}{c.retired && <Tag className="ml-2">No longer on the scorecard</Tag>}</span>
             <span className="flex items-center gap-2 text-xs tabular-nums text-ink-3">
               {c.mean == null ? 'Not rated' : <>mean <span className="font-semibold text-ink">{c.mean}/4</span> · spread {c.spread} · {c.ratings} rating{c.ratings === 1 ? '' : 's'}</>}
               {c.disagreement && <Tag className="bg-warning-soft text-warning">Interviewers disagree</Tag>}
