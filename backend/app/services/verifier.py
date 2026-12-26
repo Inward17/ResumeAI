@@ -3,10 +3,12 @@ Verifier service - handles verification, scoring, and variation generation
 """
 import re
 import asyncio
+import unicodedata
 from typing import List, Dict
 from rapidfuzz import fuzz
 import tldextract
 from itertools import permutations
+from urllib.parse import urlsplit
 
 from app.services.search import search_web, firecrawl_search
 
@@ -123,14 +125,80 @@ def _clean_education_name(name: str) -> str:
 
 
 # ============================================================================
+# WHICH RESULTS COUNT
+# ============================================================================
+
+# Words that don't tell one organisation from another
+_GENERIC_WORDS = set((
+    "the a an of and for in at co company corp corporation inc incorporated llc llp ltd limited plc gmbh pvt private "
+    "group holdings technologies technology tech solutions solution services service systems works work consulting "
+    "international global india university college institute school academy education").split())
+_AD_LINK = re.compile(r"duckduckgo\.com/(?:y\.js|l/|go/)|/aclk\b|bing\.com/aclick|googleadservices|doubleclick", re.IGNORECASE)
+_FOR_SALE = re.compile(
+    r"(?:domain(?:\s+name)?|website|\.\w{2,6})\s+(?:is|may\s+be|are)?\s*(?:now\s+)?(?:available\s+)?(?:for\s+sale|parked)"
+    r"|(?:buy|purchase|acquire)\s+(?:this|the)\s+domain", re.IGNORECASE)
+_SHOP_WORDS = re.compile(r"premium\s+domain|domain\s+(?:broker|marketplace)", re.IGNORECASE)
+_DOMAIN_SHOPS = {"hugedomains", "sedo", "sedoparking", "afternic", "dan", "bodis", "parkingcrew", "brandbucket", "undeveloped"}
+# A result that doesn't name the organisation: below every "found" tag (compute_score)
+_NOT_NAMED = 30
+
+
+def _plain(text) -> str:
+    """Lower case without accents: "Nestlé" and "nestle" are the same name."""
+    return "".join(c for c in unicodedata.normalize("NFKD", str(text or "").lower()) if not unicodedata.combining(c))
+
+
+def _usable(result: dict, name: str) -> bool:
+    """False for adverts and pages selling a domain name: they say nothing about an organisation.
+
+    The organisation can itself be a domain shop (Sedo): then only its sale listings are left out.
+    """
+    url = result.get('href') or ''
+    if urlsplit(url).scheme not in ("http", "https") or _AD_LINK.search(url):
+        return False
+    text = f"{result.get('title') or ''} {result.get('body') or ''}"
+    if _FOR_SALE.search(text):
+        return False
+    domain = tldextract.extract(url).domain.lower()
+    employer_is_shop = domain in _DOMAIN_SHOPS and domain in re.sub(r"\W", "", _plain(name))
+    return employer_is_shop or (domain not in _DOMAIN_SHOPS and not _SHOP_WORDS.search(text))
+
+
+def _names_it(result: dict, name: str, field_type: str) -> bool:
+    """True if the result has every distinctive word of the name (small spelling differences
+    allowed), or sits on the domain that is its initials (tcs.com)."""
+    clean = _clean_education_name(name) if field_type in ("education", "university") else _clean_company_name(name)
+    clean = _plain(clean)
+    words = re.findall(r"\w+", clean)
+    distinctive = [w for w in words if w not in _GENERIC_WORDS] or words
+    if not distinctive:
+        return False
+    domain = tldextract.extract(result.get('href') or '').domain.lower()
+    initials = {_generate_abbreviation(clean), "".join(w[0] for w in words if w not in ("of", "the", "and", "for", "in", "at"))}
+    # Two letters fit many names: the page must also call itself that ("HP" on hp.com)
+    if domain in initials and (len(domain) >= 3 or (
+            len(domain) == 2 and re.search(rf"\b{re.escape(domain.upper())}\b", result.get("title") or ""))):
+        return True
+    found = re.findall(r"\w+", _plain(f"{result.get('title') or ''} {result.get('body') or ''}"))
+    # "J.P. Morgan", "JP Morgan" and "JPMorgan" are one name: compare it written together too
+    together = {"".join(found[i:i + n]) for n in range(2, 5) for i in range(len(found) - n + 1)} | set(found)
+    for joined in {"".join(distinctive), "".join(words)}:
+        if joined in together or (len(joined) >= 5 and joined in domain.replace("-", "")):
+            return True
+    text = set(found)
+    return all(w in text or (len(w) >= 3 and w in domain)
+               or (len(w) >= 6 and any(fuzz.ratio(w, t) >= 88 for t in text if len(t) >= 5)) for w in distinctive)
+
+
+# ============================================================================
 # SCORING & VERIFICATION
 # ============================================================================
 
 def score_result(result: dict, name: str, field_type: str) -> dict:
     """Score a single search result"""
     url = result.get('href', '')
-    title = result.get('title', '').lower()
-    snippet = result.get('body', '').lower()
+    title = _plain(result.get('title'))
+    snippet = _plain(result.get('body'))
     
     # Extract domain
     domain_info = tldextract.extract(url)
@@ -140,8 +208,8 @@ def score_result(result: dict, name: str, field_type: str) -> dict:
     confidence = 0
     match_type = "no_match"
     
-    clean_name = (_clean_education_name(name) if field_type in ("education", "university")
-                  else _clean_company_name(name)).lower()
+    clean_name = _plain(_clean_education_name(name) if field_type in ("education", "university")
+                        else _clean_company_name(name))
     
     # Text similarity (title + snippet)
     text_sim = max(
@@ -266,16 +334,18 @@ async def verify_entity(name: str, field_type: str) -> dict:
     variations = generate_variations(name, field_type)
     
     # Search with variations until we find results
-    results = []
+    results, answered = [], False
     for variation in variations[:5]:  # Try top 5 variations
-        results = await search_web(variation, field_type)
+        found = await search_web(variation, field_type)
+        answered = answered or bool(found)
+        results = [r for r in found or [] if _usable(r, name)]
         if results:
             break
     
     if not results:
         # DuckDuckGo often answers datacenter IPs with nothing: ask Firecrawl once
-        results = await firecrawl_search(name, field_type)
-        if results is None:
+        found = await firecrawl_search(name, field_type)
+        if found is None and not answered:
             # No search engine answered: couldn't check, which is not "not found"
             return {
                 "verified": False,
@@ -284,6 +354,8 @@ async def verify_entity(name: str, field_type: str) -> dict:
                 "top_result": None,
                 "unavailable": True,
             }
+
+        results = [r for r in found or [] if _usable(r, name)]
 
     if not results:
         return {
@@ -311,6 +383,10 @@ async def verify_entity(name: str, field_type: str) -> dict:
                       else original_score)
         final_score['matched_variation'] = best_var_score['confidence'] > original_score['confidence']
         
+        # Similar is not the same: one shared word must not confirm an organisation
+        if not _names_it(result, name, field_type):
+            final_score.update(confidence=min(final_score['confidence'], _NOT_NAMED), match_type="name_not_found")
+
         scored_results.append(final_score)
     
     # Return best match
