@@ -11,6 +11,6 @@ hypothesis==6.177.1
 schemathesis==4.36.3
 bandit==1.9.4
 pip-audit==2.10.1
-iniconfig==2.3.0
+iniconfig==2.3.1
 pluggy==1.6.0
 sentinels==1.1.1
