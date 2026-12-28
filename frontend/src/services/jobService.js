@@ -234,6 +234,8 @@ const transformCandidateFromAPI = (c) => ({
     missingRequiredSkills: strings(c.missing_required_skills),
     interviewScore: pct(c.interview_score),
     interviewedAt: c.interviewed_at || null,
+    interviewOutdated: Boolean(c.interview_outdated),
+    possibleDuplicate: Boolean(c.possible_duplicate),
     scoreDetails: c.score_details || {},
     filename: c.filename,
     verificationStatus: c.verification_status
