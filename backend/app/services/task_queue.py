@@ -27,6 +27,7 @@ import time
 import asyncio
 import contextvars
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from typing import Awaitable, Callable, Optional
 
@@ -85,6 +86,17 @@ async def claim_taken(task_id: str) -> bool:
     return bool(doc) and (doc.get("worker_id"), doc.get("claim_id")) != (current[1]["worker_id"], current[1]["claim_id"])
 
 
+def _size_thread_pool(resume_workers: int):
+    """Give asyncio.to_thread enough threads for this many resumes at once.
+
+    A resume holds a thread while it waits for Gemini, a web search or its file's text. Python's
+    default pool is CPU cores + 4 (6 threads on a 2-core server), so resumes queued for a thread
+    and raising RESUME_WORKERS changed little. The threads mostly wait, and are only created when needed.
+    """
+    threads = 32 + 2 * max(resume_workers, 0)
+    asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(threads, thread_name_prefix="asyncio"))
+
+
 class TaskQueue:
     def __init__(self):
         self.worker_id = f"{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:6]}"
@@ -99,7 +111,10 @@ class TaskQueue:
         return self._dispatcher is not None
 
     def start(self, handler: TaskHandler, concurrency: int = RESUME_WORKERS):
-        if self.started or concurrency <= 0:
+        if self.started:
+            return
+        _size_thread_pool(concurrency)  # an API-only process (0) runs blocking calls in threads too
+        if concurrency <= 0:
             return
         self._handler = handler
         self._slots = asyncio.Semaphore(concurrency)

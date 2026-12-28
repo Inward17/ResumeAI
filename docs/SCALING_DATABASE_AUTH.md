@@ -47,6 +47,17 @@ This guide covers the infrastructure behind ResumeAI: bulk resume processing, a 
 
 > **The real ceiling is your Gemini quota.** The free tier allows only a handful of requests per minute. With a paid key, raise `PARSE_CONCURRENCY` (for example to 10–20) and `RESUME_WORKERS`. On the free tier, 100 resumes will still finish, just slowly. Calls back off and retry instead of failing.
 
+Set the two together: resumes above `PARSE_CONCURRENCY` wait for a Gemini slot. The thread pool the blocking calls use grows with `RESUME_WORKERS`, so a server with few CPU cores can still work on many resumes at once. Measured on 2 cores, with stand-ins for Gemini (5-11 s) and web search, and no GitHub or LinkedIn checks:
+
+| `RESUME_WORKERS` / `PARSE_CONCURRENCY` | Resumes per minute | Peak memory |
+|---|---|---|
+| 8 / 4 (default) | 27 | 0.6 GB |
+| 16 / 16 | 73 | 0.8 GB |
+| 32 / 32 | 125 | 1.4 GB |
+| 64 / 64 | 169 | 2.3 GB |
+
+Each file is read in its own short-lived process, which is what uses the CPU and most of that memory: raise the numbers step by step and watch both.
+
 ### Scaling out
 
 Run the API without workers, and run one or more worker processes against the same database:
