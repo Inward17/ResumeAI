@@ -9,6 +9,7 @@ import tldextract
 from itertools import permutations
 
 from app.services.search import search_web, firecrawl_search
+from app.utils.text_utils import without_parentheses
 
 
 # ============================================================================
@@ -108,15 +109,15 @@ def _generate_abbreviation(text: str) -> str:
 
 def _clean_company_name(name: str) -> str:
     """Clean company name"""
+    name = " ".join(name.split())  # single spaces: the patterns below are quadratic on long runs
     name = re.sub(r'\s*(Inc\.|LLC|Ltd\.|Pvt\.|Corp\.)', '', name, flags=re.IGNORECASE)
     name = re.sub(r'\s*·.*$', '', name)
-    name = re.sub(r'\s*\(.*?\)', '', name)
-    return name.strip()
+    return without_parentheses(name)
 
 
 def _clean_education_name(name: str) -> str:
     """Clean university name"""
-    name = re.sub(r'\s*\(.*?\)', '', name)
+    name = without_parentheses(name)
     name = re.sub(r'\s*-\s*.*$', '', name)
     name = re.sub(r'\s*,.*$', '', name)
     return name.strip()
@@ -128,9 +129,9 @@ def _clean_education_name(name: str) -> str:
 
 def score_result(result: dict, name: str, field_type: str) -> dict:
     """Score a single search result"""
-    url = result.get('href', '')
-    title = result.get('title', '').lower()
-    snippet = result.get('body', '').lower()
+    url = result.get('href') or ''
+    title = (result.get('title') or '').lower()
+    snippet = (result.get('body') or '').lower()
     
     # Extract domain
     domain_info = tldextract.extract(url)
@@ -221,8 +222,12 @@ def _compute_domain_similarity(name: str, domain: str) -> float:
     name = name.lower().strip()
     domain = domain.lower().strip()
     
-    # Direct match
-    if name in domain or domain in name:
+    # An IP address or malformed link has no domain, and "" is in every string
+    if not name or not domain:
+        return 0.0
+
+    # Direct match. A one or two letter domain (x.com) must be a whole word of the name
+    if name in domain or domain in (name if len(domain) > 2 else name.split()):
         return 100.0
     
     # Abbreviation match
@@ -243,10 +248,10 @@ def _compute_domain_similarity(name: str, domain: str) -> float:
             elif ratio >= 0.5:
                 return 70.0
     
-    # Fuzzy matching
+    # Fuzzy matching. partial_ratio finds a one or two letter domain inside almost any name
     return max(
         fuzz.ratio(name, domain),
-        fuzz.partial_ratio(name, domain),
+        fuzz.partial_ratio(name, domain) if len(domain) > 2 else 0,
         fuzz.token_set_ratio(name, domain)
     )
 

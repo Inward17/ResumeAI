@@ -23,8 +23,12 @@ async def _require_application(job_id: str, candidate_id: str) -> None:
     await erasure.require_active(job_id, candidate_id)
 
 
+# Bounded, so NaN and Infinity (which JSON pages can't show) and values MongoDB can't store are refused
+MAX_COUNT = 100_000
+
+
 class QuestionEvaluation(BaseModel):
-    question_id: int
+    question_id: int = Field(ge=-MAX_COUNT, le=MAX_COUNT)
     question: str = Field(max_length=2000)
     total_tags: int = Field(ge=0, le=50)
     selected_tags: List[str] = Field(max_length=50)

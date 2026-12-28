@@ -111,7 +111,10 @@ def public_url(url: Optional[str], https_only: bool = False) -> Optional[str]:
         return None
     if host == "localhost" or host.endswith(_BLOCKED_SUFFIX):
         return None
-    path = quote(p.path or "/", safe="/-._~%")
+    try:
+        path = quote(p.path or "/", safe="/-._~%")
+    except UnicodeEncodeError:  # lone surrogates
+        return None
     return f"{p.scheme.lower()}://{host}{path}"
 
 
