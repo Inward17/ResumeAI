@@ -145,9 +145,11 @@ async def erase_workspace(org_id: str) -> dict:
         except Exception:  # unreadable token: nothing to revoke
             pass
     await db.slack_connections.delete_many({"org_id": org_id})
+    # Whoever deletes it, and anyone who handed it over, takes along what was used today (as in drop_membership)
     by = ((await db.orgs.find_one({"_id": ObjectId(org_id)}, {"deleting": 1}) or {}).get("deleting") or {}).get("by")
-    if by:
-        await carry_usage(org_id, by)
+    owned = set(await db.org_members.distinct("uid", {"org_id": org_id, "former_owner": True})) | ({by} if by else set())
+    for uid in owned:
+        await carry_usage(org_id, uid)
     for coll in ("invites", "api_keys", "provider_keys", "audit_events", "usage_quotas", "oauth_states", "calendar_tombstones",
                  "org_members"):
         await db[coll].delete_many({"org_id": org_id})

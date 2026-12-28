@@ -385,3 +385,18 @@ async def test_former_owner_takes_along_what_was_used_until_they_leave(client, m
     new_org = (await client.get("/api/org")).json()["id"]
     assert new_org != org_id
     assert (await mock_db.usage_quotas.find_one({"_id": _day_key(new_org, "ai_call")}))["count"] == 250
+
+
+async def test_former_owner_takes_along_what_was_used_when_the_new_owner_deletes_the_workspace(client, mock_db, test_user):
+    from app.services.quota import _day_key
+    from app.services.workspace_deletion import erase_workspace
+    org_id = (await client.get("/api/org")).json()["id"]
+    await _member(mock_db, org_id, "b")
+    await _member(mock_db, org_id, "c")
+    await client.post("/api/org/transfer", json={"uid": "b"})  # before anything was used
+    await mock_db.usage_quotas.insert_one({"_id": _day_key(org_id, "ai_call"), "org_id": org_id, "kind": "ai_call", "count": 250})
+    await mock_db.orgs.update_one({}, {"$set": {"deleting": {"by": "b"}}})
+    await erase_workspace(org_id)
+    carried = {u: await mock_db.usage_quotas.find_one({"_id": _day_key(f"user:{u}", "ai_call")}) for u in (test_user.uid, "b", "c")}
+    assert carried[test_user.uid]["count"] == carried["b"]["count"] == 250
+    assert carried["c"] is None  # never owned it
