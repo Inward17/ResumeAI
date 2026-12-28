@@ -25,6 +25,8 @@ const SOURCES = [
 const SOURCE_STATE = {
   verified: { Icon: CheckCircle2, cls: 'text-success', text: 'Verified' },
   unverified: { Icon: XCircle, cls: 'text-danger', text: 'Not verified' },
+  // GitHub: the account exists, but nothing on it ties it to the candidate, so it isn't scored
+  unconfirmed: { Icon: AlertTriangle, cls: 'text-warning', text: 'Owner not confirmed' },
 };
 // The web check only shows that the companies and colleges exist
 const WEB_STATE = {
