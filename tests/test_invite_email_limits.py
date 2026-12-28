@@ -67,9 +67,11 @@ class TestInviteEmailLimits:
             await asyncio.sleep(0.05)
             return None
         with patch("app.routes.org_routes.send_invite_email", AsyncMock(side_effect=slow_send)) as send:
-            results = await asyncio.gather(*[_invite(client, "race@example.com") for _ in range(4)])
+            answers = await asyncio.gather(*[client.post("/api/org/invites", json={"email": "race@example.com"}) for _ in range(4)])
         assert send.await_count == 1
-        assert sum(r["email_sent"] for r in results) == 1
+        # The rest are told so (409) instead of replacing the link that is being emailed
+        assert {a.status_code for a in answers} <= {200, 409}
+        assert sum(a.json()["email_sent"] for a in answers if a.status_code == 200) == 1
 
     async def test_failed_invite_email_frees_the_address(self, client, mock_db):
         with patch("app.routes.org_routes.send_invite_email", AsyncMock(return_value="Mail is down")):

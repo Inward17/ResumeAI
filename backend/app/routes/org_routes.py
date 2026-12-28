@@ -187,6 +187,11 @@ async def delete_org(body: ConfirmDelete, user: AuthUser = Depends(get_current_u
 
 # ── Invites ─────────────────────────────────────────────────────────────
 
+INVITED_JUST_NOW = "This person was invited a moment ago. Refresh to see the invitation."
+# An invite still marked as sending after this long belongs to a server that stopped, and can be replaced
+INVITE_SENDING_LIMIT = timedelta(minutes=2)
+
+
 @router.post("/org/invites")
 async def create_invite(body: InviteCreate, user: AuthUser = Depends(get_current_user)):
     m = await require_manager(user)
@@ -194,6 +199,25 @@ async def create_invite(body: InviteCreate, user: AuthUser = Depends(get_current
     email = body.email.strip().lower()
     if await db.org_members.find_one({"org_id": m["org_id"], "email": email}):
         raise HTTPException(409, f"{email} is already a member")
+    org = await db.orgs.find_one({"_id": ObjectId(m["org_id"])})
+    now = datetime.utcnow()
+    inviter = user.name or user.email or "A teammate"
+    invite = {
+        "org_id": m["org_id"], "email": email, "role": body.role, "token": secrets.token_urlsafe(24),
+        "status": "pending", "invited_by": user.uid, "invited_by_name": inviter,
+        "created_at": now, "expires_at": now + INVITE_TTL, "sending_since": now,
+    }
+    # Re-inviting replaces the earlier pending invite. Saved before the email goes out, so of several
+    # requests sent at once only one gets through and the emailed link is the one that works.
+    if earlier := await db.invites.find_one({"org_id": m["org_id"], "email": email, "status": "pending"}, {"sending_since": 1}):
+        if (earlier.get("sending_since") or datetime.min) > now - INVITE_SENDING_LIMIT:
+            raise HTTPException(409, INVITED_JUST_NOW)  # its email is on the way: replacing it would break that link
+        await db.invites.update_one({"_id": earlier["_id"], "status": "pending"}, {"$set": {"status": "revoked"}})
+    try:
+        invite["_id"] = (await db.invites.insert_one(invite)).inserted_id
+    except DuplicateKeyError:
+        raise HTTPException(409, INVITED_JUST_NOW)
+
     # At most one invite email per address per workspace per day; re-inviting sooner gives a new link only.
     # Reserved atomically before sending so parallel requests can't both email the same address.
     lock_id, lock_until = f"{m['org_id']}:{email}", datetime.utcnow() + timedelta(days=1)
@@ -203,17 +227,6 @@ async def create_invite(body: InviteCreate, user: AuthUser = Depends(get_current
         already_emailed = False
     except DuplicateKeyError:  # a live reservation exists
         already_emailed = True
-    # Re-inviting replaces the earlier pending invite
-    await db.invites.update_many({"org_id": m["org_id"], "email": email, "status": "pending"}, {"$set": {"status": "revoked"}})
-
-    org = await db.orgs.find_one({"_id": ObjectId(m["org_id"])})
-    now = datetime.utcnow()
-    inviter = user.name or user.email or "A teammate"
-    invite = {
-        "org_id": m["org_id"], "email": email, "role": body.role, "token": secrets.token_urlsafe(24),
-        "status": "pending", "invited_by": user.uid, "invited_by_name": inviter,
-        "created_at": now, "expires_at": now + INVITE_TTL,
-    }
     if already_emailed:
         error = "An invitation email already went to this address today. Share the new link yourself."
     else:
@@ -221,8 +234,9 @@ async def create_invite(body: InviteCreate, user: AuthUser = Depends(get_current
                                         org_id=m["org_id"], user=user)
         if error:  # nothing went out: free the address for a later try
             await db.invite_email_locks.delete_one({"_id": lock_id, "expires_at": lock_until})
-    invite.update(email_sent=error is None, email_error=error)
-    invite["_id"] = (await db.invites.insert_one(invite)).inserted_id
+    sent = {"email_sent": error is None, "email_error": error}
+    invite.update(sent)
+    await db.invites.update_one({"_id": invite["_id"]}, {"$set": sent, "$unset": {"sending_since": ""}})
     await audit.record(user, "invite.created", m["org_id"], target={"invite_id": str(invite["_id"])},
                        details={"role": body.role, "email_sent": error is None})
     return _invite_out(invite, True)
