@@ -89,6 +89,33 @@ async def use_quota(org_id: str, kind: str, amount: int = 1, feature: str = None
         ))
 
 
+def _day_key(owner: str, kind: str) -> str:
+    return f"{owner}:{kind}:{datetime.now(timezone.utc).date().isoformat()}"
+
+
+async def carry_usage(org_id: str, uid: str) -> None:
+    """Remember what this workspace used today for a person giving it up (deleting it or handing it over),
+    so their next new workspace doesn't start with a fresh allowance. Removed by the TTL index."""
+    for kind in QUOTAS:
+        doc = await db.usage_quotas.find_one({"_id": _day_key(org_id, kind)}, {"count": 1})
+        if (doc or {}).get("count", 0) > 0:
+            await db.usage_quotas.update_one(
+                {"_id": _day_key(f"user:{uid}", kind)},
+                {"$max": {"count": doc["count"]}, "$set": {"expires_at": datetime.utcnow() + timedelta(days=1)}}, upsert=True)
+
+
+async def start_with_carried_usage(org_id: str, uid: str) -> None:
+    """A new workspace starts from what its creator already used today (carry_usage)."""
+    for kind in QUOTAS:
+        doc = await db.usage_quotas.find_one({"_id": _day_key(f"user:{uid}", kind)}, {"count": 1})
+        if doc:
+            await db.usage_quotas.update_one(
+                {"_id": _day_key(org_id, kind)},
+                {"$inc": {"count": doc["count"]},
+                 "$setOnInsert": {"org_id": org_id, "kind": kind, "expires_at": datetime.utcnow() + timedelta(days=HISTORY_DAYS)}},
+                upsert=True)
+
+
 async def usage_today(org_id: str) -> dict:
     """{kind: {used, limit, label}} for today (UTC)."""
     today = datetime.now(timezone.utc).date().isoformat()

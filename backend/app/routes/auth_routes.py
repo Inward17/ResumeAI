@@ -69,7 +69,7 @@ async def delete_me(body: ConfirmDelete, user: AuthUser = Depends(get_current_us
     try:
         for org_id in owned:
             if await db.org_members.find_one({"org_id": org_id, "uid": {"$ne": user.uid}}, {"_id": 1}):
-                raise HTTPException(409, "You own a workspace with other members. Remove them first (ownership can't be transferred yet), then delete your account.")
+                raise HTTPException(409, "You own a workspace with other members. Make someone else the owner first (Settings > Workspace), then delete your account.")
             fenced.append((org_id, *await begin_workspace_deletion(org_id, user.uid)))
     except HTTPException:
         for org_id, token, started in fenced:
@@ -83,7 +83,10 @@ async def delete_me(body: ConfirmDelete, user: AuthUser = Depends(get_current_us
             # Ids only: no email in the log
             await audit.record(user, "account.deleted", m["org_id"], target={"uid": user.uid})
     # Pending invites they sent stop working; their keys anywhere else too
-    await db.invites.delete_many({"invited_by": user.uid, "status": "pending"})
+    await db.invites.delete_many({"invited_by": user.uid, "status": {"$ne": "accepted"}})
+    # Invites they accepted, or that were addressed to them, no longer name them
+    theirs = [{"accepted_by": user.uid}] + ([{"email": user.email.lower()}] if user.email and user.email_verified else [])
+    await db.invites.delete_many({"$or": theirs})
     await db.api_keys.update_many({"created_by": user.uid, "revoked_at": None}, {"$set": {"revoked_at": datetime.utcnow()}})
     await db.oauth_states.delete_many({"uid": user.uid})
     await db.users.delete_one({"uid": user.uid})

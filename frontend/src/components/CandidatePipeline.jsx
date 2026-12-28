@@ -212,13 +212,15 @@ const CandidatePipeline = () => {
   };
 
   const handleStatusUpdate = async (candidateId, status) => {
-    const previous = candidates.find((c) => c.id === candidateId)?.status;
+    const candidate = candidates.find((c) => c.id === candidateId);
+    const previous = candidate?.status;
     setCandidates((prev) => prev.map((c) => (c.id === candidateId ? { ...c, status } : c)));
     try {
       const r = await updateCandidateStatus(jobId, candidateId, status);
       toast({ title: `Moved to ${status}`, description: r.interview_still_booked ? 'Their interview is still booked. Cancel it on the Interviews page.' : undefined });
-      // Blind screening reveals the identity at Interview: reload to get the unmasked row
-      if (candidates.find((c) => c.id === candidateId)?.identityHidden) fetchCandidates(true);
+      // Blind screening shows the identity from Interview on and hides it again further back:
+      // reload to get the row as it may be shown now
+      if (candidate?.identityHidden || candidate?.identityRevealed) fetchCandidates(true);
     } catch (err) {
       setCandidates((prev) => prev.map((c) => (c.id === candidateId ? { ...c, status: previous } : c)));
       toast({ title: 'Could not update status', description: err.message, variant: 'destructive' });

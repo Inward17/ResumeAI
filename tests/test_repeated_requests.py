@@ -5,6 +5,8 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from app.org import hash_secret
+
 JOB = {"job_title": "Backend Engineer", "job_description": "Builds APIs.", "required_skills": ["Python"]}
 
 
@@ -104,7 +106,7 @@ class TestOneInvite:
         await _index(mock_db, "one_pending_invite_per_email")
         links = [(await client.post("/api/org/invites", json={"email": "a@example.com"})).json()["join_url"] for _ in range(2)]
         pending = [i async for i in mock_db.invites.find({"status": "pending"})]
-        assert len(pending) == 1 and links[1].endswith(pending[0]["token"]) and links[0] != links[1]
+        assert len(pending) == 1 and hash_secret(links[1].rsplit("/", 1)[1]) == pending[0]["token"] and links[0] != links[1]
 
     async def test_an_invite_whose_email_is_being_sent_is_not_replaced(self, client, mock_db):
         await _index(mock_db, "one_pending_invite_per_email")
@@ -121,7 +123,7 @@ class TestOneInvite:
             answered.set()
             link = (await first).json()["join_url"]
         pending = await mock_db.invites.find_one({"status": "pending"})
-        assert link.endswith(pending["token"]) and pending["email_sent"] and "sending_since" not in pending
+        assert hash_secret(link.rsplit("/", 1)[1]) == pending["token"] and pending["email_sent"] and "sending_since" not in pending
 
     async def test_an_invite_left_sending_by_a_stopped_server_can_be_replaced(self, client, mock_db):
         org_id = (await client.get("/api/org")).json()["id"]
