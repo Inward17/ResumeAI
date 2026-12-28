@@ -22,6 +22,7 @@ JobStatus = Literal["Active", "Draft", "Closed"]
 
 EDITED_MEANWHILE = ("Someone else changed this job after you opened it, so your changes weren't saved. "
                     "Copy anything you want to keep, then close this and open the job again.")
+MAX_SALARY = 10**12  # MongoDB stores at most 8-byte integers
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])
 
@@ -57,8 +58,8 @@ class JobCreate(BaseModel):
     # "Draft" jobs used to be saved as active (is_active was the only field)
     status: Optional[JobStatus] = None
     department: Optional[Short] = None
-    salary_min: Optional[int] = Field(default=None, ge=0)
-    salary_max: Optional[int] = Field(default=None, ge=0)
+    salary_min: Optional[int] = Field(default=None, ge=0, le=MAX_SALARY)
+    salary_max: Optional[int] = Field(default=None, ge=0, le=MAX_SALARY)
 
 
 class JobUpdate(BaseModel):
@@ -72,8 +73,8 @@ class JobUpdate(BaseModel):
     is_active: Optional[bool] = None
     status: Optional[JobStatus] = None
     department: Optional[Short] = None
-    salary_min: Optional[int] = Field(default=None, ge=0)
-    salary_max: Optional[int] = Field(default=None, ge=0)
+    salary_min: Optional[int] = Field(default=None, ge=0, le=MAX_SALARY)
+    salary_max: Optional[int] = Field(default=None, ge=0, le=MAX_SALARY)
     # The version the edit started from (JobResponse.version); without it the last write wins
     version: Optional[int] = Field(default=None, ge=0, le=2**31)
 
@@ -118,8 +119,8 @@ def job_helper(job: dict) -> dict:
         "id": str(job["_id"]),
         "job_title": job.get("job_title", ""),
         "job_description": job.get("job_description", ""),
-        "required_skills": job.get("required_skills", []),
-        "preferred_skills": job.get("preferred_skills", []),
+        "required_skills": job.get("required_skills") or [],
+        "preferred_skills": job.get("preferred_skills") or [],
         "experience_level": job.get("experience_level"),
         "employment_type": job.get("employment_type"),
         "location": job.get("location"),
@@ -218,6 +219,7 @@ async def create_job(job: JobCreate, user: AuthUser = Depends(get_current_user),
     if idempotency_key and (made := await db.jobs.find_one(same_request)):
         return (await _with_candidate_counts([job_helper(made)]))[0]
     job_data = _sync_status(job.model_dump())
+    job_data["preferred_skills"] = job.preferred_skills or []  # null means none
     _check_salary(job_data)
     job_data["owner_uid"] = user.uid
     job_data["org_id"] = acc["org_id"]

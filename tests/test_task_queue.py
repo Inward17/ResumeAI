@@ -292,6 +292,7 @@ class TestBulkUploadEndToEnd:
             parsed = {**sample_parsed_resume, "personal_info": dict(sample_parsed_resume["personal_info"])}
             # unique people, so deduplication doesn't merge them
             parsed["personal_info"]["phone_number"] = text
+            parsed["personal_info"]["email"] = f"{text.replace(' ', '.')}@example.com"
             return parsed
 
         verification = MagicMock()

@@ -137,6 +137,8 @@ class GitHubVerificationResult:
     analyzedAt: Optional[str] = None
     # Why the check couldn't run ("rate_limited" / "unavailable"); None when GitHub answered
     sourceStatus: Optional[str] = None
+    # Whose account it is (ownership.py); its work is only analysed and scored when "confirmed"
+    ownership: Optional[str] = None
 
     # ─────────────────────────────────────────────────────────────
     # Mongo serialisation
@@ -218,6 +220,7 @@ class GitHubVerificationResult:
             "confidenceLevel": self.confidenceLevel,
             "redFlags": self.redFlags,
             "homepages": self.homepages,
+            "ownership": self.ownership,
         }
 
         if self.authenticity:

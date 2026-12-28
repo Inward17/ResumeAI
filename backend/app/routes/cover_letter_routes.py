@@ -70,6 +70,10 @@ async def _letter_from_request(request: Request) -> dict:
         text = body.get("text") if isinstance(body, dict) else None
         if not isinstance(text, str):
             raise HTTPException(400, "Send a file (multipart) or JSON {\"text\": \"...\"}")
+        try:
+            text.encode()
+        except UnicodeEncodeError:  # half a surrogate pair
+            raise HTTPException(422, "Text contains characters that can't be saved")
         source, filename = "pasted", None
     if not (text or "").strip():
         raise HTTPException(400, "No text could be read from this cover letter")
