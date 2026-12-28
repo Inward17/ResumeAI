@@ -38,14 +38,14 @@ class ResumeVerificationResult:
 @dataclass
 class CloneAnalysisResult:
     """README + Code clone detection aggregate."""
-    readmeSimilarityMax: float        # 0–1
-    readmeVerdict: str                # COPIED | SUSPICIOUS | ORIGINAL
+    readmeSimilarityMax: Optional[float]  # 0–1; None when nothing could be compared
+    readmeVerdict: str                # COPIED | SUSPICIOUS | ORIGINAL | UNKNOWN
     readmeMatchedRepo: Optional[str]
-    readmeOriginality: float          # 0–1  (1 - readmeSimilarityMax)
-    codeSimilarityMax: float          # 0–1
-    codeVerdict: str                  # COPIED | SUSPICIOUS | ORIGINAL
+    readmeOriginality: Optional[float]  # 0–1  (1 - readmeSimilarityMax)
+    codeSimilarityMax: Optional[float]  # 0–1; None when nothing could be compared
+    codeVerdict: str                  # COPIED | SUSPICIOUS | ORIGINAL | UNKNOWN
     codeMatchedRepo: Optional[str]
-    codeOriginality: float            # 0–1  (1 - codeSimilarityMax)
+    codeOriginality: Optional[float]  # 0–1  (1 - codeSimilarityMax)
     repoDetails: List[Dict[str, Any]] = field(default_factory=list)
 
 
@@ -67,7 +67,7 @@ class AuthenticityResult:
     probability: float                # 0–1 weighted fusion score
     score100: float                   # round(probability * 100, 2)
     score40: int                      # round(score100 * 0.4)
-    cloneRiskProbability: float       # max(codeSimilarityMax, readmeSimilarityMax)
+    cloneRiskProbability: Optional[float]       # max(codeSimilarityMax, readmeSimilarityMax)
     confidenceLevel: str              # HIGH | MEDIUM | LOW
 
 
@@ -137,6 +137,8 @@ class GitHubVerificationResult:
     analyzedAt: Optional[str] = None
     # Why the check couldn't run ("rate_limited" / "unavailable"); None when GitHub answered
     sourceStatus: Optional[str] = None
+    # Whose account it is (ownership.py); its work is only analysed and scored when "confirmed"
+    ownership: Optional[str] = None
 
     # ─────────────────────────────────────────────────────────────
     # Mongo serialisation
@@ -157,7 +159,7 @@ class GitHubVerificationResult:
                     probability: float,
                     score100: float,
                     score40: int,
-                    cloneRiskProbability: float,
+                    cloneRiskProbability: float | null,
                     confidenceLevel: str
                 },
                 resumeVerification: {
@@ -169,14 +171,14 @@ class GitHubVerificationResult:
                                 similarity, matchStage, matchStrength }]
                 },
                 cloneAnalysis: {
-                    readmeSimilarityMax: float,
+                    readmeSimilarityMax: float | null,
                     readmeVerdict: str,
                     readmeMatchedRepo: str | null,
-                    readmeOriginality: float,
-                    codeSimilarityMax: float,
+                    readmeOriginality: float | null,
+                    codeSimilarityMax: float | null,
                     codeVerdict: str,
                     codeMatchedRepo: str | null,
-                    codeOriginality: float,
+                    codeOriginality: float | null,
                     repoDetails: [...]
                 },
                 behavioralAnalysis: {
@@ -218,6 +220,7 @@ class GitHubVerificationResult:
             "confidenceLevel": self.confidenceLevel,
             "redFlags": self.redFlags,
             "homepages": self.homepages,
+            "ownership": self.ownership,
         }
 
         if self.authenticity:

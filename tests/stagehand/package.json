@@ -1,0 +1,17 @@
+{
+  "name": "resumeai-stagehand-e2e",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "AI-resilient end-to-end tests for ResumeAI / HireCert using Browserbase Stagehand + Gemini",
+  "scripts": {
+    "test:smoke": "node tests/smoke.mjs",
+    "test:pipeline": "node tests/pipeline.mjs"
+  },
+  "dependencies": {
+    "@browserbasehq/stagehand": "^4.5.0",
+    "dotenv": "^16.4.7",
+    "playwright-core": "^1.50.0",
+    "zod": "^4.6.7"
+  }
+}

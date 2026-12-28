@@ -157,7 +157,7 @@ def fuse_signals(
                 probability=0.0,
                 score100=0.0,
                 score40=0,
-                cloneRiskProbability=0.0,
+                cloneRiskProbability=None,
                 confidenceLevel="LOW",
             ),
             ["No verification signals available"],
@@ -180,8 +180,8 @@ def fuse_signals(
     # Clone risk = max of code and readme similarity (inverse of originality)
     code_orig = available.get("CodeOriginality", 1.0)
     readme_orig = available.get("ReadmeOriginality", 1.0)
-    clone_risk = max(1.0 - code_orig, 1.0 - readme_orig)
-    clone_risk = _clamp(clone_risk)
+    compared = "CodeOriginality" in available or "ReadmeOriginality" in available
+    clone_risk = _clamp(max(1.0 - code_orig, 1.0 - readme_orig)) if compared else None
 
     # Red flags
     combined_raw = dict(raw_signals or {})
@@ -196,7 +196,7 @@ def fuse_signals(
         probability=round(score, 4),
         score100=score100,
         score40=score40,
-        cloneRiskProbability=round(clone_risk, 4),
+        cloneRiskProbability=None if clone_risk is None else round(clone_risk, 4),
         confidenceLevel=confidence,
     )
     return auth, red_flags

@@ -142,7 +142,7 @@ async def get_project_review_status(job_id: str, candidate_id: str):
         status = "failed" if (_is_stale(state) and not live_task) else state.get("status")
     else:
         status = None
-    version = hashlib.sha1(json.dumps(jsonable_encoder([status, state]), sort_keys=True).encode()).hexdigest()[:16]
+    version = hashlib.sha1(json.dumps(jsonable_encoder([status, state]), sort_keys=True).encode(), usedforsecurity=False).hexdigest()[:16]
     return JSONResponse({"status": status, "version": version}, headers=NO_STORE)
 
 

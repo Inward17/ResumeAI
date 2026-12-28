@@ -5,7 +5,7 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException
 from app.auth import AuthUser, get_current_user, require_job_action, require_job_owner
 from app.services import audit, erasure
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, model_validator
 from typing import List
 
 from app.database import db
@@ -19,21 +19,31 @@ async def _require_application(job_id: str, candidate_id: str) -> None:
     await erasure.require_active(job_id, candidate_id)
 
 
+# Bounded, so NaN and Infinity (which JSON pages can't show) and values MongoDB can't store are refused
+MAX_COUNT = 100_000
+
+
 class QuestionEvaluation(BaseModel):
-    question_id: int
+    question_id: int = Field(ge=-MAX_COUNT, le=MAX_COUNT)
     question: str
-    total_tags: int
+    total_tags: int = Field(ge=0, le=MAX_COUNT)
     selected_tags: List[str]
-    score: float  # selected / total
+    score: float = Field(ge=0, le=1)  # selected / total
 
 
 class EvaluationSubmission(BaseModel):
     candidate_name: str = ""
     job_title: str = ""
     questions: List[QuestionEvaluation]
-    total_score: float  # aggregate percentage
-    total_selected: int
-    total_possible: int
+    total_score: float = Field(ge=0, le=100)  # aggregate percentage
+    total_selected: int = Field(ge=0, le=MAX_COUNT)
+    total_possible: int = Field(ge=0, le=MAX_COUNT)
+
+    @model_validator(mode="after")
+    def _selected_within_possible(self):
+        if self.total_selected > self.total_possible:
+            raise ValueError("total_selected can't be more than total_possible")
+        return self
 
 
 @router.post("/{job_id}/candidates/{candidate_id}/evaluation", dependencies=[Depends(require_job_action("evaluation.write"))])

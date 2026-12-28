@@ -1,7 +1,9 @@
 import re
 import random
 import asyncio
+import re
 import langextract as lx
+from app.utils.file_utils import UnreadableDocument
 from app.utils.prompts import PARSER_PROMPT, EXAMPLES
 from app import telemetry
 from app.services.provider_keys import key_for
@@ -54,7 +56,8 @@ def parse_projects(extractions):
             "details": text
         }
         
-        lines = [line.strip() for line in text.split('-') if line.strip()]
+        # A dash between spaces or at the start of a line separates; one inside a word ("E-commerce") or brackets ("(Jan - Mar)") doesn't
+        lines = [part.strip() for part in re.split(r"\s+[-–—]\s+(?![^()]*\))|\n\s*[-–—•]\s*", text) if part.strip()]
         if lines:
             first_line = lines[0]
             duration_match = re.search(r'\((.*?)\)', first_line)
@@ -71,7 +74,8 @@ def parse_projects(extractions):
                 "MongoDB", "PostgreSQL", "MySQL", "Flask", "Django", "FastAPI", "HTML", "CSS",
                 "TypeScript", "Vue", "Angular", "Express", "Spring", "TensorFlow", "PyTorch"
             ]
-            project["technologies"] = [tech for tech in tech_keywords if tech.lower() in text.lower()]
+            project["technologies"] = [tech for tech in tech_keywords
+                                       if re.search(rf"(?<![\w+#.]){re.escape(tech)}(?![\w+#])", text, re.IGNORECASE)]
             
             if len(lines) > 1:
                 project["description"] = " - ".join(lines[1:])
@@ -115,6 +119,23 @@ async def _extract_with_retries(text: str):
         await asyncio.sleep(min(60, 2 ** (attempt + 1)) + random.uniform(0, 1))
 
 
+def _require_one_person(text: str, extractions, data: dict) -> None:
+    """UnreadableDocument when the file isn't one person's resume, instead of a nameless candidate
+    or one where somebody else's details went missing."""
+    if not data["full_name"] and not data["experience"] and not data["education"] and not data["projects"]:
+        raise UnreadableDocument("This doesn't look like a resume: no name, work history, education or projects were found in it.")
+    values = {c: {" ".join(e.extraction_text.lower().split()) for e in extractions if e.extraction_class == c and e.extraction_text.strip()}
+              for c in ("full_name", "email")}
+    if len(values["full_name"]) < 2 or len(values["email"]) < 2:
+        return
+    # Two names and two addresses can also be a referee; repeated sections mean a second resume.
+    # A heading is matched within its line, so blank lines can't make the search slow
+    sections = [len(re.findall(rf"(?im)^[^\w\n]*(?:{words})[^\w\n]*$", text)) for words in (
+        r"(?:work |professional )?experience|employment(?: history)?|work history", r"education(?:al background)?", r"(?:technical |key )?skills")]
+    if sum(n > 1 for n in sections) >= 2:
+        raise UnreadableDocument("This file seems to hold more than one person's resume. Upload each one as its own file.")
+
+
 async def parse_resume(text: str) -> dict:
     """Parse resume text and extract structured information"""
     
@@ -141,6 +162,8 @@ async def parse_resume(text: str) -> dict:
             if txt not in data[cls]:
                 data[cls].append(txt)
     
+    _require_one_person(text, result.extractions, data)
+
     # Parse projects
     structured_projects = parse_projects(result.extractions)
     

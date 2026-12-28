@@ -9,7 +9,7 @@ export const call = async (path, options = {}) => {
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
         const detail = errorDetail(data.detail);
-        throw new Error(detail || `Request failed (${response.status})`);
+        throw Object.assign(new Error(detail || `Request failed (${response.status})`), { status: response.status });
     }
     return data;
 };

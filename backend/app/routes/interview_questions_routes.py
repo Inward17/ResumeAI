@@ -92,4 +92,4 @@ async def get_interview_questions(job_id: str, candidate_id: str, regenerate: bo
         return {"status": "success", "questions": hide(questions), "cached": False, "stale": False}
     # No made-up fallback: the interviewer should know the AI part isn't working
     await refund_quota(org_id, "ai_call", feature="interview_questions")
-    raise HTTPException(503, "The AI service is down, so interview questions can't be generated right now. Try again later.")
+    raise HTTPException(503, "The AI service is down or at its usage limit, so interview questions can't be generated right now. Try again later.")

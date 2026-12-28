@@ -5,14 +5,14 @@ import {
   getJob, getJobCandidate, getInterviewQuestions, getEvaluation, submitEvaluation, updateCandidateStatus,
 } from '../services/jobService';
 import { useToast } from '../hooks/use-toast';
-import { cn } from '../lib/utils';
+import { cn, mailto } from '../lib/utils';
 import FactCheckerBot from './FactCheckerBot';
 import CandidateDossier from './CandidateDossier';
 import { ScorecardForm } from './Scorecards';
 import { loadPreferences } from '../lib/preferences';
 import { ConfirmDialog } from './Modal';
 import {
-  Card, CardHeader, PageContainer, BackLink, ScoreRing, StatusPill, Initials, EmptyState, Button, IconButton, Skeleton, formatDate,
+  Card, CardHeader, PageContainer, BackLink, ScoreRing, StatusPill, Initials, EmptyState, LoadFailed, Button, IconButton, Skeleton, formatDate,
 } from './common';
 import { usePermissions } from '../lib/permissions';
 import { SkeletonRegion } from './ui/skeleton';
@@ -102,11 +102,13 @@ const QAPage = () => {
   const [confirmReject, setConfirmReject] = useState(false);
   const { can } = usePermissions();
 
-  useEffect(() => {
+  const loadCandidate = useCallback(() => {
+    setLoadError(null);
     Promise.all([getJob(jobId), getJobCandidate(jobId, candidateId)])
       .then(([j, c]) => { setJob(j); setCandidate(c); })
-      .catch((err) => setLoadError(err.message));
+      .catch(setLoadError);
   }, [jobId, candidateId]);
+  useEffect(() => { loadCandidate(); }, [loadCandidate]);
 
   const loadQuestions = useCallback(async (regenerate) => {
     setLoadingQuestions(true);
@@ -209,8 +211,8 @@ const QAPage = () => {
 
   const handleReject = async () => {
     try {
-      await updateCandidateStatus(jobId, candidateId, 'Rejected');
-      toast({ title: 'Candidate rejected', description: candidate?.name });
+      const r = await updateCandidateStatus(jobId, candidateId, 'Rejected');
+      toast({ title: 'Candidate rejected', description: r.interview_still_booked ? 'Their next interview is still booked. Cancel it on the Interviews page.' : candidate?.name });
       leave();
     } catch (err) {
       toast({ title: 'Could not reject candidate', description: err.message, variant: 'destructive' });
@@ -221,8 +223,10 @@ const QAPage = () => {
     return (
       <PageContainer>
         <Card>
-          <EmptyState icon={HelpCircle} title="Candidate not found" description={loadError}
-            action={<Button onClick={leave}>{returnLabel}</Button>} />
+          {loadError.notFound ? (
+            <EmptyState heading="h1" icon={HelpCircle} title="Candidate not found" description="They may have been removed from this job."
+              action={<Button onClick={leave}>{returnLabel}</Button>} />
+          ) : <LoadFailed heading="h1" what="this candidate" onRetry={() => { loadCandidate(); loadQuestions(); }} />}
         </Card>
       </PageContainer>
     );
@@ -247,7 +251,7 @@ const QAPage = () => {
                 </div>
                 <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-ink-3">
                   {job && <span className="flex items-center gap-1.5"><Briefcase className="h-3.5 w-3.5" aria-hidden="true" />{job.title}</span>}
-                  {candidate.email && <a href={`mailto:${candidate.email}`} className="flex items-center gap-1.5 hover:text-primary-text"><Mail className="h-3.5 w-3.5" aria-hidden="true" />{candidate.email}</a>}
+                  {candidate.email && <a href={mailto(candidate.email)} className="flex items-center gap-1.5 hover:text-primary-text"><Mail className="h-3.5 w-3.5" aria-hidden="true" />{candidate.email}</a>}
                   {candidate.phone && <a href={`tel:${candidate.phone}`} className="flex items-center gap-1.5 hover:text-primary-text"><Phone className="h-3.5 w-3.5" aria-hidden="true" />{candidate.phone}</a>}
                 </div>
               </div>

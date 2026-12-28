@@ -22,19 +22,6 @@ def _spy():
     return calls, patch("asyncio.to_thread", to_thread)
 
 
-async def test_search_cache_round_trip_in_a_thread(tmp_path, monkeypatch):
-    monkeypatch.setattr(github_client, "SEARCH_CACHE_DIR", str(tmp_path))
-    client = github_client.GitHubClient(token="fake-token")
-    try:
-        client._save_search_cache("fastapi todo", [{"full_name": "a/b"}])
-        calls, spy = _spy()
-        with spy:
-            assert await client.search_similar_repos("fastapi todo") == [{"full_name": "a/b"}]
-        assert [getattr(f, "__name__", "") for f in calls] == ["_load_search_cache"]
-    finally:
-        await client.close()
-
-
 async def test_embedding_disk_cache_round_trip_and_expiry(tmp_path, monkeypatch):
     monkeypatch.setattr(code_similarity, "EMBEDDING_CACHE_DIR", str(tmp_path))
     emb = np.arange(4, dtype=np.float32)

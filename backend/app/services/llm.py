@@ -10,6 +10,7 @@ Resume parsing uses langextract's own Gemini client (app.services.parser) with G
 """
 import logging
 import os
+from datetime import date
 from typing import Optional
 
 import httpx
@@ -27,21 +28,41 @@ GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent"
 
+# Loaded once: httpx otherwise reads the CA bundle again for every new client, which blocks
+# the event loop (every other request waits) for ~150 ms per AI call
+_SSL_CONTEXT = httpx.create_ssl_context()
+
 
 class AIServiceUnavailable(Exception):
     """The provider is unreachable, not configured, or gave no usable answer."""
 
 
-@telemetry.ai_call("groq", GROQ_MODEL)
 async def groq_chat(system: str, user: str, temperature: float = 0.3, *, json_mode: bool = False,
-                    max_tokens: int = 2000, timeout: float = 30) -> str:
-    """One Groq chat completion. The system prompt always ends with the untrusted-data note."""
+                    max_tokens: int = 2000, timeout: float = 30, fallback: bool = True) -> str:
+    """One Groq chat completion, answered by Gemini when Groq is down or at its limit (``fallback``).
+
+    The system prompt always starts with today's date, which the models don't know ("Jan 2022 to
+    present" is otherwise counted wrong), and ends with the untrusted-data note.
+    """
+    system = f"Today is {date.today():%d %B %Y}.\n{system}\n{UNTRUSTED_NOTE}"
+    fallback = fallback and bool(key_for("gemini"))
+    try:
+        return await _groq(system, user, temperature, json_mode, max_tokens, timeout, attempts=1 if fallback else 2)
+    except AIServiceUnavailable:
+        if not fallback:
+            raise
+        return await gemini_generate([{"text": f"{system}\n\n{user}"}], temperature, json_mode=json_mode, timeout=timeout)
+
+
+@telemetry.ai_call("groq", GROQ_MODEL)
+async def _groq(system: str, user: str, temperature: float, json_mode: bool, max_tokens: int, timeout: float,
+                attempts: int) -> str:
     api_key = key_for("groq")
     if not api_key:
         raise AIServiceUnavailable("GROQ_API_KEY is not configured")
     payload = {
         "model": GROQ_MODEL,
-        "messages": [{"role": "system", "content": f"{system}\n{UNTRUSTED_NOTE}"},
+        "messages": [{"role": "system", "content": system},
                      {"role": "user", "content": user}],
         "temperature": temperature,
         "max_tokens": max_tokens,
@@ -49,8 +70,8 @@ async def groq_chat(system: str, user: str, temperature: float = 0.3, *, json_mo
     }
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            resp = await with_retry(lambda: client.post(GROQ_URL, json=payload, headers=headers), attempts=2)
+        async with httpx.AsyncClient(timeout=timeout, verify=_SSL_CONTEXT) as client:
+            resp = await with_retry(lambda: client.post(GROQ_URL, json=payload, headers=headers), attempts=attempts)
     except Exception as e:
         logger.error("Groq call failed: %s", type(e).__name__)
         raise AIServiceUnavailable(type(e).__name__) from e
@@ -82,7 +103,7 @@ async def gemini_generate(parts: list, temperature: float = 0.2, *, json_mode: b
                "generationConfig": {"temperature": temperature,
                                     **({"responseMimeType": "application/json"} if json_mode else {})}}
     own = client is None
-    client = client or httpx.AsyncClient()
+    client = client or httpx.AsyncClient(verify=_SSL_CONTEXT)
     try:
         try:
             resp = await with_retry(lambda: client.post(GEMINI_URL.format(GEMINI_MODEL), json=payload,

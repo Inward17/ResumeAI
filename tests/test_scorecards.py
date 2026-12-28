@@ -111,6 +111,13 @@ class TestSuggest:
             with patch(GROQ, AsyncMock(return_value=raw)):
                 assert (await client.post(f"/api/jobs/{owned_job_id}/scorecard/suggest")).status_code == 503
 
+    async def test_refusal_says_what_to_change(self, client, mock_db, owned_job_id):
+        # The model refuses when the job text asks to judge people on protected traits
+        with patch(GROQ, AsyncMock(return_value="I'm sorry, but I can't help with that.")):
+            resp = await client.post(f"/api/jobs/{owned_job_id}/scorecard/suggest")
+        assert resp.status_code == 503 and "age, marital status or accent, remove that first" in resp.json()["detail"]
+        assert (await mock_db.usage_quotas.find_one({}))["count"] == 0  # refunded
+
     async def test_quota(self, client, owned_job_id, monkeypatch):
         monkeypatch.setenv("QUOTA_AI_CALLS_PER_DAY", "1")
         with patch(GROQ, AsyncMock(return_value=json.dumps(self.DRAFT))) as ai:

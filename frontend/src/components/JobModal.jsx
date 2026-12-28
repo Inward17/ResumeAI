@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Plus, Sparkles, X } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { JOB_STATUSES } from '../lib/statuses';
-import Modal from './Modal';
+import Modal, { ConfirmDialog } from './Modal';
 import { Button, Field, Input, Select, Textarea } from './common';
 import { generateJobDescription } from '../services/jobService';
 
@@ -153,6 +153,8 @@ const JobModal = ({ isOpen, onClose, job, onSave }) => {
   const [error, setError] = useState('');
   const [aiOpen, setAiOpen] = useState(false);
   const [aiNotes, setAiNotes] = useState([]);
+  const [discarding, setDiscarding] = useState(false);
+  const opened = useRef(EMPTY); // the form as it was opened, to tell whether anything was typed
   const titleRef = useRef(null);
   const isEditing = !!job;
 
@@ -161,7 +163,7 @@ const JobModal = ({ isOpen, onClose, job, onSave }) => {
     setError('');
     setAiOpen(false);
     setAiNotes([]);
-    setForm(job ? {
+    opened.current = job ? {
       title: job.title || '',
       description: job.description || '',
       requirements: job.requirements || [],
@@ -173,12 +175,19 @@ const JobModal = ({ isOpen, onClose, job, onSave }) => {
       status: job.status || 'Active',
       salaryMin: job.salaryMin ?? '',
       salaryMax: job.salaryMax ?? '',
-    } : EMPTY);
+    } : EMPTY;
+    setForm(opened.current);
   }, [isOpen, job]);
 
   const set = (key, val) => setForm((f) => ({ ...f, [key]: val }));
   const salaryInvalid = form.salaryMin !== '' && form.salaryMax !== '' && Number(form.salaryMin) > Number(form.salaryMax);
   const canSave = form.title.trim() && form.description.trim() && !salaryInvalid && !saving;
+
+  // Escape, a click outside, the X and Cancel all come here
+  const requestClose = () => {
+    if (JSON.stringify(form) === JSON.stringify(opened.current)) onClose();
+    else setDiscarding(true);
+  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -195,9 +204,10 @@ const JobModal = ({ isOpen, onClose, job, onSave }) => {
   };
 
   return (
+    <>
     <Modal
       open={isOpen}
-      onOpenChange={(open) => { if (!open) onClose(); }}
+      onOpenChange={(open) => { if (!open) requestClose(); }}
       title={isEditing ? 'Edit job' : 'New job'}
       initialFocus={titleRef}
       description="Candidates are scored against the description and skills below."
@@ -205,7 +215,7 @@ const JobModal = ({ isOpen, onClose, job, onSave }) => {
         <div className="flex items-center justify-between gap-3">
           <p className="hidden text-xs text-ink-3 sm:block"><span className="text-danger">*</span> Required</p>
           <div className="flex flex-1 justify-end gap-2">
-            <Button variant="secondary" onClick={onClose}>Cancel</Button>
+            <Button variant="secondary" onClick={requestClose}>Cancel</Button>
             <Button type="submit" form="job-form" disabled={!canSave}>
               {saving ? (isEditing ? 'Saving…' : 'Creating…') : (isEditing ? 'Save changes' : form.status === 'Draft' ? 'Save draft' : 'Create job')}
             </Button>
@@ -295,6 +305,10 @@ const JobModal = ({ isOpen, onClose, job, onSave }) => {
         </Section>
       </form>
     </Modal>
+    <ConfirmDialog open={isOpen && discarding} onOpenChange={setDiscarding}
+      title={isEditing ? 'Discard your changes?' : 'Discard this job?'} description="What you typed will be lost."
+      confirmLabel="Discard" onConfirm={onClose} />
+    </>
   );
 };
 

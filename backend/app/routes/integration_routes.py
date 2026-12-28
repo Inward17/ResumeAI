@@ -19,7 +19,7 @@ from app.auth import AuthUser, get_current_user
 from app.database import db
 from app.org import APP_URL, MANAGER_ROLES, membership, reject_api_key, require_manager
 from app.services import audit, integrations, provider_keys
-from app.services.integrations import CALENDAR_PROVIDERS, NAMES, ProviderError
+from app.services.integrations import CALENDAR_PROVIDERS, NAMES, MissingPermission, ProviderError
 from app.services.quota import rate_limit
 
 logger = logging.getLogger(__name__)
@@ -50,7 +50,7 @@ def _connection_out(c: Optional[dict]) -> Optional[dict]:
     if not c:
         return None
     return {"email": c.get("email"), "scopes": c.get("scopes", ""), "connected_at": c.get("connected_at"),
-            "status": c.get("status", "active")}
+            "status": c.get("status", "active"), "can_send_mail": integrations.can_send_mail(c)}
 
 
 def _slack_out(doc: Optional[dict], role: str) -> dict:
@@ -182,6 +182,8 @@ async def oauth_finish(body: OAuthFinish, user: AuthUser = Depends(get_current_u
         raise HTTPException(403, "This sign-in was started by a different account or workspace. Start again from Settings.")
     try:
         await integrations.complete(body.provider, body.code, st)
+    except MissingPermission as exc:
+        raise HTTPException(400, str(exc))
     except (ProviderError, KeyError) as exc:
         logger.warning("%s OAuth exchange failed for uid %s: %s", body.provider, user.uid, exc)
         raise HTTPException(400, f"{NAMES[body.provider]} didn't accept the sign-in. Try again.")

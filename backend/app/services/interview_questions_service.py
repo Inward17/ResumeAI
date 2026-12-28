@@ -15,8 +15,8 @@ def _build_prompt(job: dict, candidate: dict, verification: dict | None, cover_l
     # ── Job context ──────────────────────────────────────────────────────
     job_title = job.get("job_title", "Software Engineer")
     job_desc = (job.get("job_description", "") or "")[:800]
-    required_skills = ", ".join(job.get("required_skills", [])[:12])
-    preferred_skills = ", ".join(job.get("preferred_skills", [])[:8])
+    required_skills = ", ".join((job.get("required_skills") or [])[:12])
+    preferred_skills = ", ".join((job.get("preferred_skills") or [])[:8])
 
     # ── Candidate context ────────────────────────────────────────────────
     parsed = candidate.get("parsed", {})

@@ -27,6 +27,7 @@ from .config import (
     TRIVIAL_EXCLUSION_COMPOUNDS,
     TRIVIAL_REPO_TOKENS,
 )
+from . import ownership
 from .github_client import GitHubClient
 from .models import (
     AuthenticityResult,
@@ -39,6 +40,8 @@ from .models import (
 )
 
 logger = logging.getLogger(__name__)
+
+OWNERSHIP_FLAG = "The GitHub account linked on the resume is under a different name, so its work was not counted"
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -127,6 +130,24 @@ async def _run_pipeline(
             analyzedAt=now_iso,
         )
 
+    # ── Step 3b: Is it the candidate's account? ──────────────────
+    person = parsed_resume.get("personal_info") or {}
+    owner = await ownership.check(client, username, all_repos, person.get("full_name"), person.get("email"))
+    if owner != ownership.CONFIRMED or client.failure:
+        # Someone else's work must not earn this candidate anything, so it isn't analysed.
+        # When GitHub stopped answering, it's "couldn't check" whatever the account name suggests:
+        # the analysis would rest on failed requests too, and Retry runs it again.
+        return GitHubVerificationResult(
+            success=False,
+            candidateId=candidate_id,
+            username=username,
+            error="GitHub stopped answering" if client.failure else "The GitHub account could not be tied to the candidate",
+            redFlags=[OWNERSHIP_FLAG] if owner == ownership.DIFFERENT_NAME and not client.failure else [],
+            ownership=None if client.failure else owner,
+            analyzedAt=now_iso,
+            sourceStatus=client.failure,
+        )
+
     # ── Step 4: Repository stats + RepositoryAuthenticity ────────
     repo_stats = _compute_repo_stats(all_repos, username)
     repo_auth_signal = repo_stats.repositoryAuthenticity
@@ -174,7 +195,7 @@ async def _run_pipeline(
 
     # ── Step 11: Normalise signals ───────────────────────────────
     signals = SignalScores()
-    raw_signals: Dict[str, float] = {}
+    raw_signals: Dict[str, Optional[float]] = {}
 
     signals.RepositoryAuthenticity = repo_auth_signal
     raw_signals["originalRatio"] = repo_stats.originalRatio
@@ -183,10 +204,10 @@ async def _run_pipeline(
         signals.ResumeConsistency = resume_consistency
     if readme_result:
         signals.ReadmeOriginality = readme_result.get("readmeOriginality")
-        raw_signals["readmeSimilarityMax"] = readme_result.get("readmeSimilarityMax", 0.0)
+        raw_signals["readmeSimilarityMax"] = readme_result.get("readmeSimilarityMax")
     if code_result:
         signals.CodeOriginality = code_result.get("codeOriginality")
-        raw_signals["codeSimilarityMax"] = code_result.get("codeSimilarityMax", 0.0)
+        raw_signals["codeSimilarityMax"] = code_result.get("codeSimilarityMax")
     if behavioral:
         signals.BehavioralAuthenticity = behavioral.behavioralAuthenticity
         signals.OSSContribution = behavioral.ossContributionScore
@@ -201,7 +222,7 @@ async def _run_pipeline(
 
     # ── Step 13b: LLM Escalation (optional) ──────────────────────
     llm_escalation: Optional[Dict[str, Any]] = None
-    code_sim_max = raw_signals.get("codeSimilarityMax", 0.0)
+    code_sim_max = raw_signals.get("codeSimilarityMax") or 0.0  # None: nothing was compared
     if CODE_SIMILARITY_SUSPICIOUS <= code_sim_max < CODE_SIMILARITY_COPIED:
         try:
             from .llm.llm_provider import escalate_to_llm
@@ -223,14 +244,14 @@ async def _run_pipeline(
     clone_analysis: Optional[CloneAnalysisResult] = None
     if readme_result or code_result:
         clone_analysis = CloneAnalysisResult(
-            readmeSimilarityMax=readme_result.get("readmeSimilarityMax", 0.0) if readme_result else 0.0,
-            readmeVerdict=readme_result.get("readmeVerdict", "ORIGINAL") if readme_result else "ORIGINAL",
+            readmeSimilarityMax=readme_result.get("readmeSimilarityMax") if readme_result else None,
+            readmeVerdict=readme_result.get("readmeVerdict", "UNKNOWN") if readme_result else "UNKNOWN",
             readmeMatchedRepo=readme_result.get("readmeMatchedRepo") if readme_result else None,
-            readmeOriginality=readme_result.get("readmeOriginality", 1.0) if readme_result else 1.0,
-            codeSimilarityMax=code_result.get("codeSimilarityMax", 0.0) if code_result else 0.0,
-            codeVerdict=code_result.get("codeVerdict", "ORIGINAL") if code_result else "ORIGINAL",
+            readmeOriginality=readme_result.get("readmeOriginality") if readme_result else None,
+            codeSimilarityMax=code_result.get("codeSimilarityMax") if code_result else None,
+            codeVerdict=code_result.get("codeVerdict", "UNKNOWN") if code_result else "UNKNOWN",
             codeMatchedRepo=code_result.get("codeMatchedRepo") if code_result else None,
-            codeOriginality=code_result.get("codeOriginality", 1.0) if code_result else 1.0,
+            codeOriginality=code_result.get("codeOriginality") if code_result else None,
             repoDetails=(
                 (readme_result.get("repoDetails", []) if readme_result else [])
                 + (code_result.get("repoDetails", []) if code_result else [])
@@ -254,6 +275,7 @@ async def _run_pipeline(
         repositoryStats=repo_stats,
         llmEscalation=llm_escalation,
         homepages=_homepages(all_repos),
+        ownership=owner,
         analyzedAt=now_iso,
     )
 

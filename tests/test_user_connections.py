@@ -28,6 +28,9 @@ class FakeProviders:
         self.refresh_error = None
         self.slack_error = None
         self.event_status = 200
+        self.google_scope = "openid " + " ".join(
+            f"https://www.googleapis.com/auth/{s}" for s in ("calendar.events", "calendar.freebusy", "gmail.send"))
+        self.unreadable = {}  # access token -> free/busy body sent with HTTP 200
 
     def form(self, request):
         return {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
@@ -43,7 +46,7 @@ class FakeProviders:
                     return httpx.Response(400, json={"error": self.refresh_error})
                 return httpx.Response(200, json={"access_token": "g-access-2", "expires_in": 3600})
             return httpx.Response(200, json={"access_token": "g-access", "refresh_token": "g-refresh",
-                                             "expires_in": 3600, "scope": "calendar.events gmail.send"})
+                                             "expires_in": 3600, "scope": self.google_scope})
         if host == "oauth2.googleapis.com" and path == "/revoke":
             return httpx.Response(200)
         if host == "openidconnect.googleapis.com":
@@ -56,6 +59,8 @@ class FakeProviders:
             if path == "/v1.0/me":
                 return httpx.Response(200, json={"mail": "ms.user@example.com"})
             if path.endswith("/getSchedule"):
+                if auth in self.unreadable:
+                    return httpx.Response(200, json=self.unreadable[auth])
                 items = [{"status": "busy", "start": {"dateTime": s.strftime("%Y-%m-%dT%H:%M:%S.0000000")},
                           "end": {"dateTime": e.strftime("%Y-%m-%dT%H:%M:%S.0000000")}} for s, e in self.busy.get(auth, [])]
                 return httpx.Response(200, json={"value": [{"scheduleItems": items}]})
@@ -64,6 +69,8 @@ class FakeProviders:
             return httpx.Response(202)
         if host == "www.googleapis.com":
             if path.endswith("/freeBusy"):
+                if auth in self.unreadable:
+                    return httpx.Response(200, json=self.unreadable[auth])
                 busy = [{"start": s.strftime("%Y-%m-%dT%H:%M:%SZ"), "end": e.strftime("%Y-%m-%dT%H:%M:%SZ")}
                         for s, e in self.busy.get(auth, [])]
                 return httpx.Response(200, json={"calendars": {"primary": {"busy": busy}}})
@@ -295,6 +302,47 @@ class TestOAuthFlow:
         assert await complete_flow(client, "microsoft", q["state"][0]) == {"connected": "microsoft"}
         conn = await mock_db.user_connections.find_one({"provider": "microsoft"})
         assert conn["email"] == "ms.user@example.com"
+
+    @pytest.mark.parametrize("tenant, used", [
+        (None, "organizations"), ("common", "organizations"), ("Consumers", "organizations"),
+        ("organizations", "organizations"), ("contoso.example", "contoso.example")])
+    async def test_personal_microsoft_accounts_cannot_sign_in(self, client, monkeypatch, tenant, used):
+        if tenant is None:
+            monkeypatch.delenv("MICROSOFT_OAUTH_TENANT", raising=False)
+        else:
+            monkeypatch.setenv("MICROSOFT_OAUTH_TENANT", tenant)
+        url = (await client.get("/api/integrations/microsoft/connect")).json()["url"]
+        assert urlsplit(url).path == f"/{used}/oauth2/v2.0/authorize"
+        from app.services import integrations
+        assert urlsplit(integrations._token_endpoint("microsoft")).path == f"/{used}/oauth2/v2.0/token"
+
+    @pytest.mark.parametrize("left_out", ["calendar.events", "calendar.freebusy"])
+    async def test_google_without_calendar_permission_is_refused(self, client, mock_db, fake, left_out):
+        fake.google_scope = " ".join(s for s in fake.google_scope.split() if not s.endswith(left_out))
+        q = await start_connect(client)
+        resp = await finish(client, "google", q["state"][0])
+        assert resp.status_code == 400 and "calendar access wasn't allowed" in resp.json()["detail"]
+        assert await mock_db.user_connections.count_documents({}) == 0
+
+    async def test_google_without_gmail_permission_is_calendar_only(self, client, mock_db, fake):
+        from app.services import integrations, scheduling
+        fake.google_scope = " ".join(s for s in fake.google_scope.split() if not s.endswith("gmail.send"))
+        q = await start_connect(client)
+        assert await complete_flow(client, "google", q["state"][0]) == {"connected": "google"}
+
+        async def google():
+            me = (await client.get("/api/integrations/me")).json()
+            return next(p for p in me["calendar"] if p["id"] == "google")["connection"]
+        assert (await google())["can_send_mail"] is False
+        conn = await mock_db.user_connections.find_one({})
+        with pytest.raises(integrations.ProviderError, match="allow Gmail"):
+            await scheduling.send_mail(conn, "casey@example.com", "Hi", "Hello")
+        assert not fake.calls("gmail.googleapis.com")
+        # Connecting again with everything allowed turns email on. No scope in the reply means all were granted.
+        fake.google_scope = ""
+        q = await start_connect(client)
+        assert await complete_flow(client, "google", q["state"][0]) == {"connected": "google"}
+        assert (await google())["can_send_mail"] is True
 
     async def test_disconnect_revokes_at_google(self, client, mock_db, fake):
         org_id = await org_of(client, mock_db)

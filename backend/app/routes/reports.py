@@ -404,7 +404,7 @@ def _date_range(start: Optional[date], end: Optional[date]) -> dict:
     if start:
         rng["$gte"] = datetime.combine(start, datetime.min.time())
     if end:
-        rng["$lt"] = datetime.combine(end + timedelta(days=1), datetime.min.time())
+        rng["$lte"] = datetime.combine(end, datetime.max.time())  # no "next day": 9999-12-31 has none
     return rng
 
 

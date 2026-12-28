@@ -16,7 +16,7 @@ from app.services.task_queue import claim_taken, claimed, current_run
 logger = logging.getLogger(__name__)
 
 PROJECT_TIMEOUT_SECONDS = 240
-AI_DOWN = "Review unavailable: the AI service is down"
+AI_DOWN = "Review unavailable: the AI service is down or at its usage limit"
 INTERRUPTED = "The review was interrupted by a server restart. Run it again."
 
 

@@ -1,0 +1,29 @@
+# Backend without ML packages behind Caddy, for an Oracle VM or any other (deploy/README.md)
+services:
+  backend:
+    build:
+      context: ../../backend
+      args:
+        ML: "0"          # no ML packages: the models run in the model service
+    env_file: backend.env
+    environment:
+      ENVIRONMENT: production
+      RESUME_WORKERS: "2"
+      MONGO_MAX_POOL_SIZE: "20"
+      FORWARDED_ALLOW_IPS: 172.30.0.0/24   # the Caddy container's network
+    restart: unless-stopped
+  caddy:
+    image: caddy:2
+    ports: ["80:80", "443:443"]
+    env_file: caddy.env                    # API_HOST, ORIGIN_KEY
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    depends_on: [backend]
+    restart: unless-stopped
+networks:
+  default:
+    ipam:
+      config: [{ subnet: 172.30.0.0/24 }]
+volumes:
+  caddy-data:

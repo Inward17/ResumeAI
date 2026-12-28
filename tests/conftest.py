@@ -14,6 +14,9 @@ from datetime import datetime
 # Ensure backend app is importable
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "backend"))
 
+# With a developer's backend/.env, a missed mock would call the real AI services
+os.environ["GEMINI_API_KEY"] = os.environ["GROQ_API_KEY"] = ""
+
 # Point the real client at an unreachable address before any app module is
 # imported (load_dotenv() won't override these), so a db handle the patch
 # below misses fails fast instead of writing to a real database.
@@ -21,6 +24,7 @@ os.environ["MONGO_URL"] = "mongodb://127.0.0.1:1"
 os.environ["DB_NAME"] = "resumeai_test_unreachable"
 os.environ["MONGO_SERVER_SELECTION_TIMEOUT_MS"] = "500"
 os.environ["MONGO_CONNECT_TIMEOUT_MS"] = "500"
+os.environ.setdefault("FIREBASE_PROJECT_ID", "ci-test")
 
 
 # ---------------------------------------------------------------------------

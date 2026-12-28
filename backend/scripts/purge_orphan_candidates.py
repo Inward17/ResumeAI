@@ -22,6 +22,7 @@ from collections import Counter
 
 
 async def purge_orphans(db, org_id: str | None = None, apply: bool = False, log=print) -> dict:
+    from app.services import erasure, scheduling
     query = {"org_id": org_id} if org_id else {}
     unfinished = [c["job_id"] async for c in db.job_cleanups.find(query, {"job_id": 1})]
     if unfinished:
@@ -42,6 +43,14 @@ async def purge_orphans(db, org_id: str | None = None, apply: bool = False, log=
             from app.services.candidate_removal import purge_unused_candidate
             # Re-checked inside: skipped if an application or screening appeared since
             purged += (await purge_unused_candidate(cid, cand.get("org_id"), False))[0]
+    # Interviews left by jobs deleted before job deletion removed them (names and emails); upcoming ones
+    # stay, so they can still be cancelled on the Interviews page
+    jobs = {str(j["_id"]) async for j in db.jobs.find(query, {"_id": 1})}
+    old = {**query, "job_id": {"$nin": list(jobs)}, "$nor": scheduling.upcoming()["$or"]}
+    log(f"{await db.interviews.count_documents(old)} past or cancelled interview(s) of deleted jobs")
+    if apply:
+        await erasure.keep_calendar_tombstones(old)
+        await db.interviews.delete_many(old)
     for org, n in sorted(per_org.items()):
         log(f"  {org}: {n}")
     log(f"{len(found)} candidate(s) in no job: {', '.join(found)}")

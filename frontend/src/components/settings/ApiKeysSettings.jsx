@@ -22,12 +22,12 @@ const McpConnect = ({ copy, copied }) => (
         </Button>
       </div>
       <p className="text-xs text-ink-3">Claude Code</p>
-      <pre className="overflow-x-auto rounded-md bg-subtle px-3 py-2.5 text-xs leading-relaxed text-ink-2">
+      <pre tabIndex={0} role="region" aria-label="Example" className="overflow-x-auto rounded-md bg-subtle px-3 py-2.5 text-xs leading-relaxed text-ink-2">
 {`claude mcp add --transport http resumeai ${MCP_URL} \\
   --header "Authorization: Bearer rai_…"`}
       </pre>
       <p className="text-xs text-ink-3">Other clients (JSON config)</p>
-      <pre className="overflow-x-auto rounded-md bg-subtle px-3 py-2.5 text-xs leading-relaxed text-ink-2">
+      <pre tabIndex={0} role="region" aria-label="Example" className="overflow-x-auto rounded-md bg-subtle px-3 py-2.5 text-xs leading-relaxed text-ink-2">
 {JSON.stringify({ mcpServers: { resumeai: { type: 'http', url: MCP_URL, headers: { Authorization: 'Bearer rai_…' } } } }, null, 2)}
       </pre>
     </div>
@@ -78,7 +78,7 @@ export const ApiKeysSettings = () => {
       <Card>
         <CardHeader title="Workspace API keys" subtitle="Call the HireCert API from your own tools. A key acts as the person who created it, inside this workspace." />
         <div className="space-y-4 p-5">
-          <pre className="overflow-x-auto rounded-md bg-subtle px-3 py-2.5 text-xs leading-relaxed text-ink-2">
+          <pre tabIndex={0} role="region" aria-label="Example" className="overflow-x-auto rounded-md bg-subtle px-3 py-2.5 text-xs leading-relaxed text-ink-2">
 {`curl ${API_BASE_URL}/api/jobs \\
   -H "Authorization: Bearer rai_…"`}
           </pre>

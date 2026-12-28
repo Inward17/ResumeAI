@@ -10,6 +10,7 @@ import re
 import traceback
 import asyncio
 from bson import ObjectId
+from rapidfuzz import fuzz, process
 from typing import List, Dict, Any
 from datetime import datetime
 from app import telemetry
@@ -21,6 +22,7 @@ from app.services import portfolios as portfolio_checks
 from app.services.project_reviews import from_resume as project_links_from_resume
 from app.utils.file_utils import (MAX_DOCUMENT_PAGES, UnreadableDocument, extract_document_bounded, hidden_text_flag)
 from app.org import verification_settings
+from app.services.skill_matching.normalizer import SKILL_ALIASES, normalize_skill
 from app.services.skill_matching.pipeline import run_unified_skill_scoring
 from app.services.task_queue import claim_taken, claimed
 from app.services import cover_letter_service
@@ -31,11 +33,43 @@ from app.services import audit
 from app.services import app_resume
 from urllib.parse import urlparse
 from app.utils.institutions import institution_from_education
+from app.utils.work_dates import without_impossible_jobs
 
 logger = logging.getLogger(__name__)
 
 
 TEXT_EXTRACT_TIMEOUT_SECONDS = int(os.getenv("TEXT_EXTRACT_TIMEOUT_SECONDS", "60"))
+
+
+def _names_skill(skill: str, text: str) -> bool:
+    """``skill`` as whole words in lowercase ``text``. "+" and "#" are part of a name: "c" isn't in "c++".
+
+    A version ("html5") or, from three letters, a plural ("apis") may follow; ".net" may end a word ("asp.net").
+    """
+    if not skill:
+        return False
+    before = r"(?<![\w+#])" if skill[0].isalnum() else ""
+    after = r"(?:\d+|s)?" if len(skill) > 2 else r"\d*"
+    return bool(re.search(rf"{before}{re.escape(skill)}{after}(?![\w+#])", text))
+
+
+def _skill_aliases(skill: str) -> set:
+    """Other names for the same skill ("reactjs", "react.js" for "react")."""
+    canonical = normalize_skill(skill)
+    return {canonical, *(alias for alias, name in SKILL_ALIASES.items() if name == canonical)} - {skill}
+
+
+def _near_skill(skill: str, text: str) -> bool:
+    """A near spelling of ``skill`` in lowercase ``text`` ("postgres" for "postgresql").
+
+    Whole words are compared, never parts of one. Names under 5 letters must match exactly:
+    one letter apart is another skill ("rust", "trust").
+    """
+    if len(skill) < 5:
+        return False
+    words, size = re.findall(r"[\w+#.-]+", text), len(skill.split())
+    phrases = {" ".join(words[i:i + n]) for n in {max(1, size - 1), size, size + 1} for i in range(len(words) - n + 1)}
+    return process.extractOne(skill, phrases, scorer=fuzz.ratio, score_cutoff=85) is not None
 
 
 def compute_skill_matches(
@@ -49,20 +83,16 @@ def compute_skill_matches(
 
     Score table:
       10 — exact match in skills section
-       8 — fuzzy match (≥85%) in skills section (handles "ReactJS" vs "React")
-       7 — exact match in experience text
-       6 — exact match in project descriptions / names
-       4 — fuzzy match (≥75%) anywhere in the resume
+       8 — alias or near spelling in skills section (handles "ReactJS" vs "React")
+       7 — named in experience text (aliases included)
+       6 — named in project descriptions / names (aliases included)
+       4 — near spelling anywhere in the resume
        0 — not found
+
+    Skills match whole words only: "Java" is not in "JavaScript", nor "R" in "React".
 
     This function is pure and stateless — no DB or network access.
     """
-    try:
-        from rapidfuzz import fuzz
-    except ImportError:
-        # Graceful degradation: binary scoring if rapidfuzz unavailable
-        fuzz = None
-
     # ── Build searchable text from each resume section ───────────────────
     raw_skills = parsed.get("skills", "") or ""
     if isinstance(raw_skills, list):
@@ -93,34 +123,38 @@ def compute_skill_matches(
 
     results = []
     for skill in required_skills:
-        skill_lower = skill.lower()
+        skill_lower = skill.lower().strip()
+        if not skill_lower:
+            results.append({"skill": skill, "score": 0, "found": False, "match_location": "not_found"})
+            continue
 
         # ── Priority 1: exact in skills section ──────────────────────────
-        if skill_lower in skills_text:
+        if _names_skill(skill_lower, skills_text):
             results.append({"skill": skill, "score": 10, "found": True,
                             "match_location": "skills_section"})
             continue
 
-        # ── Priority 2: fuzzy in skills section ──────────────────────────
-        if fuzz and fuzz.partial_ratio(skill_lower, skills_text) >= 85:
+        # ── Priority 2: alias or near spelling in skills section ─────────
+        if any(_names_skill(a, skills_text) for a in _skill_aliases(skill_lower)) or _near_skill(skill_lower, skills_text):
             results.append({"skill": skill, "score": 8, "found": True,
                             "match_location": "skills_section_fuzzy"})
             continue
 
-        # ── Priority 3: exact in experience ──────────────────────────────
-        if skill_lower in exp_text:
+        # ── Priority 3: named in experience, under any of its names ──────
+        names = {skill_lower, *_skill_aliases(skill_lower)}
+        if any(_names_skill(n, exp_text) for n in names):
             results.append({"skill": skill, "score": 7, "found": True,
                             "match_location": "experience"})
             continue
 
-        # ── Priority 4: exact in projects ─────────────────────────────────
-        if skill_lower in proj_text:
+        # ── Priority 4: named in projects ─────────────────────────────────
+        if any(_names_skill(n, proj_text) for n in names):
             results.append({"skill": skill, "score": 6, "found": True,
                             "match_location": "projects"})
             continue
 
         # ── Priority 5: fuzzy anywhere ────────────────────────────────────
-        if fuzz and fuzz.partial_ratio(skill_lower, full_text) >= 75:
+        if _near_skill(skill_lower, full_text):
             results.append({"skill": skill, "score": 4, "found": True,
                             "match_location": "fuzzy_anywhere"})
             continue
@@ -154,7 +188,10 @@ def extract_github_username(github_url: str) -> str | None:
     if "github.com" in github_url.lower():
         if "://" not in github_url:
             github_url = "https://" + github_url
-        parsed = urlparse(github_url)
+        try:
+            parsed = urlparse(github_url)
+        except ValueError:  # e.g. "https://[github.com"
+            return None
         if (parsed.hostname or "") not in ("github.com", "www.github.com"):
             return None
         github_url = parsed.path.strip("/").split("/")[0]
@@ -176,7 +213,10 @@ def extract_linkedin_url(linkedin: str) -> str | None:
             return f"https://linkedin.com/in/{linkedin}"
         else:
             return None
-    parsed = urlparse(linkedin)
+    try:
+        parsed = urlparse(linkedin)
+    except ValueError:  # e.g. "https://["
+        return None
     host = (parsed.hostname or "").lower()
     if parsed.scheme.lower() not in ("http", "https") or not (host == "linkedin.com" or host.endswith(".linkedin.com")):
         return None
@@ -241,6 +281,44 @@ def extract_pdf_hyperlinks(filepath: str) -> dict:
 def _read_bytes(path: str) -> bytes:
     with open(path, "rb") as f:
         return f.read()
+
+
+def _phone_key(phone) -> str:
+    """The last ten digits, so "+91 90000 00001" and "09000000001" are the same number."""
+    digits = re.sub(r"\D", "", str(phone or ""))
+    return digits[-10:] if len(digits) >= 7 else ""
+
+
+async def _same_person(info: dict, candidate_id: str, org_id: str, owner_uid: str | None) -> tuple[dict | None, bool]:
+    """(this person's candidate record, whether another record only might be the same person).
+
+    Same person: the same name, and the same email; the phone decides only when one resume has no
+    email. The same name and phone with two different emails can be relatives, or someone posing as
+    another candidate, so those stay two records.
+    """
+    name = " ".join(str(info.get("full_name") or "").split())
+    email = str(info.get("email") or "").strip().lower()
+    phone = _phone_key(info.get("phone_number"))
+    if not name or not (email or phone):
+        return None, False
+    pattern = r"^\s*" + r"\s+".join(re.escape(word) for word in name.split()) + r"\s*$"
+    # Candidates saved before org_id was stored only match their own uploader's
+    records = db.candidates.find({
+        "parsed.personal_info.full_name": {"$regex": pattern, "$options": "i"},
+        "candidate_id": {"$ne": candidate_id},
+        "$or": [{"org_id": org_id}, {"org_id": {"$exists": False}, "owner_uid": owner_uid}],
+    }, {"candidate_id": 1, "parsed.personal_info": 1}).sort("uploaded_at", 1)
+    by_phone, emails = None, {email} - {""}
+    async for record in records:
+        theirs = (record.get("parsed") or {}).get("personal_info") or {}
+        their_email = str(theirs.get("email") or "").strip().lower()
+        if email and email == their_email:
+            return record, False
+        if phone and phone == _phone_key(theirs.get("phone_number")):
+            by_phone = by_phone or record
+            emails |= {their_email} - {""}
+    # With two emails among them the phone alone can't tell which person this is
+    return (None, True) if by_phone and len(emails) > 1 else (by_phone, False)
 
 
 @telemetry.traced("resume.parse")
@@ -348,22 +426,11 @@ async def _parse_and_store(filename: str, task_id: str, owner_uid: str | None = 
         skills_embedding = await asyncio.to_thread(generate_embedding, skills_text)
         
         # TASK 1: DEDUPLICATION CHECK
-        full_name = personal_info.get("full_name")
-        phone_number = personal_info.get("phone_number")
-        
-        if full_name and phone_number and org_id:
+        possible_duplicate = False
+        if org_id:
             # Dedupe within the workspace, so teammates share one candidate record
-            # and another workspace's candidate is never reused. Candidates saved
-            # before org_id was stored only match their own uploader's.
-            existing_candidate = await db.candidates.find_one({
-                "parsed.personal_info.full_name": full_name,
-                "parsed.personal_info.phone_number": phone_number,
-                "candidate_id": {"$ne": candidate_id},
-                "$or": [
-                    {"org_id": org_id},
-                    {"org_id": {"$exists": False}, "owner_uid": owner_uid},
-                ],
-            })
+            # and another workspace's candidate is never reused.
+            existing_candidate, possible_duplicate = await _same_person(personal_info, candidate_id, org_id, owner_uid)
             if existing_candidate:
                 print(f"Candidate match found! Reusing candidate_id: {existing_candidate['candidate_id']}")
                 real_candidate_id = existing_candidate["candidate_id"]
@@ -390,7 +457,12 @@ async def _parse_and_store(filename: str, task_id: str, owner_uid: str | None = 
                     "companies": parsed.get("company") or [],
                     "skills_embedding": skills_embedding
                 }
-                await db.candidates.update_one({"candidate_id": real_candidate_id}, {"$set": latest})
+                old = await db.candidates.find_one_and_update({"candidate_id": real_candidate_id}, {"$set": latest})
+                if old and app_resume.version(app_resume.snapshot(old)) != app_resume.version(app_resume.snapshot(latest)):
+                    # Applications without their own resume copy (from before copies) show the candidate
+                    # record, so this upload just replaced their resume: earlier evaluations are outdated
+                    await db.applications.update_many({"candidate_id": real_candidate_id, "resume": None},
+                                                      {"$set": {"resume_replaced_at": latest["uploaded_at"]}})
                 # Update task with resolved candidate ID so other operations can track it
                 await db.tasks.update_one(
                     claimed(task_id),
@@ -424,6 +496,8 @@ async def _parse_and_store(filename: str, task_id: str, owner_uid: str | None = 
             # {"chars", "excerpt"} when the file had text a reader can't see, else None
             "hidden_text": hidden_text,
             "hidden_text_unchecked": hidden_text_unchecked,
+            # Someone here has the same name and phone but another email: a person decides, nothing is merged
+            "possible_duplicate": possible_duplicate,
             # Store education and experience for verification
             "education": education,
             "experience_companies": experience_companies,
@@ -752,8 +826,11 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
     candidate_doc = await db.candidates.find_one({"candidate_id": candidate_id})
     if not candidate_doc:
         raise CandidateRemoved(candidate_id)
-    own = resume if resume is not None else ((await db.applications.find_one(
+    stored = ((await db.applications.find_one(
         {"candidate_id": candidate_id, "job_id": job_id}, {"resume": 1})) or {}).get("resume")
+    own = resume if resume is not None else stored
+    # A different resume for the same application: evaluations from before are about the earlier one
+    replaced = bool(resume and stored and app_resume.version(resume) != app_resume.version(stored))
     candidate_doc = {**candidate_doc, **(own or {})}
 
     # ── Step 1: Get verification data ──────────────────────────────────
@@ -798,12 +875,12 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
     )
 
     # ── Step 3: Load candidate resume + job requirements ──────────────
-    parsed_resume = candidate_doc.get("parsed", {})
+    parsed_resume = without_impossible_jobs(candidate_doc.get("parsed") or {})  # for every way of scoring below
     job_doc = await db.jobs.find_one({"_id": ObjectId(job_id)})
     if not job_doc:
         raise JobDeleted(job_id)
-    required_skills = job_doc.get("required_skills", [])
-    preferred_skills = job_doc.get("preferred_skills", [])
+    required_skills = job_doc.get("required_skills") or []
+    preferred_skills = job_doc.get("preferred_skills") or []
 
     # ── Step 4: Unified skill evidence scoring ────────────────────────
     unchecked = bool(candidate_doc and candidate_doc.get("hidden_text_unchecked"))
@@ -855,7 +932,8 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
         {"candidate_id": candidate_id, "job_id": job_id},
         {
             "$set": {"score_details": score_details, "updated_at": now,
-                     **({"resume": resume} if resume is not None else {})},
+                     **({"resume": resume} if resume is not None else {}),
+                     **({"resume_replaced_at": now} if replaced else {})},
             "$setOnInsert": {"application_date": now, "status": "Under Review", "recruiter_notes": "",
                              "status_history": [history_entry("Under Review", None, now)]},
         },

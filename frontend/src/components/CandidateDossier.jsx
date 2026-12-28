@@ -8,7 +8,7 @@ import {
 } from 'lucide-react';
 import { DEFAULT_PREFERENCES } from '../lib/preferences';
 import { Github, Linkedin } from './BrandIcons';
-import { cn } from '../lib/utils';
+import { cn, mailto } from '../lib/utils';
 import { Button, ScoreRing, Initials, Tag, scoreLevel, formatDate, RelativeDate } from './common';
 import { usePermissions } from '../lib/permissions';
 import { startVerification, getVerificationProgress, getStatusHistory } from '../services/jobService';
@@ -25,6 +25,8 @@ const SOURCES = [
 const SOURCE_STATE = {
   verified: { Icon: CheckCircle2, cls: 'text-success', text: 'Verified' },
   unverified: { Icon: XCircle, cls: 'text-danger', text: 'Not verified' },
+  // GitHub: the account exists, but nothing on it ties it to the candidate, so it isn't scored
+  unconfirmed: { Icon: AlertTriangle, cls: 'text-warning', text: 'Owner not confirmed' },
 };
 // The web check only shows that the companies and colleges exist
 const WEB_STATE = {
@@ -410,7 +412,7 @@ const CandidateDossier = ({ candidate, job, prefs = DEFAULT_PREFERENCES, compact
           <Initials name={candidate.name} className={compact ? 'h-10 w-10 text-sm' : 'h-12 w-12 text-base'} />
           <div className="min-w-0 space-y-1 text-sm">
             {candidate.email && (
-              <a href={`mailto:${candidate.email}`} className="flex items-center gap-2 text-ink-2 hover:text-primary-text">
+              <a href={mailto(candidate.email)} className="flex items-center gap-2 text-ink-2 hover:text-primary-text">
                 <Mail className="h-4 w-4 shrink-0 text-ink-3" aria-hidden="true" /><span className="truncate">{candidate.email}</span>
               </a>
             )}
@@ -473,12 +475,26 @@ const CandidateDossier = ({ candidate, job, prefs = DEFAULT_PREFERENCES, compact
       {/* Right: evidence */}
       <div className={cn('border-t border-line bg-subtle/40', compact ? 'space-y-6 p-4' : 'space-y-7 p-5 md:border-l md:border-t-0 md:p-6')}>
         {candidate.hiddenText && <HiddenTextWarning hidden={candidate.hiddenText} />}
-        {candidate.scoreNote && (
-          <p className="flex items-start gap-2 rounded-lg bg-warning-soft px-3 py-2.5 text-sm text-warning ring-1 ring-inset ring-warning/25">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-            {candidate.scoreNote}
-          </p>
+        {candidate.dateProblems?.length > 0 && (
+          <section className="rounded-lg bg-warning-soft px-3 py-2.5 text-sm text-warning ring-1 ring-inset ring-warning/25">
+            <h3 className="flex items-start gap-2 font-semibold">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              Work dates that can’t be right
+            </h3>
+            <ul className="mt-1 text-xs leading-relaxed">{candidate.dateProblems.map((p, i) => <li key={i}>{p}</li>)}</ul>
+            <p className="mt-1 text-xs leading-relaxed">These entries don’t count in the role match. It may be a typing mistake: ask the candidate.</p>
+          </section>
         )}
+        {[
+          candidate.scoreNote,
+          candidate.possibleDuplicate && 'Another candidate in this workspace has the same name and phone number but a different email. Check whether they are the same person.',
+          candidate.interviewOutdated && 'The resume was replaced after this candidate was evaluated. The interview score is about the earlier resume.',
+        ].filter(Boolean).map((note) => (
+          <p key={note} className="flex items-start gap-2 rounded-lg bg-warning-soft px-3 py-2.5 text-sm text-warning ring-1 ring-inset ring-warning/25">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            {note}
+          </p>
+        ))}
 
         <section>
           <h3 className="mb-2.5 text-sm font-semibold text-ink">Verification</h3>

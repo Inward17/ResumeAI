@@ -22,7 +22,12 @@ BGE_REVISION: str = "d4aa6901d3a41ba39fb536a557fa166f842b0e09"
 BGE_EMBEDDING_DIM: int = 1024
 
 # Inference
-EMBEDDING_BATCH_SIZE: int = 8
+EMBEDDING_BATCH_SIZE: int = 8  # code chunks per CodeBERT batch
+# BGE-large takes about 1.5 s per full-length text on two CPU threads. A batch holds as many texts as
+# keep (texts x longest text) under this many characters: 4 long READMEs, or 16 one-line descriptions.
+BGE_BATCH_TEXTS: int = 16
+BGE_BATCH_CHARS: int = 8_000
+BGE_TEXT_CHARS: int = 2_000            # about 512 tokens; longer texts cost the same
 DEVICE: str = "cpu"
 NUM_THREADS: int = 4
 MAX_SEQUENCE_LENGTH: int = 512
@@ -167,6 +172,11 @@ EXCLUDED_DIRECTORIES: tuple = (
 
 CODE_CHUNK_SIZE: int = 1500          # characters per chunk
 CODE_CHUNK_MIN_SIZE: int = 200       # drop chunks < 200 chars
+# Chunks compared per repository; larger ones are sampled by file (code_similarity._code_chunks).
+# CodeBERT takes about 0.45 s per chunk on two CPU threads, and DEEP_ANALYSIS_TIMEOUT_SECONDS covers
+# the candidate's repository, every reference and the GitHub downloads.
+MAX_CODE_CHUNKS_PER_REPO: int = 40
+MAX_SAMPLED_CHUNKS_PER_FILE: int = 8
 STRUCTURE_JACCARD_THRESHOLD: float = 0.25  # skip ref repo if < 0.25
 TOP_CHUNK_PERCENT: float = 0.30      # top 30% chunk similarities
 
@@ -186,10 +196,6 @@ EMBEDDING_LRU_MAX_SIZE: int = 4096
 # GITHUB SEARCH CACHE
 # ═══════════════════════════════════════════════════════════════════
 
-SEARCH_CACHE_DIR: str = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)),
-    ".cache", "github_search",
-)
 SEARCH_CACHE_TTL_HOURS: int = 48
 
 

@@ -7,7 +7,7 @@ candidate shows as "Removed candidate", a removed member as "Former member".
 """
 import json
 import re
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time
 from typing import Optional
 
 from bson import ObjectId
@@ -57,7 +57,7 @@ async def _filters(actor: Optional[str] = None, action: Optional[str] = Query(No
         if start:
             f["at"]["$gte"] = datetime.combine(start, time.min)
         if end:
-            f["at"]["$lt"] = datetime.combine(end + timedelta(days=1), time.min)
+            f["at"]["$lte"] = datetime.combine(end, time.max)  # no "next day": 9999-12-31 has none
     return f
 
 
@@ -113,7 +113,7 @@ async def _events(org_id: str, filters: dict, skip: int, limit: int) -> list:
 
 
 @router.get("")
-async def list_activity(filters: dict = Depends(_filters), skip: int = Query(0, ge=0),
+async def list_activity(filters: dict = Depends(_filters), skip: int = Query(0, ge=0, le=1_000_000),
                         limit: int = Query(50, ge=1, le=200), user: AuthUser = Depends(get_current_user)):
     org_id = await _require_viewer(user)
     events = await _events(org_id, filters, skip, limit + 1)

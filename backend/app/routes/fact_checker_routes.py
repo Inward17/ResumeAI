@@ -76,7 +76,7 @@ async def check_fact(candidate_id: str, body: FactCheckRequest, user: AuthUser =
         # No answer, no charge: give the AI call back however the check failed
         await refund_quota(org_id, "ai_call", feature="fact_checker")
         if isinstance(e, AIServiceUnavailable):
-            raise HTTPException(503, "The AI service is down, so the fact checker can't answer right now. Try again later.")
+            raise HTTPException(503, "The AI service is down or at its usage limit, so the fact checker can't answer right now. Try again later.")
         raise
 
     return {

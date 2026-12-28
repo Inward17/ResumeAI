@@ -16,7 +16,7 @@ Live URLs once set up:
 - App: `https://<github-user>.github.io/<repo>/` (here: <https://inward17.github.io/ResumeAI/>)
 - API: `https://<hf-user>-<space-name>.hf.space`
 
-GitHub Pages can only serve static files, so the FastAPI backend runs on Hugging Face Spaces: the free CPU tier has 16 GB of RAM, enough for the embedding models (MiniLM, CodeBERT, BGE-large).
+GitHub Pages can only serve static files, so the FastAPI backend needs its own host. The workflow can deploy it to a Hugging Face Docker Space, which has enough memory for the embedding models (MiniLM, CodeBERT, BGE-large). Creating a Docker Space needs a paid Hugging Face account (checked December 2026); to use free hosts instead, follow the [guide to deploying on several hosts](../deploy/README.md), which also covers serving several companies.
 
 ## One-time setup
 
@@ -34,7 +34,7 @@ Repository **Settings → Pages → Build and deployment → Source: GitHub Acti
 
 ### 3. Hugging Face
 
-1. Create a free account at <https://huggingface.co>.
+1. Create an account at <https://huggingface.co> that can create Docker Spaces.
 2. **Settings → Access Tokens → Create new token** with **Write** access.
 3. Add it to GitHub as the repository **secret** `HF_TOKEN`.
 
@@ -98,9 +98,13 @@ Measured on one machine (16 logical cores, local MongoDB, k6 with 60 users and n
 
 More processes are not always better: past about one per spare core they compete with MongoDB and each other. Start with 2 and measure on your host.
 
-- Memory adds up per process (about 220 MB each when idle), and each process that saves jobs or processes resumes also loads the embedding model. With `RESUME_WORKERS=0` and `EMBEDDING_SERVICE_URL` set, web processes load no model, and the image can be built without the ML packages ([DOCKER.md](DOCKER.md#api-only-image-without-ml-packages)). Check the host's memory before raising it.
+- Memory adds up per process (about 220 MB each when idle), and each process also loads the embedding model in the background when it starts, so the first saved job doesn't wait for it. With `RESUME_WORKERS=0` and `EMBEDDING_SERVICE_URL` set, web processes load no model, and the image can be built without the ML packages ([DOCKER.md](DOCKER.md#api-only-image-without-ml-packages)). Check the host's memory before raising it.
 - Each web process also starts `RESUME_WORKERS` resume-processing slots (8 when unset), so `WEB_CONCURRENCY=4` means up to 32 resumes processed at once on the same host. With more than one web process, set `RESUME_WORKERS=0` on the web container and run the queue in its own container ([DOCKER.md](DOCKER.md#api-and-worker-split-optional)).
 - Free hosting tiers with 512 MB of memory can't fit more than one process; keep the default there.
+
+### Database indexes: `STRICT_INDEXES`
+
+On startup the API and the worker create MongoDB indexes. Some are unique (one application per candidate per job, one verification per resume version, and so on). If existing duplicate documents stop a unique index from building, the app logs an error naming the index and keeps running without that guarantee. Set `STRICT_INDEXES=true` in production to refuse to start instead, then remove the duplicates and restart.
 
 ### Behind a reverse proxy: `FORWARDED_ALLOW_IPS`
 

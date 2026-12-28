@@ -15,8 +15,19 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
+from app.services import embedding_service
+
 from ..config import (
+    BGE_BATCH_CHARS,
+    BGE_BATCH_TEXTS,
+    BGE_EMBEDDING_DIM,
+    BGE_MODEL,
+    BGE_REVISION,
+    BGE_TEXT_CHARS,
+    DEVICE,
     FUZZY_MATCH_THRESHOLD,
+    MAX_SEQUENCE_LENGTH,
+    NUM_THREADS,
     EMBEDDING_MATCH_STRONG,
     EMBEDDING_MATCH_MODERATE,
 )
@@ -68,7 +79,6 @@ async def _ensure_bge_model():
             global _bge_model, _bge_tokenizer
             import torch
             from transformers import AutoModel, AutoTokenizer
-            from ..config import BGE_MODEL, BGE_REVISION, DEVICE, NUM_THREADS
 
             torch.set_num_threads(NUM_THREADS)
             _bge_tokenizer = AutoTokenizer.from_pretrained(BGE_MODEL, revision=BGE_REVISION)
@@ -80,40 +90,53 @@ async def _ensure_bge_model():
         await asyncio.to_thread(_load)
 
 
+def _bge_batches(texts: List[str]) -> List[List[str]]:
+    """Consecutive batches, small for long texts and larger for short ones (padding makes every text cost as the longest)."""
+    batches: List[List[str]] = []
+    longest = 0
+    for text in texts:
+        size = max(1, min(len(text), BGE_TEXT_CHARS))
+        longest = max(longest, size)
+        if batches and len(batches[-1]) < BGE_BATCH_TEXTS and (len(batches[-1]) + 1) * longest <= BGE_BATCH_CHARS:
+            batches[-1].append(text)
+        else:
+            batches.append([text])
+            longest = size
+    return batches
+
+
 async def _embed_texts_bge(texts: List[str]) -> np.ndarray:
     """
-    Embed a batch of texts with BGE-large.
+    Embed texts with BGE-large, in this process or through the embedding service.
     Returns L2-normalised embeddings (N × 1024).
-    CPU-only.  Offloaded to thread to avoid blocking.
+    One thread call per batch: a cancelled check stops after the batch it is on.
     """
-    await _ensure_bge_model()
+    remote = embedding_service.github_models_remote()
+    if not remote:
+        await _ensure_bge_model()
 
-    def _encode():
+    def _encode(batch: List[str]) -> np.ndarray:
+        if remote:
+            return np.array(embedding_service.remote_embed(batch, BGE_MODEL, BGE_EMBEDDING_DIM), dtype=np.float32)
         import torch
-        from ..config import MAX_SEQUENCE_LENGTH, EMBEDDING_BATCH_SIZE
+        encoded = _bge_tokenizer(
+            batch,
+            padding=True,
+            truncation=True,
+            max_length=MAX_SEQUENCE_LENGTH,
+            return_tensors="pt",
+        )
+        with torch.no_grad():
+            outputs = _bge_model(**encoded)
+        # CLS pooling
+        embs = outputs.last_hidden_state[:, 0, :].cpu().numpy()
+        # L2 normalise
+        norms = np.linalg.norm(embs, axis=1, keepdims=True)
+        norms[norms == 0] = 1.0
+        return embs / norms
 
-        all_embeddings = []
-        for i in range(0, len(texts), EMBEDDING_BATCH_SIZE):
-            batch = texts[i : i + EMBEDDING_BATCH_SIZE]
-            encoded = _bge_tokenizer(
-                batch,
-                padding=True,
-                truncation=True,
-                max_length=MAX_SEQUENCE_LENGTH,
-                return_tensors="pt",
-            )
-            with torch.no_grad():
-                outputs = _bge_model(**encoded)
-            # CLS pooling
-            embs = outputs.last_hidden_state[:, 0, :].cpu().numpy()
-            # L2 normalise
-            norms = np.linalg.norm(embs, axis=1, keepdims=True)
-            norms[norms == 0] = 1.0
-            embs = embs / norms
-            all_embeddings.append(embs)
-        return np.vstack(all_embeddings) if all_embeddings else np.empty((0, 1024))
-
-    return await asyncio.to_thread(_encode)
+    parts = [await asyncio.to_thread(_encode, batch) for batch in _bge_batches(texts)]
+    return np.vstack(parts) if parts else np.empty((0, BGE_EMBEDDING_DIM))
 
 
 # ─────────────────────────────────────────────────────────────────

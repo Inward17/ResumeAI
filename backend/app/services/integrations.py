@@ -13,7 +13,7 @@ Tokens never leave the server. Every provider request in this feature goes throu
 so tests can swap the transport.
 
 Env: GOOGLE_OAUTH_CLIENT_ID/SECRET, MICROSOFT_OAUTH_CLIENT_ID/SECRET, MICROSOFT_OAUTH_TENANT
-(default "common"), SLACK_CLIENT_ID/SECRET, OAUTH_REDIRECT_BASE_URL (public backend URL),
+(default "organizations"), SLACK_CLIENT_ID/SECRET, OAUTH_REDIRECT_BASE_URL (public backend URL),
 PROVIDER_KEYS_SECRET. A provider missing any of them reports configured() == False.
 """
 import base64
@@ -62,12 +62,20 @@ class ProviderError(Exception):
     """A provider call failed. The message is safe to show: no tokens, no raw provider bodies."""
 
 
+class MissingPermission(ProviderError):
+    """The person signed in but left out a permission the connection can't work without."""
+
+
 def _env(name: str) -> str:
     return os.getenv(name, "").strip()
 
 
 def _ms_base() -> str:
-    return f"https://login.microsoftonline.com/{_env('MICROSOFT_OAUTH_TENANT') or 'common'}/oauth2/v2.0"
+    # Graph can't read free/busy for personal Microsoft accounts, so only work and school accounts may sign in
+    tenant = _env("MICROSOFT_OAUTH_TENANT")
+    if tenant.lower() in ("", "common", "consumers"):
+        tenant = "organizations"
+    return f"https://login.microsoftonline.com/{tenant}/oauth2/v2.0"
 
 
 def _authorize_endpoint(provider: str) -> str:
@@ -203,6 +211,16 @@ async def _account_email(provider: str, access_token: str) -> str:
     return (data.get("email") or data.get("mail") or data.get("userPrincipalName") or "").lower()
 
 
+def _granted(scopes: Optional[str], name: str) -> bool:
+    """Whether a Google scope (last path part) was granted. An empty list means everything asked for (RFC 6749 5.1)."""
+    return not scopes or name in {s.rsplit("/", 1)[-1] for s in scopes.split()}
+
+
+def can_send_mail(conn: dict) -> bool:
+    """False when the person unticked Gmail on Google's consent screen. Microsoft consent is all or nothing."""
+    return conn["provider"] != "google" or _granted(conn.get("scopes"), "gmail.send")
+
+
 async def complete(provider: str, code: str, state_doc: dict) -> None:
     """Exchange the authorization code and store the connection (encrypted)."""
     data = {"grant_type": "authorization_code", "code": code, "redirect_uri": redirect_uri(provider)}
@@ -222,6 +240,10 @@ async def complete(provider: str, code: str, state_doc: dict) -> None:
         await audit.record(AuthUser(uid=state_doc["uid"]), "slack.connected", state_doc["org_id"],
                            details={"team": (tokens.get("team") or {}).get("name")})
         return
+    # Google lets people untick permissions one by one. Calendar is required; without Gmail only email is off.
+    if provider == "google" and not all(_granted(tokens.get("scope"), s) for s in ("calendar.events", "calendar.freebusy")):
+        raise MissingPermission("Google signed you in, but calendar access wasn't allowed. "
+                                "Connect again and tick every calendar permission.")
     fields = {
         "email": await _account_email(provider, tokens["access_token"]),
         "scopes": tokens.get("scope", ""),

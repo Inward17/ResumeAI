@@ -188,7 +188,7 @@ const ActivitySettings = () => {
             {events.map((e) => {
               const t = e.target || {};
               return (
-                <li key={e.id} className="space-y-1 px-5 py-3 text-sm">
+                <li key={e.id} className="space-y-1 px-5 py-3 text-sm [overflow-wrap:anywhere]">
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                     <span className="font-medium text-ink">{ACTIONS[e.action] || e.action}</span>
                     {e.actor.role && <Tag>{ROLE_LABEL[e.actor.role] || e.actor.role}</Tag>}

@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 from typing import Any, Dict, Optional
 
 from app.utils.text_utils import as_data
@@ -120,7 +121,7 @@ async def _call_llm(user_message: str) -> Optional[Dict[str, Any]]:
     """Try Gemini first, then Groq.  Return parsed JSON dict or None."""
     calls = (lambda: gemini_generate([{"text": _SYSTEM_PROMPT + "\n\n" + user_message}], LLM_TEMPERATURE,
                                      timeout=LLM_TIMEOUT_SECONDS),
-             lambda: groq_chat(_SYSTEM_PROMPT, user_message, LLM_TEMPERATURE, json_mode=True,
+             lambda: groq_chat(_SYSTEM_PROMPT, user_message, LLM_TEMPERATURE, json_mode=True, fallback=False,
                                timeout=LLM_TIMEOUT_SECONDS))
     for call in calls:
         try:
@@ -147,10 +148,13 @@ def _parse_json(text: str) -> Optional[Dict[str, Any]]:
 
         parsed = json.loads(cleaned)
         if isinstance(parsed, dict) and "verdict" in parsed:
+            confidence = float(parsed.get("confidence", 0.5))
+            if not math.isfinite(confidence):  # json.loads accepts NaN and Infinity; JSON responses don't
+                return None
             return {
                 "verdict": str(parsed.get("verdict", "ORIGINAL")),
                 "reasoning": str(parsed.get("reasoning", "")),
-                "confidence": float(parsed.get("confidence", 0.5)),
+                "confidence": confidence,
             }
     except (ValueError, TypeError, AttributeError):  # bad JSON, or e.g. "confidence": null
         pass  # a malformed verdict counts as a failed attempt, so the next provider is tried

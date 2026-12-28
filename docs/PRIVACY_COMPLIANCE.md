@@ -18,7 +18,7 @@ So the operator needs a Data Processing Agreement (GDPR Art. 28) with each custo
 | `candidates`, `applications` | Name, email, phone, GitHub/LinkedIn links, resume text, skills, education, experience, projects, scores | Until removed, or the workspace's retention policy (off by default) |
 | `upload_files` | Uploaded resume files before processing | Deleted after processing; TTL 48 h by default |
 | `verification_data`, coding/portfolio/project-review results | Public profile data fetched for checks | Removed with the candidate |
-| `interviews`, `scorecards`, `evaluations`, cover letters | Interview times, notes, ratings | Removed with the candidate / anonymised by retention |
+| `interviews`, `scorecards`, `evaluations`, cover letters | Interview times, notes, ratings | Removed with the candidate or the job / anonymised by retention |
 | `users`, `org_members`, `invites`, `api_keys`, connections | Account email, name, role, encrypted OAuth tokens | Until the account or workspace is deleted |
 | `audit_events` | Who did what, ids only | `AUDIT_RETENTION_DAYS` (730) |
 | Logs / OpenTelemetry | Request paths (ids redacted), errors | Set by the log/telemetry backend; off by default |

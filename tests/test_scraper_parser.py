@@ -177,6 +177,7 @@ class TestParser:
         """Duplicate skill entries should be deduplicated."""
         mock_result = MagicMock()
         mock_result.extractions = [
+            self._make_mock_extraction("full_name", "Asha Example"),
             self._make_mock_extraction("skills", "Python, React"),
             self._make_mock_extraction("skills", "Python, React"),
         ]

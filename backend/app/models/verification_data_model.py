@@ -60,6 +60,7 @@ class GitHubReadmeStats(BaseModel):
 class GitHubDataModel(BaseModel):
     username: Optional[str] = None
     success: bool = False
+    ownership: Optional[str] = None  # confirmed / different_name / unconfirmed
     score: float = 0
     # --- V2 fields ---
     score100: Optional[float] = None
@@ -206,7 +207,7 @@ class Discrepancy(BaseModel):
 
 class VerificationStatusModel(BaseModel):
     linkedin: str = "pending"  # verified/unverified/pending
-    github: str = "pending"
+    github: str = "pending"  # also "unconfirmed": the account exists but isn't tied to the candidate
     webCheck: str = "pending"
     codingProfiles: str = "pending"  # verified/unverified/not_found/pending
     portfolios: str = "pending"  # verified/unverified/not_found/not_configured/pending

@@ -25,7 +25,7 @@ const PublicSchedule = () => {
   const [busy, setBusy] = useState(false);
   const [pickError, setPickError] = useState(null);
 
-  const load = () => getPublicSchedule(token).then(setData).catch((e) => setError(e.message));
+  const load = () => { setError(null); return getPublicSchedule(token).then(setData).catch(setError); };
   useEffect(() => { load(); }, [token]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const byDay = useMemo(() => {
@@ -53,11 +53,15 @@ const PublicSchedule = () => {
   const join = data?.joinUrl?.startsWith('https://') ? data.joinUrl : null;
   return (
     <div className="min-h-[100dvh] bg-canvas px-4 py-8">
-      <main className="mx-auto w-full max-w-xl">
+      <main className="mx-auto w-full max-w-xl [overflow-wrap:anywhere]">
         <div className="mb-6"><BrandMark /></div>
         <Card>
           {error ? (
-            <EmptyState icon={AlertTriangle} title="This link can't be used" description={error} />
+            // No status: the server couldn't be reached. The link itself may be fine, so offer another try
+            !error.status || error.status >= 500 || error.status === 429 ? (
+              <EmptyState icon={AlertTriangle} title="This page can't be loaded right now"
+                description="Your link still works. Try again in a minute." action={<Button onClick={load}>Try again</Button>} />
+            ) : <EmptyState icon={AlertTriangle} title="This link can't be used" description={error.message} />
           ) : !data ? (
             <div className="flex justify-center p-12"><Loader2 className="h-5 w-5 animate-spin text-ink-3" aria-label="Loading" /></div>
           ) : data.status === 'scheduled' ? (

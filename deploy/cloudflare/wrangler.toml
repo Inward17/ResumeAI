@@ -1,0 +1,12 @@
+name = "resumeai-api"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+[vars]
+PRIMARY = "https://<your-host>.duckdns.org"
+STANDBY = "https://<service>.onrender.com"
+MODELS = "https://<hf-user>-<space>.hf.space"
+
+[triggers]
+crons = ["*/10 * * * *"]

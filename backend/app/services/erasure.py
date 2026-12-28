@@ -180,7 +180,7 @@ async def start_workspace_removal(job_ids: list, by: str, token: str) -> str:
         {"$set": {"removing": lease}})
     if await db.applications.find_one({**scope, "removing.token": {"$ne": lease["token"]}}, {"_id": 1}):
         await end_workspace_removal(job_ids, lease["token"])
-        raise HTTPException(409, "An interview is being booked or a candidate removed in this workspace right now. "
+        raise HTTPException(409, "An interview is being booked or a candidate removed right now. "
                                  "Try again in a moment.")
     return lease["token"]
 

@@ -317,6 +317,7 @@ CodeOriginality = 1.0 − codeSimilarityMax
 | ≥ 0.90 | `COPIED` |
 | 0.75–0.90 | `SUSPICIOUS` |
 | < 0.75 | `ORIGINAL` |
+| nothing could be compared | `UNKNOWN`: left out of the score, its weight goes to the other signals |
 
 ---
 

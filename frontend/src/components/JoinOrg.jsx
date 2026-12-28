@@ -43,9 +43,9 @@ const JoinOrg = () => {
 
   return (
     <PageContainer className="flex min-h-full max-w-lg items-center">
-      <Card className="w-full">
+      <Card className="w-full min-w-0 [overflow-wrap:anywhere]">
         {error ? (
-          <EmptyState icon={AlertTriangle} title="Can't join this workspace" description={error}
+          <EmptyState heading="h1" icon={AlertTriangle} title="Can't join this workspace" description={error}
             action={<Button variant="secondary" onClick={() => navigate('/dashboard')}>Go to your workspace</Button>} />
         ) : !invite ? (
           <SkeletonRegion label="Loading invitation" className="flex flex-col items-center p-8">
