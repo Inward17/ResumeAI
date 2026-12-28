@@ -138,7 +138,9 @@ _FOR_SALE = re.compile(
     r"(?:domain(?:\s+name)?|website|\.\w{2,6})\s+(?:is|may\s+be|are)?\s*(?:now\s+)?(?:available\s+)?(?:for\s+sale|parked)"
     r"|(?:buy|purchase|acquire)\s+(?:this|the)\s+domain", re.IGNORECASE)
 _SHOP_WORDS = re.compile(r"premium\s+domain|domain\s+(?:broker|marketplace)", re.IGNORECASE)
-_DOMAIN_SHOPS = {"hugedomains", "sedo", "sedoparking", "afternic", "dan", "bodis", "parkingcrew", "brandbucket", "undeveloped"}
+# Whole domains: dan.com sells domain names, dan.org is the Divers Alert Network
+_DOMAIN_SHOPS = {"hugedomains.com", "sedo.com", "sedo.co.uk", "sedo.de", "sedoparking.com", "afternic.com", "dan.com", "bodis.com",
+                 "parkingcrew.com", "parkingcrew.net", "brandbucket.com", "undeveloped.com"}
 # A result that doesn't name the organisation: below every "found" tag (compute_score)
 _NOT_NAMED = 30
 
@@ -159,9 +161,10 @@ def _usable(result: dict, name: str) -> bool:
     text = f"{result.get('title') or ''} {result.get('body') or ''}"
     if _FOR_SALE.search(text):
         return False
-    domain = tldextract.extract(url).domain.lower()
-    employer_is_shop = domain in _DOMAIN_SHOPS and domain in re.sub(r"\W", "", _plain(name))
-    return employer_is_shop or (domain not in _DOMAIN_SHOPS and not _SHOP_WORDS.search(text))
+    site = tldextract.extract(url)
+    is_shop = f"{site.domain}.{site.suffix}".lower() in _DOMAIN_SHOPS
+    employer_is_shop = is_shop and site.domain.lower() in re.sub(r"\W", "", _plain(name))
+    return employer_is_shop or (not is_shop and not _SHOP_WORDS.search(text))
 
 
 def _names_it(result: dict, name: str, field_type: str) -> bool:

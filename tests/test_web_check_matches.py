@@ -28,6 +28,7 @@ async def test_one_shared_word_is_not_a_match(name, row):
 @pytest.mark.parametrize("row", [
     ("https://quillmark.com", "quillmark.com", "This domain is for sale. Buy this domain."),
     ("https://www.hugedomains.com/domain_profile.cfm?d=quillmark.com", "Quillmark.com", "Quillmark"),
+    ("https://dan.com/buy-domain/quillmark.com", "Quillmark", "Quillmark"),
     ("https://duckduckgo.com/y.js?ad_domain=x.com", "Quillmark deals", "Quillmark"),
     ("/go/v1/abc", "Quillmark deals", "Quillmark"),
 ])
@@ -47,6 +48,7 @@ async def test_adverts_and_domains_for_sale_are_ignored(row):
     ("Nestle", "experience", ("https://www.nestle.com", "Nestlé Global", "")),
     ("Sedo GmbH", "experience", ("https://sedo.com/us/about-us/", "About Sedo", "Sedo is a domain marketplace based in Cologne")),
     ("Hewlett Packard", "experience", ("https://www.hp.com", "HP", "")),
+    ("Divers Alert Network", "experience", ("https://dan.org/", "Divers Alert Network", "")),
     ("J.P. Morgan", "experience", ("https://www.jpmorgan.com", "JPMorgan", "")),
     ("J.P. Morgan", "experience", ("https://www.jpmorganchase.com", "JPMorganChase", "")),
     ("J P Morgan", "experience", ("https://www.jpmorgan.com", "JP Morgan", "")),
