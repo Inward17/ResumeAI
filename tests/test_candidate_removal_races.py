@@ -116,7 +116,7 @@ class TestBooking:
 
 
 class TestWriters:
-    EVAL = {"questions": [], "total_score": 50, "total_selected": 1, "total_possible": 2}
+    EVAL = {"questions": [{"question_id": 1, "question": "Q1", "total_tags": 2, "selected_tags": ["a"]}]}
 
     async def test_evaluation_that_passed_its_check_is_undone(self, client, mock_db, owned_job_id, monkeypatch):
         from app.services import erasure
@@ -144,6 +144,7 @@ class TestWriters:
         refused. The evaluation must still be there (it used to be deleted as an 'undo')."""
         from app.services import erasure
         await add_candidate(mock_db, owned_job_id, "c1")
+        await mock_db.evaluations.update_one({}, {"$set": {"submitted_by": "test-user"}})
         claim = _during(monkeypatch, erasure, "require_active", lambda: erasure.start_removal(owned_job_id, "c1", "u"))
         resp = await client.post(f"/api/jobs/{owned_job_id}/candidates/c1/evaluation", json=self.EVAL)
         assert resp.status_code == 200, resp.text

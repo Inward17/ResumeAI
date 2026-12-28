@@ -15,6 +15,8 @@ import {
   Card, CardHeader, PageContainer, BackLink, ScoreRing, StatusPill, Initials, EmptyState, LoadFailed, Button, IconButton, Skeleton, formatDate,
 } from './common';
 import { usePermissions } from '../lib/permissions';
+import { clearSaved, readDraft, writeDraft } from '../lib/draft';
+import { useAuth } from '../hooks/useAuth';
 import { SkeletonRegion } from './ui/skeleton';
 
 const TopicTag = ({ label, selected, onClick }) => (
@@ -99,8 +101,18 @@ const QAPage = () => {
   const isPanelOpen = panel != null;
   const [selectedKeywords, setSelectedKeywords] = useState({}); // { [questionId]: ["tag", ...] }
   const [lastSubmitted, setLastSubmitted] = useState(null);
+  const [others, setOthers] = useState([]); // other interviewers' evaluations: {name, submitted_at, total_score}
   const [confirmReject, setConfirmReject] = useState(false);
+  const [confirmEmpty, setConfirmEmpty] = useState(false);
+  const { user } = useAuth();
+  const draftKey = `ticks.${user?.uid}.${jobId}.${candidateId}`;
   const { can } = usePermissions();
+  // The interview on screen: a request that ends after it was left must not navigate
+  const onScreen = useRef(null);
+  useEffect(() => {
+    onScreen.current = draftKey;
+    return () => { onScreen.current = null; };
+  }, [draftKey]);
 
   const loadCandidate = useCallback(() => {
     setLoadError(null);
@@ -117,7 +129,8 @@ const QAPage = () => {
       const [data, previous] = await Promise.all([
         // Called from click handlers too, so only an explicit true regenerates
         getInterviewQuestions(jobId, candidateId, regenerate === true),
-        getEvaluation(jobId, candidateId).catch(() => null),
+        // Not "no evaluation yet": submitting would replace ticks that couldn't be shown
+        getEvaluation(jobId, candidateId),
       ]);
       const qs = data.questions || [];
       setQuestions(qs);
@@ -125,21 +138,26 @@ const QAPage = () => {
       // New questions: ticks for the old ones no longer apply
       if (regenerate === true) setSelectedKeywords({});
       // Re-opening an interview restores the ticks from the last submission
-      if (previous) {
+      const ticksFor = (saved) => {
         const restored = {};
-        (previous.questions || []).forEach((pq) => {
+        saved.forEach((pq) => {
           const q = qs.find((x) => x.id === pq.question_id && x.question === pq.question);
           if (q) restored[q.id] = (pq.selected_tags || []).filter((t) => q.tags?.includes(t));
         });
-        setSelectedKeywords(restored);
-        setLastSubmitted(previous.submitted_at);
-      }
+        return restored;
+      };
+      setOthers(previous?.others || []);
+      const mine = previous?.evaluation;
+      if (mine) setLastSubmitted(mine.submitted_at);
+      // Ticks not submitted yet (page refreshed or left) win over the last submission
+      const saved = readDraft(draftKey) || mine?.questions;
+      if (saved) setSelectedKeywords(ticksFor(saved));
     } catch (err) {
       setQuestionError(err.message || 'Could not generate interview questions.');
     } finally {
       setLoadingQuestions(false);
     }
-  }, [jobId, candidateId]);
+  }, [jobId, candidateId, draftKey]);
 
   useEffect(() => { loadQuestions(); }, [loadQuestions]);
 
@@ -171,10 +189,10 @@ const QAPage = () => {
   };
 
   const handleToggleTag = (questionId, tag) => {
-    setSelectedKeywords((prev) => {
-      const current = prev[questionId] || [];
-      return { ...prev, [questionId]: current.includes(tag) ? current.filter((t) => t !== tag) : [...current, tag] };
-    });
+    const current = selectedKeywords[questionId] || [];
+    const next = { ...selectedKeywords, [questionId]: current.includes(tag) ? current.filter((t) => t !== tag) : [...current, tag] };
+    setSelectedKeywords(next);
+    writeDraft(draftKey, questions.map((q) => ({ question_id: q.id, question: q.question, selected_tags: next[q.id] || [] })));
   };
 
   const totalPossible = questions.reduce((sum, q) => sum + (q.tags?.length || 0), 0);
@@ -185,6 +203,7 @@ const QAPage = () => {
 
   const handleSubmit = async () => {
     setSubmitting(true);
+    const sent = readDraft(draftKey);
     try {
       await submitEvaluation(jobId, candidateId, {
         candidate_name: candidate?.name || '',
@@ -194,14 +213,11 @@ const QAPage = () => {
           question: q.question,
           total_tags: q.tags?.length || 0,
           selected_tags: selectedKeywords[q.id] || [],
-          score: q.tags?.length > 0 ? (selectedKeywords[q.id]?.length || 0) / q.tags.length : 0,
         })),
-        total_score: aggregatePercent,
-        total_selected: totalSelected,
-        total_possible: totalPossible,
       });
+      clearSaved(draftKey, sent);
       toast({ title: 'Evaluation submitted', description: `${candidate?.name}: ${aggregatePercent}% of key points covered.` });
-      leave();
+      if (onScreen.current === draftKey) leave();
     } catch (err) {
       toast({ title: 'Could not submit evaluation', description: err.message, variant: 'destructive' });
     } finally {
@@ -213,7 +229,7 @@ const QAPage = () => {
     try {
       const r = await updateCandidateStatus(jobId, candidateId, 'Rejected');
       toast({ title: 'Candidate rejected', description: r.interview_still_booked ? 'Their next interview is still booked. Cancel it on the Interviews page.' : candidate?.name });
-      leave();
+      if (onScreen.current === draftKey) leave();
     } catch (err) {
       toast({ title: 'Could not reject candidate', description: err.message, variant: 'destructive' });
     }
@@ -232,7 +248,7 @@ const QAPage = () => {
     );
   }
 
-  const canSubmit = !submitting && !loadingQuestions && !questionError && !!candidate;
+  const canSubmit = !submitting && hasScore && !!candidate;
 
   return (
     <div className={cn('flex min-h-full flex-col', isPanelOpen && candidate && 'md:pr-[380px]')}>
@@ -331,6 +347,12 @@ const QAPage = () => {
                 Evaluation submitted on {formatDate(lastSubmitted)}. Your ticks are restored; submitting again replaces it.
               </p>
             )}
+            {!loadingQuestions && others.length > 0 && (
+              <p className="mb-4 rounded-md border border-line bg-subtle px-3 py-2 text-sm text-ink-2">
+                Also evaluated by {others.map((o) => `${o.name}${o.total_score == null ? '' : ` (${o.total_score}%)`}`).join(', ')}.
+                Yours is saved separately, and the interview score is the average.
+              </p>
+            )}
 
             {loadingQuestions && (
               <div className="space-y-4" role="status">
@@ -403,7 +425,7 @@ const QAPage = () => {
                 <XCircle aria-hidden="true" /> Reject
               </Button>
             )}
-            <Button onClick={handleSubmit} disabled={!canSubmit} className="flex-[2] sm:flex-none">
+            <Button onClick={() => (totalSelected ? handleSubmit() : setConfirmEmpty(true))} disabled={!canSubmit} className="flex-[2] sm:flex-none">
               {submitting ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Send aria-hidden="true" />}
               {submitting ? 'Submitting…' : `Submit evaluation${hasScore ? ` · ${aggregatePercent}%` : ''}`}
             </Button>
@@ -453,6 +475,10 @@ const QAPage = () => {
         </aside>
       )}
 
+      <ConfirmDialog open={confirmEmpty} onOpenChange={setConfirmEmpty} danger={false}
+        title="Submit with nothing ticked?"
+        description="This saves 0% for the candidate: none of the expected points covered. If you haven't interviewed them yet, go back."
+        confirmLabel="Submit 0%" onConfirm={handleSubmit} />
       <ConfirmDialog
         open={confirmReject}
         onOpenChange={setConfirmReject}

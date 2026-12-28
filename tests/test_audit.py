@@ -71,7 +71,7 @@ class TestRecord:
 
     async def test_evaluation_is_recorded_and_its_move_is_automatic(self, client, mock_db):
         _, job_id = await _workspace(client, mock_db)
-        body = {"questions": [], "total_score": 70, "total_selected": 7, "total_possible": 10}
+        body = {"questions": [{"question_id": 1, "question": "Q1", "total_tags": 10, "selected_tags": list("abcdefg")}]}
         assert (await client.post(f"/api/jobs/{job_id}/candidates/c1/evaluation", json=body)).status_code == 200
         [ev] = await _events(mock_db, "evaluation.submitted")
         assert ev["details"] == {"total_score": 70}

@@ -167,7 +167,7 @@ def _pick(doc: dict, keys) -> dict:
 _APP_KEEP = ("_id", "job_id", "candidate_id", "status", "status_history", "application_date", "updated_at")
 _SCORE_KEEP = ("overall_score", "score_source", "jd_match_score", "skills_match_score", "experience_match_score",
                "verification_bonus")
-_EVAL_KEEP = ("_id", "job_id", "candidate_id", "total_score", "total_selected", "total_possible", "submitted_at")
+_EVAL_KEEP = ("_id", "job_id", "candidate_id", "submitted_by", "total_score", "total_selected", "total_possible", "submitted_at")
 _CARD_KEEP = ("_id", "job_id", "candidate_id", "author_uid", "status", "recommendation", "submitted_at",
               "created_at", "updated_at")
 _STATUS_KEYS = ("github", "linkedin", "webCheck", "codingProfiles", "portfolios")
@@ -196,7 +196,7 @@ async def scrub_records(job_id: str, candidate_id: str, now: datetime | None = N
     async for e in db.evaluations.find(pair):
         await db.evaluations.replace_one({"_id": e["_id"]}, {**_pick(e, _EVAL_KEEP), "anonymized_at": e.get("anonymized_at") or now})
     async for c in db.scorecards.find(pair):
-        ratings = [_pick(r, ("competency_id", "rating")) for r in c.get("ratings") or [] if isinstance(r, dict)]
+        ratings = [_pick(r, ("competency_id", "rating", "name", "weight")) for r in c.get("ratings") or [] if isinstance(r, dict)]
         await db.scorecards.replace_one({"_id": c["_id"]}, {**_pick(c, _CARD_KEEP), "ratings": ratings,
                                                             "anonymized_at": c.get("anonymized_at") or now})
 

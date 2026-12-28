@@ -157,7 +157,7 @@ class TestCandidateList:
                                 for n in ("SQL", "Python", "Communication")]}
         assert (await client.put(f"/api/jobs/{job_id}/scorecard", json=tpl)).status_code == 200
         comp_id = (await mock_db.jobs.find_one({}))["scorecard"]["competencies"][0]["id"]
-        evaluation = {"questions": [], "total_score": 50, "total_selected": 1, "total_possible": 2}
+        evaluation = {"questions": [{"question_id": 1, "question": "Q1", "total_tags": 2, "selected_tags": ["a"]}]}
         card = {"ratings": [{"competency_id": comp_id, "rating": 3, "evidence": "Explained the join and the index choice."}],
                 "recommendation": "yes", "summary": "Good SQL.", "submit": True}
         base = f"/api/jobs/{job_id}/candidates/cand-1"
