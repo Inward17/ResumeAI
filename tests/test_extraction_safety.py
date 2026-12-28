@@ -353,6 +353,39 @@ class TestTableStyles:
     def test_plain_table(self):
         assert self._read("Table Grid") == set()
 
+    @pytest.mark.parametrize("part, gone", [(None, {"r0c0", "r1c0"}), ("firstRow", {"r0c0"})])
+    @pytest.mark.parametrize("tag, val", [("w:vanish", None), ("w:color", "FFFFFF"), ("w:sz", "2")])
+    @pytest.mark.parametrize("where", ["chosen", "based on", "default"])
+    def test_text_the_table_style_hides(self, part, gone, tag, val, where):
+        def build(d):
+            d.styles.add_style("Child", WD_STYLE_TYPE.TABLE).base_style = d.styles["Table Grid"]
+            table = d.add_table(rows=2, cols=1, style={"chosen": "Table Grid", "based on": "Child"}.get(where))
+            if where == "default":
+                table._tbl.tblPr.remove(table._tbl.tblPr.find(qn("w:tblStyle"))) if table._tbl.tblPr.find(qn("w:tblStyle")) is not None else None
+            for r in range(2):
+                table.cell(r, 0).text = f"r{r}c0"
+            block = d.styles["Normal Table" if where == "default" else "Table Grid"].element
+            if part:
+                el = OxmlElement("w:tblStylePr")
+                el.set(qn("w:type"), part)
+                block.append(el)
+                block = el
+            rpr, prop = OxmlElement("w:rPr"), OxmlElement(tag)
+            if val:
+                prop.set(qn("w:val"), val)
+            rpr.append(prop)
+            block.append(rpr)
+        got = extract_document("r.docx", _docx_bytes(build))
+        assert set(got.text.split()) == {"r0c0", "r1c0"} - gone and set(got.hidden.split()) == gone
+
+    def test_a_white_header_on_a_dark_row_is_read(self):
+        def build(d):
+            table = d.add_table(rows=2, cols=1, style="Medium Shading 1 Accent 1")  # white header text comes from the style
+            for r in range(2):
+                table.cell(r, 0).text = f"r{r}c0"
+        got = extract_document("r.docx", _docx_bytes(build))
+        assert set(got.text.split()) == {"r0c0", "r1c0"} and not got.hidden.strip()
+
 
 class TestOldFiles:
     def test_text_from_older_windows_programs(self):

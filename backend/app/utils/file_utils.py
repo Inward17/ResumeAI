@@ -9,6 +9,7 @@ import threading
 import unicodedata
 import zipfile
 from dataclasses import dataclass
+from types import SimpleNamespace
 
 import docx
 import pdfplumber
@@ -16,6 +17,7 @@ import pypdfium2 as pdfium
 import pypdfium2.raw as pdfium_c
 from docx.enum.dml import MSO_COLOR_TYPE, MSO_THEME_COLOR
 from docx.oxml.ns import qn
+from docx.text.font import Font
 from docx.text.paragraph import Paragraph
 from docx.text.run import Run
 
@@ -298,18 +300,19 @@ def read_pdf_bytes(content: bytes) -> str:
 
 # ── DOCX ───────────────────────────────────────────────────────────────────
 
-def _fonts(run, para):
-    """Run formatting, then its character style chain, then the paragraph style chain."""
+def _fonts(run, para, table_fonts=()):
+    """Run formatting, then its character style chain, the paragraph style chain and the table style."""
     yield run.font
     for style in (run.style, para.style):
         while style is not None:
             yield style.font
             style = style.base_style
+    yield from table_fonts
 
 
-def _effective(run, para, get):
+def _effective(fonts, get):
     # ponytail: document defaults (w:docDefaults) aren't consulted
-    for font in _fonts(run, para):
+    for font in fonts:
         value = get(font)
         if value is not None:
             return value
@@ -415,26 +418,48 @@ def _table_parts(cell, table, style_pr) -> list:
     return parts + ["wholeTable"]
 
 
-def _table_style_fill(cell, table, doc):
-    """What the table's style paints behind this cell: (r, g, b), "unknown", or None for nothing."""
+def _table_style_blocks(cell, table, doc, sets):
+    """The formatting blocks of the table's style that apply to this cell, strongest first.
+    Nothing when the style never uses ``sets``, the property asked about."""
+    styles = [s for s in doc.styles.element.iter(qn("w:style")) if s.get(qn("w:type")) == "table"]
+    by_id = {s.get(qn("w:styleId")): s for s in styles}
     pr = table.find(qn("w:tblPr"))
     ref = pr.find(qn("w:tblStyle")) if pr is not None else None
-    by_id = {s.get(qn("w:styleId")): s for s in doc.styles.element.iter(qn("w:style"))} if ref is not None else {}
+    style = by_id.get(ref.get(qn("w:val"))) if ref is not None else None
+    if style is None:  # none chosen: the document's default table style
+        style = next((s for s in styles if s.get(qn("w:default")) in ("1", "true", "on")), None)
     chain = []  # the style, then the ones it is based on
-    while ref is not None and (style := by_id.get(ref.get(qn("w:val")))) is not None and style not in chain:
+    while style is not None and style not in chain:
         chain.append(style)
         ref = style.find(qn("w:basedOn"))
-    if not chain:
-        return None
+        style = by_id.get(ref.get(qn("w:val"))) if ref is not None else None
+    if not any(next(s.iter(qn(sets)), None) is not None for s in chain):
+        return
     style_pr = next((p for p in (s.find(qn("w:tblPr")) for s in chain) if p is not None), None)
     for part in _table_parts(cell, table, style_pr):
         for style in chain:
-            blocks = [b for b in style.iterchildren(qn("w:tblStylePr")) if b.get(qn("w:type")) == part]
-            for block in blocks + ([style] if part == "wholeTable" else []):
-                for props in (block.find(qn("w:pPr")), block.find(qn("w:tcPr"))):
-                    if props is not None and props.find(qn("w:shd")) is not None:
-                        return _shading(props)  # None: this part clears the ones under it
+            yield from (b for b in style.iterchildren(qn("w:tblStylePr")) if b.get(qn("w:type")) == part)
+            if part == "wholeTable":
+                yield style
+
+
+def _table_style_fill(cell, table, doc):
+    """What the table's style paints behind this cell: (r, g, b), "unknown", or None for nothing."""
+    for block in _table_style_blocks(cell, table, doc, "w:shd"):
+        for props in (block.find(qn("w:pPr")), block.find(qn("w:tcPr"))):
+            if props is not None and props.find(qn("w:shd")) is not None:
+                return _shading(props)  # None: this part clears the ones under it
     return None
+
+
+def _table_style_fonts(p, doc) -> list:
+    """Text formatting the table style gives a paragraph in a table: hidden text, size, colour."""
+    cell = next(p.iterancestors(qn("w:tc")), None)
+    if cell is None:
+        return []
+    blocks = _table_style_blocks(cell, next(cell.iterancestors(qn("w:tbl"))), doc, "w:rPr")
+    # Font reads the rPr of whatever it is given
+    return [Font(SimpleNamespace(rPr=b.find(qn("w:rPr")))) for b in blocks if b.find(qn("w:rPr")) is not None]
 
 
 def _behind(run, para, doc):
@@ -468,13 +493,14 @@ def _behind(run, para, doc):
     return WHITE
 
 
-def _docx_run_hidden(run, para, doc) -> bool:
-    if _effective(run, para, lambda f: f.hidden):
+def _docx_run_hidden(run, para, doc, table_fonts=()) -> bool:
+    fonts = list(_fonts(run, para, table_fonts))  # once: looking styles up is slow
+    if _effective(fonts, lambda f: f.hidden):
         return True
-    size = _effective(run, para, lambda f: f.size)
+    size = _effective(fonts, lambda f: f.size)
     if size is not None and size.pt <= TINY_TEXT_PT:
         return True
-    colour = _effective(run, para, _colour)
+    colour = _effective(fonts, _colour)
     if not isinstance(colour, tuple):
         return False  # automatic text colour adapts to its background
     behind = _behind(run, para, doc)
@@ -528,10 +554,10 @@ def extract_docx(content: bytes) -> Extracted:
             for p in element.iter(qn("w:p")):
                 if next(p.iterancestors(_FALLBACK), None) is not None:
                     continue
-                para, line = Paragraph(p, parent), []
+                para, line, table_fonts = Paragraph(p, parent), [], _table_style_fonts(p, doc)
                 for r in _own_runs(p):
                     run = Run(r, para)
-                    (hidden if _docx_run_hidden(run, para, doc) else line).append(run.text)
+                    (hidden if _docx_run_hidden(run, para, doc, table_fonts) else line).append(run.text)
                     total += len(run.text)
                 _check_chars(total)
                 lines.append("".join(line))
