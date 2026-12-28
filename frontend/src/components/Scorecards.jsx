@@ -13,7 +13,7 @@ import Modal from './Modal';
 import { useToast } from '../hooks/use-toast';
 import { cn } from '../lib/utils';
 import { usePermissions } from '../lib/permissions';
-import { clearDraft, readDraft, writeDraft } from '../lib/draft';
+import { clearSaved, readDraft, writeDraft } from '../lib/draft';
 import { useAuth } from '../hooks/useAuth';
 import { getEvaluation } from '../services/jobService';
 import { getOrg } from '../services/orgService';
@@ -186,11 +186,6 @@ const problems = (template, form) => {
   if (!form.recommendation) out.push('Choose a recommendation.');
   if (!form.summary.trim()) out.push('Write a short summary.');
   return out;
-};
-
-/** Forget the stored draft once it is saved; newer text typed while it was saving stays. */
-const clearSaved = (key, saved) => {
-  if (JSON.stringify(readDraft(key)) === JSON.stringify(saved)) clearDraft(key);
 };
 
 /** Ratings 1-4 (or not assessed) with required evidence, recommendation and summary. */

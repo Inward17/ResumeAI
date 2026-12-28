@@ -15,7 +15,7 @@ import {
   Card, CardHeader, PageContainer, BackLink, ScoreRing, StatusPill, Initials, EmptyState, LoadFailed, Button, IconButton, Skeleton, formatDate,
 } from './common';
 import { usePermissions } from '../lib/permissions';
-import { clearDraft, readDraft, writeDraft } from '../lib/draft';
+import { clearSaved, readDraft, writeDraft } from '../lib/draft';
 import { useAuth } from '../hooks/useAuth';
 import { SkeletonRegion } from './ui/skeleton';
 
@@ -107,6 +107,12 @@ const QAPage = () => {
   const { user } = useAuth();
   const draftKey = `ticks.${user?.uid}.${jobId}.${candidateId}`;
   const { can } = usePermissions();
+  // The interview on screen: a request that ends after it was left must not navigate
+  const onScreen = useRef(null);
+  useEffect(() => {
+    onScreen.current = draftKey;
+    return () => { onScreen.current = null; };
+  }, [draftKey]);
 
   const loadCandidate = useCallback(() => {
     setLoadError(null);
@@ -197,6 +203,7 @@ const QAPage = () => {
 
   const handleSubmit = async () => {
     setSubmitting(true);
+    const sent = readDraft(draftKey);
     try {
       await submitEvaluation(jobId, candidateId, {
         candidate_name: candidate?.name || '',
@@ -208,9 +215,9 @@ const QAPage = () => {
           selected_tags: selectedKeywords[q.id] || [],
         })),
       });
-      clearDraft(draftKey);
+      clearSaved(draftKey, sent);
       toast({ title: 'Evaluation submitted', description: `${candidate?.name}: ${aggregatePercent}% of key points covered.` });
-      leave();
+      if (onScreen.current === draftKey) leave();
     } catch (err) {
       toast({ title: 'Could not submit evaluation', description: err.message, variant: 'destructive' });
     } finally {
@@ -222,7 +229,7 @@ const QAPage = () => {
     try {
       const r = await updateCandidateStatus(jobId, candidateId, 'Rejected');
       toast({ title: 'Candidate rejected', description: r.interview_still_booked ? 'Their next interview is still booked. Cancel it on the Interviews page.' : candidate?.name });
-      leave();
+      if (onScreen.current === draftKey) leave();
     } catch (err) {
       toast({ title: 'Could not reject candidate', description: err.message, variant: 'destructive' });
     }

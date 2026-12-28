@@ -93,3 +93,29 @@ test('a submitted scorecard is locked while its changes are being sent', async (
   await expect(evidence).toBeEnabled();
   await expect(evidence).toHaveValue('Explained the rollback plan and its risks.');
 });
+
+test('ticks made after leaving and reopening survive an earlier submission that ends late', async ({ page, api }) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  let sent = 0;
+  await page.route((u) => u.href.startsWith(API_URL) && /\/evaluation$/.test(u.pathname), async (r) => {
+    if (r.request().method() !== 'POST') return r.fallback();
+    sent += 1;
+    await held;
+    return reply(r, { status: 'success' });
+  });
+  await page.goto('/jobs/job-1');
+  await page.evaluate((url) => { window.history.pushState({}, '', url); window.dispatchEvent(new PopStateEvent('popstate')); }, api.url);
+  await page.getByRole('button', { name: 'keys' }).click();
+  await page.getByRole('button', { name: /Submit evaluation/ }).click();
+  await expect.poll(() => sent).toBe(1);
+  await page.goBack();
+  await expect(page.getByRole('button', { name: /Submit evaluation/ })).toHaveCount(0);
+  await page.goForward();
+  await page.getByRole('button', { name: 'rollback' }).click();
+  release();
+  await expect(page.getByText('Evaluation submitted', { exact: true }).first()).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`${api.url}$`));
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'rollback' })).toHaveAttribute('aria-pressed', 'true');
+});

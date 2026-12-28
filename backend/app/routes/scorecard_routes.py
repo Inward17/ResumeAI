@@ -145,6 +145,10 @@ async def save_my_scorecard(job_id: str, candidate_id: str, body: sc.ScorecardIn
     existing = await db.scorecards.find_one(key)
     if existing and existing["status"] == "submitted" and not body.submit:
         raise HTTPException(409, "This scorecard is already submitted. Submit again to update it.")
+    # Ratings of competencies no longer on the scorecard aren't in the form: keep them
+    current = {c["id"] for c in template}
+    ratings += [r for r in (existing or {}).get("ratings") or []
+                if r.get("competency_id") not in current and (r.get("rating") is not None or r.get("evidence"))]
     now = datetime.utcnow()
     fields = {"ratings": ratings, "recommendation": body.recommendation, "summary": body.summary.strip(),
               "author_name": user.name or user.email or "Interviewer", "updated_at": now,

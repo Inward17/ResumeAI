@@ -401,6 +401,16 @@ async def test_replaced_competency_keeps_its_ratings_under_the_old_name(client, 
     assert (rows["Design"]["score"], rows["Design"]["retired"]) == (100, True) and rows["Coding"]["score"] == 0
     assert after["overall_score"] == before["overall_score"]
 
+    # Submitting again, without the competencies that are gone, keeps what was said about them
+    again = submission(design=4, coding=1)
+    again["ratings"] = [r for r in again["ratings"] if r["competency_id"] not in ("design", "coding")] + [
+        {"competency_id": saved[0]["id"], "rating": 2, "evidence": "Struggled to explain the delay to the client."}]
+    for _ in range(2):
+        assert (await client.put(url + "/mine", json=again)).status_code == 200
+    rows = {c["name"]: c for c in (await client.get(url + "/summary")).json()["summary"]["competencies"]}
+    assert rows["Design"]["score"] == 100 and rows["Coding"]["score"] == 0 and rows["Stakeholder handling"]["mean"] == 2
+    assert [rows[n]["ratings"] for n in ("Design", "Coding", "Stakeholder handling")] == [1, 1, 1]
+
 
 async def test_interviewer_sees_others_only_after_submitting(client, mock_db, owned_job_id):
     url = await _setup(client, mock_db, owned_job_id)

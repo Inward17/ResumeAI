@@ -13,3 +13,7 @@ export const writeDraft = (key, value) => {
 export const clearDraft = (key) => {
   try { sessionStorage.removeItem(name(key)); } catch { /* storage blocked */ }
 };
+/** Forget the stored draft once `saved` reached the server; anything newer stays. */
+export const clearSaved = (key, saved) => {
+  if (JSON.stringify(readDraft(key)) === JSON.stringify(saved)) clearDraft(key);
+};
