@@ -903,10 +903,10 @@ async def _create_application(candidate_id: str, job_id: str, verification_data:
     if scoring.weights_of(job_now.get("scoring")) != weights and _tries > 1:
         # The job moved to other weights while this ran, and its re-score may already have passed this one.
         # Weights that keep changing leave it on the ones it was scored with: Re-score picks it up.
+        # No verification passed on: a new resume may have been uploaded meanwhile, and this one is for the old.
         try:
             again = await _create_application(
-                candidate_id, job_id, await _current_verification(candidate_id, candidate_doc) or verification,
-                existing_only=True, not_checked=not_checked, rescore=True, _tries=_tries - 1)
+                candidate_id, job_id, existing_only=True, not_checked=not_checked, rescore=True, _tries=_tries - 1)
             if again:
                 return again
         except EmbeddingUnavailable:

@@ -318,3 +318,29 @@ async def test_unscored_during_an_outage_is_still_found_after_going_back_to_the_
     after = await details(mock_db, job_id)
     assert after["jd_match_score"] is not None and after["weights"] == scoring.DEFAULTS
     assert (await client.get("/api/org/scoring")).json()["jobs"] == []
+
+
+async def test_a_resume_replaced_during_scoring_is_not_scored_on_the_old_ones_checks(mock_db, org_id):
+    """Weights change while a resume is scored, and a replacement upload lands before the retry reads the application."""
+    job_id = await add_job(mock_db, org_id)
+    old = {**copy.deepcopy(VERIFICATION), "resumeVersion": "v1"}
+    await mock_db.candidates.insert_one({"candidate_id": "c1", "parsed": {"experience": ["Engineer at X, wrote Python"], "skills": "Go"}})
+    await mock_db.verification_data.insert_one(dict(old))
+    real, saved = resume_pipeline.run_unified_skill_scoring, mock_db.jobs.find_one
+    first = {"parsed": {"experience": ["Engineer at X, wrote Python"], "skills": "Go"}, "resume_version": "v1"}
+    second = {**first, "resume_version": "v2"}
+
+    async def job_changes_meanwhile(**kw):
+        await mock_db.jobs.update_one({"_id": ObjectId(job_id)}, {"$set": {"scoring": CUSTOM}})
+        return await real(**kw)
+
+    async def replaced_after_the_first_write(query, *args, **kw):
+        if args == ({"scoring": 1},):  # read right after the score is saved
+            await mock_db.applications.update_one({"job_id": job_id}, {"$set": {"resume": second}})
+        return await saved(query, *args, **kw)
+
+    with patch("app.services.resume_pipeline.run_unified_skill_scoring", job_changes_meanwhile), \
+         patch.object(mock_db.jobs, "find_one", replaced_after_the_first_write):
+        await resume_pipeline._create_application("c1", job_id, old, resume=first)
+    now = await details(mock_db, job_id)
+    assert now["weights"] == CUSTOM and now["score_source"] == "unverified"
