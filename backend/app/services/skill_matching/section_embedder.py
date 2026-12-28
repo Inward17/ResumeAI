@@ -41,6 +41,10 @@ def _one_line(entry: str) -> str:
     return out
 
 
+# Between an experience entry's title and company and what the candidate did there
+HEAD_END = "\t"
+
+
 def _skills_text(parsed: Dict[str, Any]) -> str:
     raw = parsed.get("skills", "") or ""
     if isinstance(raw, list):
@@ -55,16 +59,11 @@ def _experience_text(parsed: Dict[str, Any]) -> str:
     parts: List[str] = []
     for e in entries:
         if isinstance(e, str):
-            parts.append(e)
+            parts.append(_one_line(e))
         elif isinstance(e, dict):
-            parts.append(
-                " ".join(filter(None, [
-                    e.get("title", ""),
-                    e.get("company", ""),
-                    e.get("description", ""),
-                ]))
-            )
-    return "\n".join(_one_line(p) for p in parts)  # one entry per line: evidence_scorer reads them apart
+            head = " ".join(filter(None, [e.get("title", ""), e.get("company", "")]))
+            parts.append(HEAD_END.join(filter(None, [_one_line(head), _one_line(e.get("description") or "")])))
+    return "\n".join(parts)  # one entry per line: evidence_scorer reads them apart
 
 
 def _projects_text(parsed: Dict[str, Any]) -> str:

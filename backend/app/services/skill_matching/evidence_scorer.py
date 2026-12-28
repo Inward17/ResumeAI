@@ -40,9 +40,10 @@ import asyncio
 import logging
 import re
 from itertools import combinations
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from .normalizer import ExactCase, normalize_skill, other_names
+from .section_embedder import HEAD_END
 
 logger = logging.getLogger(__name__)
 
@@ -92,10 +93,13 @@ _CLAUSE_END = re.compile(
     r"\n|[.!?;](?=\s|$)|\s[-–—|•]\s|\b(?:but|however|although|though|whereas)\b"
     r"|,\s*(?=(?:strong|expert|proficient|skilled|experienced|built|used|worked|now)\b)", re.IGNORECASE)
 # "no experience with X", "interested in learning X": said before the skill, in the same statement
+# "no downtime using X" denies the downtime, so before a verb only words that go with the verb may stand in between
 _DENIED_BEFORE = re.compile(
     r"\b(?:no|not(?!\s+(?:only|just|merely|simply)\b)|never|without|lack(?:s|ed|ing)?|zero|little|limited|haven['’]?t|hasn['’]?t|don['’]?t|didn['’]?t)\b"
-    r"(?:\s+[\w-]+){0,3}?\s+(?:experience|experienced|knowledge|exposure|expertise|familiar(?:ity)?|background|skills?|know|used?|"
-    r"using|worked|work|touched|learn(?:ed|t)?)\b"
+    r"(?:(?:\s+[\w-]+){0,3}?\s+(?:experience|experienced|knowledge|exposure|expertise|familiar(?:ity)?|background|skills?)"
+    r"|(?:\s+(?:\w+ly|yet|ever|even|once|much|any|been|be|have|had|has|having|got|get|gotten|in|at|on|my|our|this|the|a|an|chance|opportunity|to|i|we|so|far|"
+    r"longer|prior|previous|past|practical|hands-on|real|real-world|direct|commercial|professional|production|industry|formal))*"
+    r"\s+(?:know|used?|using|worked|work|touched|learn(?:ed|t)?))\b"
     r"|\binterest(?:ed)?\s+in\b"
     r"|\b(?:want(?:s|ed|ing)?|keen|eager|willing|hop(?:e|es|ing)|plan(?:s|ning)?|look(?:s|ing)?(?:\s+forward)?|like|love|excited|"
     r"aim(?:s|ing)?|yet)\s+to\s+(?:learn|study|explore|try|use|work|gain|get|pick|start)\w*"
@@ -131,6 +135,13 @@ def _has_context(entry: str, skills: List[str]) -> bool:
     return words >= MIN_CONTEXT_WORDS or (words >= 2 and bool(_USE.search(entry)))
 
 
+def _parts(line: str) -> List[Tuple[str, str]]:
+    """(text, what says how the skills in it were used): a title and company say nothing about a bare list
+    under them, while the whole entry says something about a skill in the title."""
+    head, _, body = line.partition(HEAD_END)
+    return [(head, line), (body, body)] if body else [(line, line)]
+
+
 def _mention_evidence(section: str, text: str, terms: List[str], job_skills: List[str]) -> Optional[float]:
     """Evidence 0–1 from the skill being written in this section, or None if it isn't.
 
@@ -138,12 +149,12 @@ def _mention_evidence(section: str, text: str, terms: List[str], job_skills: Lis
     ponytail: English phrases only; other languages count as a plain mention.
     """
     best = None
-    for entry in text.split("\n"):
+    for entry, around in (part for line in text.split("\n") for part in _parts(line)):
         for clause in _CLAUSE_END.split(_DASH_DENIAL.sub(": ", entry)):
             for hit in (m for term in terms for m in _pattern(term).finditer(clause or "")):
                 if _DENIED_BEFORE.search(_ABOUT_ANOTHER.sub(" ", clause[:hit.start()])) or _DENIED_AFTER.match(clause[hit.end():]):
                     value = 0.0
-                elif section in _NEED_CONTEXT and not _has_context(entry, job_skills):
+                elif section in _NEED_CONTEXT and not _has_context(around, job_skills):
                     value = BARE_MENTION
                 else:
                     value = 1.0

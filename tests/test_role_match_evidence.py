@@ -123,3 +123,29 @@ async def test_short_names_count_as_they_are_usually_written():
     lines = ["Built dbt models for production analytics", "Shipped iOS apps to the App Store", "Wrote gRPC services for payments"]
     asked = ["Data Build Tool", "iOS Swift Development", "gRPC Protocol Buffers"]
     assert set((await _score({"skills": "dbt, iOS, gRPC", "experience": lines}, asked)).values()) == {10.0}
+
+
+async def test_title_and_company_do_not_turn_a_bare_list_into_evidence():
+    job = {"title": "Software Engineer", "company": "Acme Industries"}
+    bare = await _score({"skills": "Excel", "experience": [{**job, "description": "Kubernetes, Terraform, AWS"}]})
+    assert bare == await _score({"skills": "Excel", "experience": ["Kubernetes, Terraform, AWS"]}) and max(bare.values()) < 5
+    used = await _score({"skills": ", ".join(JOB), "experience": [{**job, "description": EXPERT["experience"][0]}]})
+    assert set(used.values()) == {10.0}
+
+
+async def test_a_job_title_that_names_the_skill_still_counts():
+    for title, description in (("Senior Kubernetes Platform Engineer", None), ("Kubernetes Engineer", "Looked after the build servers")):
+        entry = {"title": title, "company": "Acme", "description": description}
+        assert (await _score({"skills": "Kubernetes", "experience": [entry]}))["Kubernetes"] == 10
+
+
+@pytest.mark.parametrize("line", ["Deployed Kubernetes with no downtime using Terraform", "Moved to Kubernetes without data loss using Terraform",
+                                  "Zero failed releases working with Terraform on Kubernetes"])
+async def test_a_problem_that_did_not_happen_is_not_a_denial(line):
+    assert (await _score({"skills": "Terraform", "experience": [line]}))["Terraform"] == 10
+
+
+@pytest.mark.parametrize("line", ["I have not yet used Terraform at work", "Never really worked with Terraform in a team", "No production use of Terraform so far",
+                                  "Haven't had the chance to use Terraform yet", "No longer using Terraform in any project", "Without ever having used Terraform before", "Never in production used Terraform"])
+async def test_a_denial_with_words_in_between_still_counts(line):
+    assert (await _score({"skills": "Excel", "experience": [line]}))["Terraform"] == 0
