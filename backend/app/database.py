@@ -122,6 +122,10 @@ _INDEXES = [
     ("github_search_cache", [("expires_at", ASCENDING)], {"expireAfterSeconds": 0}),
     ("invite_email_locks", [("expires_at", ASCENDING)], {"expireAfterSeconds": 0}),
     ("upload_files", [("expires_at", ASCENDING)], {"expireAfterSeconds": 0}),
+    # Original resumes kept in R2 (app/services/upload_store.py)
+    ("resume_files", [("job_id", ASCENDING), ("candidate_id", ASCENDING)], {}),
+    ("resume_files", [("org_id", ASCENDING)], {}),
+    ("resume_files", [("tried_at", ASCENDING)], {"partialFilterExpression": {"stored": False}}),
     ("provider_keys", [("org_id", ASCENDING), ("provider", ASCENDING)], {"unique": True}),
     ("user_connections", [("uid", ASCENDING), ("org_id", ASCENDING), ("provider", ASCENDING)], {"unique": True}),
     ("user_connections", [("org_id", ASCENDING)], {}),

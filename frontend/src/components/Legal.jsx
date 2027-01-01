@@ -119,6 +119,7 @@ export const Privacy = () => (
     <H2 id="subprocessors">Service providers (subprocessors)</H2>
     <UL items={[
       'MongoDB Atlas: database hosting.',
+      'Cloudflare R2: storage of original resume files, where enabled.',
       'Firebase Authentication (Google): sign-in.',
       'Google Gemini: resume parsing and analysis.',
       'Groq: interview questions and fact checks.',

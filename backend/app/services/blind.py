@@ -29,7 +29,7 @@ HIDDEN = "[hidden]"
 # Keys whose values identify the person; dropped (None) from masked payloads. Not "github"/"linkedin":
 # they are verification statuses elsewhere; the profile links under those keys are scrubbed as text.
 IDENTITY_KEYS = {
-    "email", "phone", "phone_number", "handle", "profile_url", "github_url", "linkedin_url", "filename", "original_filename", "location", "address", "avatar_url", "avatar", "picture",
+    "email", "phone", "phone_number", "handle", "profile_url", "github_url", "linkedin_url", "filename", "original_filename", "original_file", "location", "address", "avatar_url", "avatar", "picture",
     "photo", "login", "username", "html_url", "blog", "twitter_username", "candidate_email", "screenshot",
 }
 NAME_KEYS = {"full_name", "candidate_name"}

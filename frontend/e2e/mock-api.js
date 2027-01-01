@@ -170,6 +170,9 @@ export async function mockApi(page, overrides = {}) {
       c.status = body.status;
       return json(route, { success: true, status: body.status });
     }
+    if (/^\/api\/v1\/jobs\/[^/]+\/candidates\/[^/]+\/resume-file$/.test(p)) {
+      return route.fulfill({ status: 200, contentType: 'application/pdf', body: '%PDF-1.4 fictional' });
+    }
     if ((x = p.match(/^\/api\/v1\/jobs\/[^/]+\/candidates\/([^/]+)$/)) && m === 'DELETE') {
       state.candidates = state.candidates.filter((c) => c.candidate_id !== x[1]);
       return json(route, { deleted: true, candidate_purged: true });

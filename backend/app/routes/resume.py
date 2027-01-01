@@ -5,10 +5,11 @@ import uuid
 from bson import ObjectId
 from pymongo.errors import DuplicateKeyError
 from typing import List, Dict, Optional
+from urllib.parse import quote
 from datetime import datetime
 from fastapi import APIRouter, Depends, File, UploadFile, HTTPException
 from app import telemetry
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from app.auth import AuthUser, get_current_user, require_job_action, require_job_owner
 from app.database import db
 from app.services.coding_profiles import profile_url
@@ -19,7 +20,7 @@ from app.services.quota import rate_limit, refund_quota, use_quota
 from app.org import ensure_org, reject_api_key
 from app.services.task_queue import task_queue, TERMINAL_STATUSES, UPLOADS_ONLY
 from app.services import blind, cover_letter_service
-from app.services import retention, upload_store
+from app.services import erasure, object_store, retention, upload_store
 from app.services.status_history import set_status
 from app.services import audit
 from app.services import app_resume
@@ -287,6 +288,43 @@ async def get_status_history(job_id: str, candidate_id: str, job: dict = Depends
     } for e in reversed(entries)]}
 
 
+_FILE_TYPES = {"pdf": "application/pdf", "doc": "application/msword", "txt": "text/plain; charset=utf-8",
+               "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}
+
+
+@router.get("/{job_id}/candidates/{candidate_id}/resume-file")
+async def download_resume_file(job_id: str, candidate_id: str, job: dict = Depends(require_job_owner),
+                               user: AuthUser = Depends(get_current_user)):
+    """The original file of the resume this application is scored on (kept when R2 is configured).
+
+    For anyone who can see the candidate's details in this job; recorded in the activity log. Not
+    workspace API keys (a copy of personal data goes to a signed-in person), and not while blind
+    screening hides who the candidate is: the file can't be masked.
+    """
+    reject_api_key(user)
+    await rate_limit(user.uid, "resume_file")
+    app = await erasure.require_active(job_id, candidate_id, {"resume.filename": 1})
+    if await blind.masked_pairs([(job_id, candidate_id)]):
+        raise HTTPException(403, "Blind screening hides this candidate's identity, so their resume can't be downloaded yet.")
+    name = (app.get("resume") or {}).get("filename")
+    # The record must be this application's own, whatever file name the application holds
+    if not name or not await db.resume_files.find_one({"_id": name, "job_id": job_id, "candidate_id": candidate_id}, {"_id": 1}):
+        raise HTTPException(404, "The original file of this resume isn't stored.")
+    try:
+        content = await upload_store.read(name)
+    except upload_store.UploadMissing:
+        raise HTTPException(404, "The original file of this resume isn't stored.")
+    except object_store.StorageError as e:
+        logger.warning("Resume file download failed: %s", e)
+        raise HTTPException(503, "Resume files can't be reached right now. Try again shortly.")
+    await audit.record(user, "candidate.resume_downloaded", job.get("org_id"),
+                       target={"job_id": job_id, "candidate_id": candidate_id})
+    shown = upload_store.display_name(name)
+    return Response(content, media_type=_FILE_TYPES.get(shown.rsplit(".", 1)[-1].lower(), "application/octet-stream"),
+                    headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(shown, safe='')}",
+                             "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"})
+
+
 @router.delete("/{job_id}/candidates/{candidate_id}")
 async def delete_candidate(job_id: str, candidate_id: str, job: dict = Depends(require_job_action("candidate.delete")),
                            user: AuthUser = Depends(get_current_user)):
@@ -486,9 +524,13 @@ async def get_job_candidates(job_id: str, skip: int = 0, limit: int = 1000, afte
             {"candidate_id": 1, "total_score": 1, "submitted_at": 1},
         )}
 
+    async def originals():
+        return {f["_id"] async for f in db.resume_files.find(
+            {"job_id": job_id, "candidate_id": {"$in": candidate_ids}}, {"_id": 1})}
+
     # Every version's result per person; each row picks its application's resume version
-    candidates_by_id, evaluations_by_id, verification_by_id = await asyncio.gather(
-        candidates(), evaluations(), _verification_by_candidate("verification_data", candidate_ids))
+    candidates_by_id, evaluations_by_id, kept_files, verification_by_id = await asyncio.gather(
+        candidates(), evaluations(), originals(), _verification_by_candidate("verification_data", candidate_ids))
     result = []
     for app in applications:
         candidate_id = app.get("candidate_id")
@@ -545,6 +587,9 @@ async def get_job_candidates(job_id: str, skip: int = 0, limit: int = 1000, afte
             "github_url": f"https://github.com/{candidate['github_username']}" if candidate and candidate.get("github_username") else None,
             "linkedin_url": candidate.get("linkedin_url") if candidate else None,
             "filename": candidate.get("filename") if candidate else None,
+            # The uploaded file's own name when it can be downloaded (GET .../resume-file), else None
+            "original_file": upload_store.display_name(candidate["filename"])
+            if candidate and candidate.get("filename") in kept_files else None,
             "verification_status": verification.get("verificationStatus") if verification else None,
             "coding_profiles": _coding_profiles_summary(candidate, verification),
             "portfolios": portfolios,

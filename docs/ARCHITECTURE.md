@@ -76,6 +76,7 @@ Job edits carry the `version` they started from: `PUT /api/jobs/{job}` answers 4
 | `tasks` | Uploaded file | `job_id`, `status` (queued/processing/done/failed), `attempts`, `worker_id`, `claim_id`, heartbeat |
 | `upload_files` | Uploaded file not yet processed | `_id` (stored name), `data` (bytes), `expires_at` (TTL); deleted once processed |
 | `rate_limits` | User (or IP, API key) × bucket × minute | `count`, `expires_at` (TTL) |
+| `resume_files` | Original resume kept in Cloudflare R2 | `_id` (stored name), `job_id`, `candidate_id`, `org_id`, `stored` (false while it waits for R2), `size` |
 | `github_search_cache` | SHA-256 of a GitHub repository search query | `results`, `expires_at` (TTL, 48 h) |
 | `candidates` | One person per workspace (matched by name and phone), with their latest upload | `candidate_id`, `parsed.personal_info`, `parsed.skills/education/experience`, `github_username`, `linkedin_url` |
 | `applications` | Candidate × job | `status`, `status_history` (every change, newest 50: `status`, `at`, `by`, `source` human/ai/system), `identity_revealed` (`by`, `by_name`, `at`, `reason`: blind screening reveal, recorded by Reveal identity or a person's first move to Interview/Offer/Hired; API keys and automatic moves never reveal), `score_details` (`jd_match_score` 0–10, `overall_score`, `skill_matches`), `interview_questions`, `resume` (the upload this application was scored on: parsed resume, file name, profile links; `app/services/app_resume.py`. Every job view, the AI features and blind masking read it, so a later upload of the same person to another job changes nothing here; applications saved before it existed fall back to `candidates`. Until the application has it, the upload's task keeps it as `resume_snapshot`, so a task recovered after a crash uses its own upload. `resume.version` identifies what verification checks (profile links, claims, parsed resume)) |
@@ -89,7 +90,7 @@ Job edits carry the `version` they started from: `PUT /api/jobs/{job}` answers 4
 | `user_connections` | Person × workspace × provider (Google, Microsoft) | `email`, `scopes`, encrypted `access_token`/`refresh_token`, `expires_at`, `status` (active/expired) |
 | `slack_connections` | Workspace | encrypted `bot_token` or `webhook`, `team`, `channel_id` |
 | `oauth_states` | Pending OAuth sign-in | PKCE `verifier`, `uid`, `org_id`, `provider`, `expires_at` (TTL) |
-| `file_cleanup` | Resume file a removal couldn't delete | absolute `path`, `attempts`, `last_try` |
+| `file_cleanup` | Resume file a removal couldn't delete | absolute `path` or `r2:<object key>`, `attempts`, `last_try` |
 | `calendar_tombstones` | Calendar event left behind by a removed candidate's cancelled interview; or one a booking created but couldn't record or delete (with `interview_id` and `reason`), retried by the task dispatcher's sweep (due items by `next_try_at`, failures back off up to 6 hours): kept if the interview is scheduled with that event, deleted otherwise | `org_id`, `organizer_uid`, `provider`, `provider_account`, `provider_event_id`, `start`/`end`, `interview_id`, `reason`, `attempts`, `next_try_at` |
 | `audit_events` | Recorded action (append-only, best-effort: written after the change, a failed write is logged, not raised; TTL `AUDIT_RETENTION_DAYS`, default 730) | `org_id`, `at`, `actor` (user / api_key with `key_prefix` / system / ai, with role and name, no email), `action`, `target` (job_id, candidate_id, uid, invite_id...), `details` (ids and names only, never resume text or email addresses; uploads list `task_ids`), `request_id` |
 | `interviewer_locks` | One per interviewer, held while a time is checked and booked, so two bookings can't take the same slot | `_id` (uid), `token`, `until` |
@@ -125,7 +126,8 @@ Indexes for every hot query are created at startup (`database.ensure_indexes`).
 | `app/mcp_server.py` | MCP endpoint at `/mcp` for AI assistants, API-key auth ([MCP.md](MCP.md)) |
 | `app/routes/scorecard_routes.py`, `app/services/scorecards.py` | Interview scorecards: template, submissions, independent review, evidence summary |
 | `app/services/task_queue.py` | Durable MongoDB queue |
-| `app/services/upload_store.py` | Uploaded files in MongoDB; workers read them through a temporary copy removed after each task (`RESUMES_DIR` only for files saved before) |
+| `app/services/object_store.py` | Cloudflare R2: put, get and delete an object (signed S3 requests) |
+| `app/services/upload_store.py` | Uploaded files in MongoDB; workers read them through a temporary copy removed after each task (`RESUMES_DIR` only for files saved before). With R2 configured it also keeps the original of each application's current resume |
 | `app/services/parser.py` | Gemini / langextract resume parsing |
 | `app/services/unified_verification.py` | Runs and merges GitHub, LinkedIn and web verification |
 | `app/services/github_services_v2/` | 15-step GitHub authenticity pipeline (matching, code/README similarity, behaviour, signal fusion) |

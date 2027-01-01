@@ -23,7 +23,7 @@ from fastapi.responses import Response
 from app.auth import AuthUser, get_current_user, require_job_action
 from app.database import db
 from app.org import access, job_filter, membership, reject_api_key, require_manager
-from app.services import audit, blind, retention, upload_store
+from app.services import audit, blind, object_store, retention, upload_store
 from app.services.retention import RetentionPolicy
 
 router = APIRouter(tags=["data protection"])
@@ -114,6 +114,9 @@ async def export_candidate(job_id: str, candidate_id: str, job: dict = Depends(r
                 files[os.path.basename(name)] = await copies.enter_async_context(upload_store.local_copy(name, RESUMES_DIR))
             except upload_store.UploadMissing:
                 continue
+            except object_store.StorageError:  # never an export that silently lacks the resume
+                raise HTTPException(503, "Resume files can't be reached right now, so the export would be incomplete. "
+                                         "Try again shortly.")
         content = await asyncio.to_thread(_zip, data, files)
     await audit.record(user, "candidate.exported", job.get("org_id"),
                        target={"job_id": job_id, "candidate_id": candidate_id})
