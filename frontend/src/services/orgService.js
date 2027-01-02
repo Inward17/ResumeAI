@@ -57,6 +57,23 @@ export const getRetention = () => call('/api/org/retention');
 export const saveRetention = (policy) => call('/api/org/retention', send('PUT', policy));
 export const previewRetention = (policy) => call('/api/org/retention/preview', send('POST', policy));
 
+// Scoring weights (backend: app/routes/scoring_routes.py)
+export const getScoring = () => call('/api/org/scoring');
+export const saveScoring = (weights) => call('/api/org/scoring', send('PUT', weights));
+/** Move a job to the workspace's weights, a batch at a time. onProgress(candidates done). Returns { rescored, failed }. */
+export const rescoreJob = async (jobId, onProgress) => {
+    const total = { rescored: 0, failed: 0 };
+    let after = null;
+    do {
+        const r = await call(`/api/jobs/${jobId}/rescore${after ? `?after=${after}` : ''}`, send('POST'));
+        total.rescored += r.rescored;
+        total.failed += r.failed;
+        after = r.next;
+        onProgress?.(total.rescored + total.failed);
+    } while (after);
+    return total;
+};
+
 // Activity (audit log), owners and admins only. filters: { actor, action, candidateId, from, to }
 const activityQuery = ({ actor, action, candidateId, from, to } = {}, extra = {}) => {
     const q = new URLSearchParams(extra);

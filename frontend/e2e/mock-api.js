@@ -86,6 +86,11 @@ export const report = (over = {}) => ({
   ...over,
 });
 
+export const scoringDefaults = () => ({
+  role_match: { github: 35, experience: 30, projects: 25, skills: 10 },
+  credibility: { github: 50, linkedin: 20, web: 30 },
+});
+
 const json = (route, body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 
 /**
@@ -97,6 +102,7 @@ export async function mockApi(page, overrides = {}) {
     jobs: overrides.jobs ?? [job()],
     candidates: overrides.candidates ?? candidates(),
     report: overrides.report ?? report(),
+    scoring: { weights: scoringDefaults(), defaults: scoringDefaults(), can_manage: true, jobs: [], ...overrides.scoring },
   };
   const calls = [];
   const unhandled = [];
@@ -117,6 +123,19 @@ export async function mockApi(page, overrides = {}) {
     if (p === '/api/org' && m === 'GET') return json(route, org);
     // Onboarding checklist (#118): finished and dismissed, so pages render as before
     if (p === '/api/onboarding' && m === 'GET') return json(route, { steps: [], complete: true, dismissed: true, sample_job_id: null });
+    if (p === '/api/org/scoring') {
+      if (m === 'PUT') {
+        state.scoring.weights = body;
+        state.scoring.jobs = [{ id: JOB_ID, title: 'Backend Engineer', candidates: 12, outdated: 12, weights: scoringDefaults() }];
+        return json(route, { weights: body, jobs: state.scoring.jobs });
+      }
+      return json(route, state.scoring);
+    }
+    if (p === `/api/jobs/${JOB_ID}/rescore`) {
+      if (!url.searchParams.get('after')) return json(route, { rescored: 10, failed: 0, next: 'a10' });
+      state.scoring.jobs = [];
+      return json(route, { rescored: 2, failed: 0, next: null });
+    }
     if (p === '/api/org/api-keys' && m === 'GET') return json(route, []);
     if (p === '/api/org/usage') return json(route, { plan: 'Free', workspace: { candidates_this_month: 3, candidates_total: 3, jobs: 1, active_jobs: 1, members: 1, api_keys: 0 } });
     // Observability tab is off unless GRAFANA_URL is set on the server

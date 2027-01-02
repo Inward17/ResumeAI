@@ -14,6 +14,7 @@ import { AiSettings } from './settings/AiSettings';
 import { IntegrationsSettings } from './settings/IntegrationsSettings';
 import { ApiKeysSettings } from './settings/ApiKeysSettings';
 import { UsageSettings } from './settings/UsageSettings';
+import { ScoringSettings } from './settings/ScoringSettings';
 import { RetentionSettings } from './settings/RetentionSettings';
 import ObservabilitySettings from './ObservabilitySettings';
 import { getObservabilityConfig } from '../services/orgService';
@@ -122,6 +123,7 @@ const GeneralSettings = () => {
 const SECTIONS = [
   { id: 'general', label: 'General', description: 'Appearance and scoring, saved in this browser.', Component: GeneralSettings },
   { id: 'team', label: 'Team', description: 'Members of this workspace and invitations.', Component: TeamSettings },
+  { id: 'scoring', label: 'Scoring', description: 'How much each kind of evidence counts towards a candidate’s scores, for everyone in this workspace.', Component: ScoringSettings },
   { id: 'ai', label: 'AI', description: 'AI usage against the daily limits, by feature and over 30 days, and AI provider status.', Component: AiSettings },
   { id: 'integrations', label: 'Integrations', description: 'Your calendar and email, Slack, and the services HireCert runs on with their live limits and this workspace’s own keys.', Component: IntegrationsSettings },
   { id: 'api-keys', label: 'API keys', description: 'Keys for calling the HireCert API.', Component: ApiKeysSettings },
