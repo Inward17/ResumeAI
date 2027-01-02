@@ -1878,10 +1878,10 @@ lru-cache@^11.6.0:
   resolved "https://registry.yarnpkg.com/lru-cache/-/lru-cache-11.6.3.tgz#1822b4e6c0bd357b120d3a0f5921aad66a1723b6"
   integrity sha512-bRx0MIfLd1NVOLmgnbTRw81pAj6UkXquFg2M3n6e2f8Bsw2C3Woh0gNMIgYdeZ8pbiPCEGAMBC1iy1FOjVLosg==
 
-lucide-react@^1.93.0:
-  version "1.93.0"
-  resolved "https://registry.yarnpkg.com/lucide-react/-/lucide-react-1.93.0.tgz#cb2650c25a8c8885b1efc6f20cae6ed77ead401f"
-  integrity sha512-/G3G0jHhAYLAvx693YoDupWHSZlheTIF66t25dnhxi8vfd2DrT6DcsuF1toZyst6iQLLGDp15Q6PKDb7tdwoyQ==
+lucide-react@^1.97.0:
+  version "1.97.0"
+  resolved "https://registry.yarnpkg.com/lucide-react/-/lucide-react-1.97.0.tgz#233898bbee817c2eb6dd25bece1079db2b5b6d5b"
+  integrity sha512-2rQUrjTLA4C1kz0u7cG1TqnO01Ys80NhLFv0USPCGLTRc3O4gUkkYuePkyoxC1dxNpx05OiWggv76Wzm1GG5Pw==
 
 lz-string@^1.5.0:
   version "1.5.0"
