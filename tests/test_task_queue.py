@@ -2,8 +2,9 @@
 Tests for the MongoDB-backed resume processing queue (app/services/task_queue.py).
 """
 import asyncio
+import threading
 from datetime import datetime, timedelta
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -24,6 +25,28 @@ async def _wait_until(predicate, timeout=5.0):
             return True
         await asyncio.sleep(0.02)
     return False
+
+
+class TestThreadPool:
+    @pytest.mark.parametrize("workers, at_once", [(0, 32), (16, 64)])
+    async def test_blocking_calls_do_not_queue_on_a_small_server(self, mock_db, workers, at_once):
+        """Every resume waits on Gemini in a thread: the pool must not shrink to CPU cores + 4."""
+        together = threading.Barrier(at_once + 1)  # opens only when all the calls run at the same time
+        queue = tq.TaskQueue()
+        with patch("os.process_cpu_count", return_value=2, create=True), patch("os.cpu_count", return_value=2):
+            queue.start(AsyncMock(), concurrency=workers)
+            try:
+                calls = [asyncio.create_task(asyncio.to_thread(together.wait, 10)) for _ in range(at_once)]
+                assert await _wait_until(lambda: _true(together.n_waiting == at_once))
+                together.wait(10)
+                await asyncio.gather(*calls)
+            finally:
+                together.abort()
+                await queue.stop()
+
+
+async def _true(value):
+    return value
 
 
 class TestTaskQueue:
