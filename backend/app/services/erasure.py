@@ -24,7 +24,7 @@ application is no longer ``active``, so a write that lands on it is scrubbed aga
 Workspace deletion (org_routes.check_workspace_erasable) takes the removal lease on all the
 workspace's applications at once (``start_workspace_removal``), so no booking starts while it runs.
 
-Resume files that can't be deleted are kept in ``file_cleanup`` (absolute path only) and
+Resume files that can't be deleted are kept in ``file_cleanup`` (absolute path, or ``r2:`` + object key) and
 retried by every removal and by the task dispatcher's periodic sweep. A calendar event a booking
 created but couldn't record or take back is kept in ``calendar_tombstones`` with its interview id
 and retried by the same sweep (``retry_unsaved_events``).
@@ -39,6 +39,7 @@ from datetime import datetime, timedelta
 from fastapi import HTTPException
 
 from app.database import db
+from app.services import object_store
 
 logger = logging.getLogger(__name__)
 
@@ -204,26 +205,52 @@ def _unlink(path: str) -> bool:
         return False
 
 
+R2_PREFIX = "r2:"
+REMOVE_CONCURRENCY = 10  # files deleted at the same time (one request to R2 each)
+
+
+async def _delete_file(path: str) -> bool:
+    """True once the file on disk, or the object in R2 (``r2:<key>``), is gone."""
+    if not path.startswith(R2_PREFIX):
+        return await asyncio.to_thread(_unlink, path)
+    try:
+        await object_store.delete(path[len(R2_PREFIX):])
+        return True
+    except object_store.StorageError as e:
+        logger.warning("Could not delete a stored resume file: %s", e)
+        return False
+
+
 async def remove_files(paths: list) -> int:
     """Delete files; the ones that can't be deleted are kept in ``file_cleanup`` for retry. Returns how many are pending."""
-    pending = 0
-    for path in dict.fromkeys(p for p in paths if p):
-        if not await asyncio.to_thread(_unlink, path):
-            pending += 1
+    slots = asyncio.Semaphore(REMOVE_CONCURRENCY)
+
+    async def remove(path: str) -> int:
+        async with slots:
+            if await _delete_file(path):
+                return 0
             await db.file_cleanup.update_one({"path": path}, {"$setOnInsert": {"created_at": datetime.utcnow()},
                                                               "$set": {"last_try": datetime.utcnow()},
                                                               "$inc": {"attempts": 1}}, upsert=True)
-    return pending
+            return 1
+
+    return sum(await asyncio.gather(*(remove(p) for p in dict.fromkeys(p for p in paths if p))))
 
 
 async def retry_file_cleanup(limit: int = 100) -> int:
     """Retry files that couldn't be deleted earlier. Returns how many are still pending."""
     left = 0
-    async for doc in db.file_cleanup.find({}, {"path": 1}).limit(limit):
-        if await asyncio.to_thread(_unlink, doc["path"]):
+    r2_down = False  # one failed request is enough to know; don't wait for the others to time out
+    async for doc in db.file_cleanup.find({}, {"path": 1}).sort("last_try", 1).limit(limit):
+        in_r2 = doc["path"].startswith(R2_PREFIX)
+        if in_r2 and r2_down:
+            left += 1
+            continue
+        if await _delete_file(doc["path"]):
             await db.file_cleanup.delete_one({"_id": doc["_id"]})
         else:
             left += 1
+            r2_down = r2_down or in_r2
             await db.file_cleanup.update_one({"_id": doc["_id"]}, {"$set": {"last_try": datetime.utcnow()},
                                                                    "$inc": {"attempts": 1}})
     return left

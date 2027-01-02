@@ -35,7 +35,7 @@ from pymongo import ReturnDocument
 
 from app import telemetry
 from app.database import db
-from app.services import erasure
+from app.services import erasure, upload_store
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +104,7 @@ class TaskQueue:
         self._slots: Optional[asyncio.Semaphore] = None
         self._wakeup: Optional[asyncio.Event] = None
         self._dispatcher: Optional[asyncio.Task] = None
+        self._keeper: Optional[asyncio.Task] = None  # upload_store.finish_pending
         self._running: set = set()
 
     @property
@@ -128,7 +129,9 @@ class TaskQueue:
         self._dispatcher.cancel()
         for task in list(self._running):
             task.cancel()
-        await asyncio.gather(self._dispatcher, *self._running, return_exceptions=True)
+        if self._keeper is not None:
+            self._keeper.cancel()
+        await asyncio.gather(self._dispatcher, *self._running, *filter(None, [self._keeper]), return_exceptions=True)
         self._dispatcher = None
         # Hand interrupted tasks back right away, so another instance picks them up now
         # instead of after TASK_STALE_SECONDS. A shutdown (redeploy) isn't the task's
@@ -150,6 +153,12 @@ class TaskQueue:
         if self._wakeup is not None:
             self._wakeup.set()
 
+    async def _keep_originals(self):
+        try:
+            await upload_store.finish_pending()
+        except Exception:
+            logger.exception("Moving original resumes to R2 failed")
+
     async def _dispatch_loop(self):
         last_recovery = datetime.min
         while True:
@@ -160,6 +169,9 @@ class TaskQueue:
                     await erasure.retry_file_cleanup()
                     # Calendar events a booking created but couldn't record or take back
                     await erasure.retry_unsaved_events()
+                    # Original resumes waiting for R2; on its own, so a slow R2 never holds up the queue
+                    if self._keeper is None or self._keeper.done():
+                        self._keeper = asyncio.create_task(self._keep_originals())
                     last_recovery = datetime.utcnow()
 
                 await self._slots.acquire()

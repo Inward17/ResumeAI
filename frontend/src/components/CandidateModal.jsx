@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowRight, CalendarPlus, Download, Eye, EyeOff, Trash2 } from 'lucide-react';
+import { ArrowRight, CalendarPlus, Download, Eye, EyeOff, FileText, Trash2 } from 'lucide-react';
 import Modal, { ConfirmDialog } from './Modal';
 import { CANDIDATE_STATUSES } from '../lib/statuses';
 import { DEFAULT_PREFERENCES } from '../lib/preferences';
@@ -7,12 +7,13 @@ import { Button, Select } from './common';
 import CandidateDossier from './CandidateDossier';
 import { ScheduleDialog } from './Scheduling';
 import { usePermissions } from '../lib/permissions';
-import { exportCandidate, revealCandidateIdentity } from '../services/jobService';
+import { downloadResumeFile, exportCandidate, revealCandidateIdentity } from '../services/jobService';
 import { useToast } from '../hooks/use-toast';
 
 const CandidateModal = ({ open, candidate, job, prefs = DEFAULT_PREFERENCES, onClose, onStatusUpdate, onTakeInterview, onScheduled, onRemove, onRefresh }) => {
   const [scheduling, setScheduling] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [fetchingFile, setFetchingFile] = useState(false);
   const [revealing, setRevealing] = useState(false);
   const { can } = usePermissions();
   const { toast } = useToast();
@@ -26,6 +27,17 @@ const CandidateModal = ({ open, candidate, job, prefs = DEFAULT_PREFERENCES, onC
       toast({ title: 'Could not export', description: err.message, variant: 'destructive' });
     } finally {
       setExporting(false);
+    }
+  };
+
+  const downloadOriginal = async () => {
+    setFetchingFile(true);
+    try {
+      await downloadResumeFile(job.id, candidate.id, candidate.originalFile);
+    } catch (err) {
+      toast({ title: 'Could not download the resume', description: err.message, variant: 'destructive' });
+    } finally {
+      setFetchingFile(false);
     }
   };
 
@@ -56,6 +68,11 @@ const CandidateModal = ({ open, candidate, job, prefs = DEFAULT_PREFERENCES, onC
             </Select>
           </div>
           <div className="flex flex-wrap items-center gap-3">
+            {job && candidate.originalFile && (
+              <Button variant="ghost" onClick={downloadOriginal} disabled={fetchingFile}>
+                <FileText aria-hidden="true" /> {fetchingFile ? 'Downloading…' : 'Original resume'}
+              </Button>
+            )}
             {job && !candidate.identityHidden && can('candidate.export') && (
               <Button variant="ghost" onClick={download} disabled={exporting}>
                 <Download aria-hidden="true" /> {exporting ? 'Exporting…' : 'Export data'}

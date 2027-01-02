@@ -17,6 +17,7 @@ So the operator needs a Data Processing Agreement (GDPR Art. 28) with each custo
 |---|---|---|
 | `candidates`, `applications` | Name, email, phone, GitHub/LinkedIn links, resume text, skills, education, experience, projects, scores | Until removed, or the workspace's retention policy (off by default) |
 | `upload_files` | Uploaded resume files before processing | Deleted after processing; TTL 48 h by default |
+| Cloudflare R2 bucket, `resume_files` (only when the operator configures R2) | Original file of each application's current resume | Until removed with the candidate, job or workspace, or by the retention policy; replaced by a newer upload to the same job |
 | `verification_data`, coding/portfolio/project-review results | Public profile data fetched for checks | Removed with the candidate |
 | `interviews`, `scorecards`, `evaluations`, cover letters | Interview times, notes, ratings | Removed with the candidate or the job / anonymised by retention |
 | `users`, `org_members`, `invites`, `api_keys`, connections | Account email, name, role, encrypted OAuth tokens | Until the account or workspace is deleted |

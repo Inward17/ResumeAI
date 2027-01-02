@@ -27,7 +27,7 @@ from app.services.skill_matching.normalizer import SKILL_ALIASES, normalize_skil
 from app.services.skill_matching.pipeline import run_unified_skill_scoring
 from app.services.task_queue import claim_taken, claimed
 from app.services import cover_letter_service
-from app.services import provider_keys, upload_store
+from app.services import object_store, provider_keys, upload_store
 from app.services import erasure
 from app.services.status_history import history_entry
 from app.services import audit, scoring
@@ -557,12 +557,15 @@ async def remove_stored_file(filename: str | None):
 
 
 async def delete_stored_uploads(filenames: list[str]) -> int:
-    """Delete database uploads and queue any legacy disk files that could not be removed."""
+    """Delete uploads and kept originals everywhere; copies on disk or in R2 that could not be removed are queued."""
     if not filenames:
         return 0
     await db.upload_files.delete_many({"_id": {"$in": filenames}})
     paths = [os.path.abspath(os.path.join(RESUMES_DIR, os.path.basename(name))) for name in filenames]
-    return await erasure.remove_files(paths)
+    kept = [r["_id"] async for r in db.resume_files.find({"_id": {"$in": filenames}}, {"_id": 1})]
+    pending = await erasure.remove_files(paths + [erasure.R2_PREFIX + upload_store.object_key(name) for name in kept])
+    await db.resume_files.delete_many({"_id": {"$in": kept}})  # after: each object is gone or queued
+    return pending
 
 
 async def delete_task_files(query: dict) -> int:
@@ -1024,17 +1027,28 @@ async def _parse_and_verify(filename: str, task_id: str, job_id: str, owner_uid:
         real_candidate_id = await _parse_and_store(filename, task_id, owner_uid, (job or {}).get("org_id"),
                                                    **({"text": text} if text is not None else {}), path=path,
                                                    **({"extracted": extracted} if extracted is not None else {}))
-    # The candidate is stored (or the parse failed for good): the file isn't needed any more.
-    # Not in a finally, so a cancelled task keeps its file for the retry.
-    await remove_stored_file(filename)
-    
     # Check if parsing succeeded before verification
     task = await db.tasks.find_one({"task_id": task_id})
-    if task and task.get("status") != "failed":
+    parsed_ok = bool(task and task.get("status") != "failed")
+    # The candidate is stored (or the parse failed for good): the file isn't needed any more,
+    # unless originals are kept (R2). Not in a finally, so a cancelled task keeps its file for the retry.
+    keep = parsed_ok and bool(real_candidate_id) and object_store.enabled()
+    if keep:
+        await upload_store.start_keeping(filename, task_id=task_id, job_id=job_id, candidate_id=real_candidate_id,
+                                         org_id=task.get("org_id"))
+    else:
+        await remove_stored_file(filename)
+
+    if parsed_ok:
         # This upload's resume, kept on the task since parsing (also after a crash and recovery)
         await _run_unified_verification(real_candidate_id, job_id, task_id, resume=task.get("resume_snapshot"))
     # The application has it now (or the task failed): the task needn't hold resume data any more
     await db.tasks.update_one({"task_id": task_id}, {"$unset": {"resume_snapshot": ""}})
+    if keep and not await claim_taken(task_id):  # a newer run of this task finishes it instead
+        try:
+            await upload_store.finish_keeping(filename)
+        except Exception as e:  # the resume is screened either way; the dispatcher's sweep retries
+            logger.warning("Original resume not moved to R2 yet: %s", type(e).__name__)
 
 
 async def _use_job_keys(job_id: str | None):

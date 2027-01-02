@@ -145,12 +145,26 @@ export const exportCandidate = async (jobId, candidateId) => {
         const err = await response.json().catch(() => ({}));
         throw new Error(err.detail || 'Failed to export candidate data');
     }
-    const url = URL.createObjectURL(await response.blob());
+    saveAs(await response.blob(), `candidate-${candidateId}.zip`);
+};
+
+const saveAs = (blob, name) => {
+    const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `candidate-${candidateId}.zip`;
+    a.download = name;
     a.click();
     URL.revokeObjectURL(url);
+};
+
+/** Download the original resume file (only when candidate.originalFile is set) */
+export const downloadResumeFile = async (jobId, candidateId, name) => {
+    const response = await apiFetch(`/api/v1/jobs/${jobId}/candidates/${candidateId}/resume-file`);
+    if (!response.ok) {
+        const err = await response.json().catch(() => ({}));
+        throw new Error(errorDetail(err.detail) || 'Failed to download the resume');
+    }
+    saveAs(await response.blob(), name);
 };
 
 /** Set the job's hiring team (PUT /api/jobs/:id/team) */
@@ -249,6 +263,8 @@ const transformCandidateFromAPI = (c) => ({
     possibleDuplicate: Boolean(c.possible_duplicate),
     scoreDetails: c.score_details || {},
     filename: c.filename,
+    // Name of the uploaded file when it was kept and can be downloaded, else null
+    originalFile: c.original_file || null,
     verificationStatus: c.verification_status
         ? { ...c.verification_status, discrepancies: (c.verification_status.discrepancies || []).map(transformDiscrepancy).filter(Boolean) }
         : null,

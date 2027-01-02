@@ -19,6 +19,7 @@ const ACTIONS = {
   'candidate.deleted': 'Removed candidate',
   'candidate.anonymised': 'Anonymised candidate',
   'candidate.exported': 'Exported candidate data',
+  'candidate.resume_downloaded': 'Downloaded original resume',
   'retention.policy_changed': 'Changed data retention',
   'evaluation.submitted': 'Submitted evaluation',
   'scorecard.submitted': 'Submitted scorecard',

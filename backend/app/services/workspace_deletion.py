@@ -111,6 +111,7 @@ async def erase_workspace(org_id: str) -> dict:
     theirs = {"$or": [{"task_id": {"$in": purge}}, {"resolved_candidate_id": {"$in": purge}}]}
     files = [c["filename"] async for c in db.candidates.find({"candidate_id": {"$in": purge}}, {"filename": 1})
              if c.get("filename")]
+    files += await db.resume_files.distinct("_id", {"org_id": org_id})  # originals kept in R2
     pending = await delete_stored_uploads(files) + await delete_task_files(theirs)
     await db.tasks.delete_many(theirs)
     await db.candidates.delete_many({"candidate_id": {"$in": purge}})
