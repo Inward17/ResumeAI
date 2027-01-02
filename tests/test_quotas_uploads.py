@@ -150,9 +150,13 @@ class TestUploadValidation:
         from app.utils.file_utils import content_matches_type
         assert content_matches_type("pdf", b"\n\n%PDF-1.7")
         assert content_matches_type("docx", b"PK\x03\x04rest")
-        assert content_matches_type("doc", b"\xD0\xCF\x11\xE0rest")
+        assert not content_matches_type("doc", b"\xD0\xCF\x11\xE0rest")  # Word 97: nothing here can read it
+        assert content_matches_type("doc", b"PK\x03\x04rest")
         assert content_matches_type("txt", "Résumé".encode())
-        assert not content_matches_type("txt", b"\xff\xfe")
+        assert content_matches_type("txt", "José".encode("cp1252"))
+        assert content_matches_type("txt", "José".encode("utf-16"))
+        assert not content_matches_type("txt", b"\x00\x01\x02binary")
+        assert not content_matches_type("txt", b"text then\x1b[0m") and content_matches_type("txt", b"a\tb\r\nc\x0c")
 
     async def test_missing_filename_is_400(self, mock_db, test_user):
         from app.routes.resume import upload_resumes
