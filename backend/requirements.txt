@@ -46,7 +46,7 @@ hf-xet==1.8.0 ; platform_machine == 'AMD64' or platform_machine == 'aarch64' or 
 hpack==4.2.0
 httpcore==1.0.9
 httptools==0.7.1
-httpx==0.28.1
+httpx==0.29.0
 httpx-sse==0.4.3
 huggingface-hub==1.33.0
 hyperframe==6.1.0
